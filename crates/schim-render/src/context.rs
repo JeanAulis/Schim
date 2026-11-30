@@ -121,6 +121,20 @@ impl GpuContext {
         self.adapter.get_info().name
     }
 
+    /// Creates a window rendering surface from an owned `'static` target (e.g. `Arc<winit::window::Window>`).
+    pub fn create_surface_from_target(
+        &self,
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        width: u32,
+        height: u32,
+    ) -> Result<WindowSurface<'static>, RenderError> {
+        let surface = self
+            .instance
+            .create_surface(target)
+            .map_err(|e| RenderError::Surface(format!("create_surface failed: {e}")))?;
+        self.init_window_surface(surface, width, height)
+    }
+
     /// Creates a window rendering surface bridged with an intermediate `Rgba8Unorm` vello target.
     pub fn create_window_surface<'w, W>(
         &self,
@@ -140,6 +154,15 @@ impl GpuContext {
                 .create_surface_unsafe(target)
                 .map_err(|e| RenderError::Surface(format!("create_surface failed: {e}")))?
         };
+        self.init_window_surface(surface, width, height)
+    }
+
+    fn init_window_surface<'w>(
+        &self,
+        surface: wgpu::Surface<'w>,
+        width: u32,
+        height: u32,
+    ) -> Result<WindowSurface<'w>, RenderError> {
         let caps = surface.get_capabilities(&self.adapter);
         let format = caps
             .formats
