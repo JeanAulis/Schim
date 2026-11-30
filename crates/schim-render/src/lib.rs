@@ -1,7 +1,32 @@
-//! Singleton GPU (wgpu + vello + parley) rendering pipeline for Schim.
+//! Singleton GPU (wgpu + vello + parley + WGSL filters) rendering pipeline for Schim.
 
-pub use vello::{kurbo, peniko, wgpu};
+pub mod canvas;
+pub mod context;
+pub mod export;
+pub mod filters;
+pub mod text;
 
-pub fn crate_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+use thiserror::Error;
+
+pub use vello::{kurbo, peniko, wgpu, Scene};
+
+pub use canvas::{
+    draw_annotations, draw_capture_overlay, frame_to_image_brush, CaptureOverlayView,
+    ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
+};
+pub use context::{GpuContext, WindowSurface};
+pub use export::{encode_png, export_document_png, export_document_rgba, readback_rgba_texture};
+pub use filters::{rgba_to_brush, FilterPipelineCache, ResolvedFilters};
+pub use text::TextEngine;
+
+#[derive(Debug, Error)]
+pub enum RenderError {
+    #[error("GPU initialization failed: {0}")]
+    GpuInit(String),
+    #[error("window surface error: {0}")]
+    Surface(String),
+    #[error("vello render error: {0}")]
+    Vello(String),
+    #[error("export failed: {0}")]
+    Export(String),
 }
