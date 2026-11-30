@@ -1,0 +1,11 @@
+<!-- Schim menu bar glyph (S2 · ghost frame). Template image: only alpha matters. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="2 2 22 22">
+  <g fill="none" stroke="#000" stroke-linecap="round">
+    <!-- solid: start corner -->
+    <path d="M4 11.5 V6 A2 2 0 0 1 6 4 H11.5" stroke-width="2.1"/>
+    <!-- solid: crosshair cursor -->
+    <path d="M17 12 V15.2 M17 18.8 V22 M12 17 H15.2 M18.8 17 H22" stroke-width="2.1"/>
+    <!-- ghost: the two edges that have not fully appeared yet -->
+    <path d="M14.5 4 H15 A2 2 0 0 1 17 6 V9.5 M4 14.5 V15 A2 2 0 0 0 6 17 H9.5" stroke-width="1.9" stroke-opacity="0.45"/>
+  </g>
+</svg>
