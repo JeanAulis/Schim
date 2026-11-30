@@ -9,3 +9,6 @@ qoi.workspace = true
 lz4_flex.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+toml.workspace = true

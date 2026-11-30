@@ -82,6 +82,7 @@ fn main() -> ExitCode {
     let immediate_capture = args.iter().any(|a| a == "--capture");
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
+    config.apply_language();
     config.ensure_exists_on_disk();
 
     let event_loop = build_event_loop();
@@ -382,16 +383,17 @@ impl SchimApp {
             Ok(new_cfg) => {
                 let new_shortcuts = new_cfg.shortcuts.clone();
                 self.config = new_cfg;
+                // Switch language first so the tray relabel below uses the new catalog.
+                self.config.apply_language();
                 let conflicts = self.apply_updated_shortcuts(new_shortcuts.clone(), false);
+                let t = schim_core::i18n::t();
                 let (msg, is_err) = if conflicts.is_empty() {
-                    ("已从 config.toml 重载并实时生效".to_string(), false)
+                    (t.config_reloaded.to_string(), false)
                 } else {
-                    (
-                        "配置已重载，但部分全局快捷键被系统或其他应用占用".to_string(),
-                        true,
-                    )
+                    (t.config_reloaded_with_conflicts.to_string(), true)
                 };
                 if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_title();
                     sw.sync_from_app(new_shortcuts, conflicts, msg, is_err);
                 }
                 tracing::info!("reloaded Schim config.toml cleanly");

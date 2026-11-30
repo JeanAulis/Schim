@@ -4,14 +4,28 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
-use schim_core::ShortcutConfig;
+use objc2_foundation::{
+    MainThreadMarker, NSData, NSLocale, NSObject, NSObjectProtocol, NSSize, NSString,
+};
+use schim_core::{i18n, HotkeyBinding, ShortcutConfig};
 
 use crate::{PalError, SystemAction};
+
+/// Menu bar glyph (S2 · ghost frame), vector PDF exported from `assets/icons/src/menubar-template.svg`.
+const MENUBAR_ICON_PDF: &[u8] = include_bytes!("../../../../assets/icons/MenubarTemplate.pdf");
+
+/// Loads the menu bar glyph as an 18pt template image so AppKit tints it for light/dark/highlighted bars.
+fn menubar_icon() -> Option<Retained<NSImage>> {
+    let data = NSData::with_bytes(MENUBAR_ICON_PDF);
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    image.setSize(NSSize::new(18.0, 18.0));
+    image.setTemplate(true);
+    Some(image)
+}
 
 struct TrayTargetIvars {
     on_action: Rc<dyn Fn(SystemAction)>,
@@ -93,7 +107,13 @@ pub struct MacStatusBar {
     capture_item: Retained<NSMenuItem>,
     ocr_item: Retained<NSMenuItem>,
     record_item: Retained<NSMenuItem>,
+    stop_recording_item: Retained<NSMenuItem>,
     unlock_pins_item: Retained<NSMenuItem>,
+    close_pins_item: Retained<NSMenuItem>,
+    shortcut_settings_item: Retained<NSMenuItem>,
+    reload_config_item: Retained<NSMenuItem>,
+    check_permission_item: Retained<NSMenuItem>,
+    quit_item: Retained<NSMenuItem>,
 }
 
 impl MacStatusBar {
@@ -110,7 +130,13 @@ impl MacStatusBar {
         let status_item = bar.statusItemWithLength(NSVariableStatusItemLength);
 
         if let Some(button) = status_item.button(mtm) {
-            button.setTitle(&NSString::from_str("✂ Schim"));
+            match menubar_icon() {
+                Some(icon) => {
+                    button.setImage(Some(&icon));
+                    button.setTitle(&NSString::from_str(""));
+                }
+                None => button.setTitle(&NSString::from_str("✂ Schim")),
+            }
         }
 
         let menu = NSMenu::new(mtm);
@@ -132,14 +158,14 @@ impl MacStatusBar {
         let ocr_item = add_item("", sel!(onStartOcr:));
         let record_item = add_item("", sel!(onStartRecording:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let _ = add_item("停止当前录屏", sel!(onStopRecording:));
+        let stop_recording_item = add_item("", sel!(onStopRecording:));
         let unlock_pins_item = add_item("", sel!(onUnlockPins:));
-        let _ = add_item("关闭所有贴图", sel!(onClosePins:));
+        let close_pins_item = add_item("", sel!(onClosePins:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let _ = add_item("快捷键设置…", sel!(onOpenShortcutSettings:));
-        let _ = add_item("重新加载配置文件", sel!(onReloadConfig:));
-        let _ = add_item("检查屏幕录制权限", sel!(onPreferencesHint:));
-        let _ = add_item("退出 Schim", sel!(onQuit:));
+        let shortcut_settings_item = add_item("", sel!(onOpenShortcutSettings:));
+        let reload_config_item = add_item("", sel!(onReloadConfig:));
+        let check_permission_item = add_item("", sel!(onPreferencesHint:));
+        let quit_item = add_item("", sel!(onQuit:));
 
         status_item.setMenu(Some(&menu));
 
@@ -150,40 +176,57 @@ impl MacStatusBar {
             capture_item,
             ocr_item,
             record_item,
+            stop_recording_item,
             unlock_pins_item,
+            close_pins_item,
+            shortcut_settings_item,
+            reload_config_item,
+            check_permission_item,
+            quit_item,
         };
         tray.update_shortcuts(shortcuts);
         Ok(tray)
     }
 
-    /// Updates menu item labels and button tooltip immediately when shortcuts change.
+    /// Relabels every menu item and the tooltip in the active UI language
+    /// (`schim_core::i18n`) with the current shortcut hints. Call after shortcuts
+    /// or the language change.
     pub fn update_shortcuts(&self, shortcuts: &ShortcutConfig) {
-        if let Some(mtm) = MainThreadMarker::new() {
-            if let Some(button) = self.status_item.button(mtm) {
-                let tip = format!(
-                    "Schim 截图 / 贴图 / OCR / 录屏 ({})",
-                    shortcuts.global_capture.display_macos()
-                );
-                button.setToolTip(Some(&NSString::from_str(&tip)));
-            }
+        let t = i18n::t();
+        let set = |item: &NSMenuItem, text: &str| item.setTitle(&NSString::from_str(text));
+        let with_key = |template: &str, binding: &HotkeyBinding| {
+            i18n::fill(template, &[&binding.display_macos()])
+        };
+
+        if let Some(mtm) = MainThreadMarker::new()
+            && let Some(button) = self.status_item.button(mtm)
+        {
+            let tip = with_key(t.tray_tooltip, &shortcuts.global_capture);
+            button.setToolTip(Some(&NSString::from_str(&tip)));
         }
-        self.capture_item.setTitle(&NSString::from_str(&format!(
-            "区域截图 / 贴图  {}",
-            shortcuts.global_capture.display_macos()
-        )));
-        self.ocr_item.setTitle(&NSString::from_str(&format!(
-            "快速 OCR 识字  {}",
-            shortcuts.global_ocr.display_macos()
-        )));
-        self.record_item.setTitle(&NSString::from_str(&format!(
-            "屏幕录制 (MP4/GIF)  {}",
-            shortcuts.global_record.display_macos()
-        )));
-        self.unlock_pins_item.setTitle(&NSString::from_str(&format!(
-            "解除所有贴图鼠标穿透  {}",
-            shortcuts.global_unlock_pins.display_macos()
-        )));
+        set(&self.capture_item, &with_key(t.tray_capture, &shortcuts.global_capture));
+        set(&self.ocr_item, &with_key(t.tray_ocr, &shortcuts.global_ocr));
+        set(&self.record_item, &with_key(t.tray_record, &shortcuts.global_record));
+        set(&self.stop_recording_item, t.tray_stop_recording);
+        set(
+            &self.unlock_pins_item,
+            &with_key(t.tray_unlock_pins, &shortcuts.global_unlock_pins),
+        );
+        set(&self.close_pins_item, t.tray_close_pins);
+        set(&self.shortcut_settings_item, t.tray_shortcut_settings);
+        set(&self.reload_config_item, t.tray_reload_config);
+        set(&self.check_permission_item, t.tray_check_permission);
+        set(&self.quit_item, t.tray_quit);
     }
+}
+
+/// The user's preferred UI languages, most preferred first (e.g. `["zh-Hans-CN", "en-US"]`).
+pub fn preferred_languages() -> Vec<String> {
+    NSLocale::preferredLanguages()
+        .to_vec()
+        .iter()
+        .map(|tag| tag.to_string())
+        .collect()
 }
 
 impl Drop for MacStatusBar {

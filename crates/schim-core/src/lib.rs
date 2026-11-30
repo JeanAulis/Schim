@@ -6,6 +6,7 @@ pub mod document;
 pub mod frame;
 pub mod geometry;
 pub mod history;
+pub mod i18n;
 pub mod ocr;
 pub mod shortcut;
 
@@ -23,6 +24,7 @@ pub use geometry::{
     PhysicalPoint, PhysicalRect, PhysicalSize, PointF, RectF, WindowRectInfo,
 };
 pub use history::{DocOp, HistoryStack};
+pub use i18n::{Language, Locale};
 pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
 pub use shortcut::{
     HotkeyBinding, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers, ShortcutSlot,

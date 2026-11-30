@@ -4,7 +4,6 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use thiserror::Error;
 
 /// Modifier keys for a keyboard shortcut binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -340,32 +339,48 @@ impl ShortcutSlot {
         )
     }
 
-    pub fn label_zh(self) -> &'static str {
+    /// Localised, human-readable name of the action bound to this slot.
+    pub fn label(self) -> &'static str {
+        let t = crate::i18n::t();
         match self {
-            Self::GlobalCapture => "区域截图 / 窗口吸附",
-            Self::GlobalOcr => "快速选区 OCR 识字",
-            Self::GlobalRecord => "开始 / 停止区域录屏",
-            Self::GlobalUnlockPins => "解除全部贴图穿透",
-            Self::LocalPin => "选区转贴图 (截屏时)",
-            Self::LocalEditPin => "贴图进入/退出二次编辑",
-            Self::LocalOcr => "进入/退出实况识字 (OCR)",
-            Self::LocalPassthrough => "切换贴图鼠标穿透",
-            Self::LocalCopyColor => "取色器复制像素色值",
+            Self::GlobalCapture => t.slot_global_capture,
+            Self::GlobalOcr => t.slot_global_ocr,
+            Self::GlobalRecord => t.slot_global_record,
+            Self::GlobalUnlockPins => t.slot_global_unlock_pins,
+            Self::LocalPin => t.slot_local_pin,
+            Self::LocalEditPin => t.slot_local_edit_pin,
+            Self::LocalOcr => t.slot_local_ocr,
+            Self::LocalPassthrough => t.slot_local_passthrough,
+            Self::LocalCopyColor => t.slot_local_copy_color,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// Shortcut validation failure; `Display` renders it in the active UI language.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutError {
-    #[error("快捷键格式无效: {0}")]
     ParseError(String),
-    #[error("全局快捷键需包含 ⌘ / ⌃ / ⌥ 修饰键，或使用 F1~F12")]
     GlobalRequiresModifier,
-    #[error("不能覆盖内置保留键 (⌘C / ⌘S / ⌘Z)")]
     ReservedKey,
-    #[error("与「{}」快捷键冲突", existing.label_zh())]
     Conflict { existing: ShortcutSlot },
 }
+
+impl fmt::Display for ShortcutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let t = crate::i18n::t();
+        match self {
+            Self::ParseError(raw) => f.write_str(&crate::i18n::fill(t.err_shortcut_parse, &[raw])),
+            Self::GlobalRequiresModifier => f.write_str(t.err_shortcut_needs_modifier),
+            Self::ReservedKey => f.write_str(t.err_shortcut_reserved),
+            Self::Conflict { existing } => f.write_str(&crate::i18n::fill(
+                t.err_shortcut_conflict,
+                &[&existing.label()],
+            )),
+        }
+    }
+}
+
+impl std::error::Error for ShortcutError {}
 
 /// Persisted custom shortcut map stored under `[shortcuts]` in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
