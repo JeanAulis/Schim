@@ -1,5 +1,6 @@
 //! Pure-GPU (vello + parley) shortcut settings panel renderer.
 
+use schim_core::i18n;
 use schim_core::{ColorRgba, PointF, RectF, ShortcutConfig, ShortcutSlot};
 use vello::kurbo::{Affine, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -72,7 +73,7 @@ pub fn draw_settings_panel(
     // Header
     text_engine.draw_text(
         scene,
-        "快捷键设置",
+        i18n::t().settings_heading,
         PointF::new(pad_x, 18.0),
         16.0,
         ColorRgba::WHITE,
@@ -81,7 +82,7 @@ pub fn draw_settings_panel(
     );
     text_engine.draw_text(
         scene,
-        "点击右侧按键胶囊直接按下新快捷键 · 实时热生效并保存至 config.toml",
+        i18n::t().settings_subtitle,
         PointF::new(pad_x, 42.0),
         11.0,
         ColorRgba::new(161, 161, 170, 255),
@@ -101,7 +102,7 @@ pub fn draw_settings_panel(
         pad_x,
         y,
         content_w,
-        "全局快捷键 (需包含 ⌘ / ⌃ / ⌥ 或 F1~F12)",
+        i18n::t().settings_global_section,
         &ShortcutSlot::GLOBAL_SLOTS,
     );
 
@@ -116,7 +117,7 @@ pub fn draw_settings_panel(
         pad_x,
         y,
         content_w,
-        "截屏与贴图快捷键 (支持单键或组合键)",
+        i18n::t().settings_local_section,
         &ShortcutSlot::LOCAL_SLOTS,
     );
 
@@ -142,12 +143,17 @@ pub fn draw_settings_panel(
     // Footer buttons
     let footer_y = vh - 42.0;
     let footer_h = 28.0;
+    let t = i18n::t();
     let footer_specs: [(SettingsButtonKind, &str, f32, bool); 4] = [
-        (SettingsButtonKind::ResetDefaults, "恢复默认", 78.0, false),
-        (SettingsButtonKind::OpenConfigFile, "打开 config.toml", 118.0, false),
-        (SettingsButtonKind::ReloadFromDisk, "重载文件", 78.0, false),
-        (SettingsButtonKind::Close, "完成", 64.0, true),
-    ];
+        (SettingsButtonKind::ResetDefaults, t.settings_btn_reset, 78.0, false),
+        (SettingsButtonKind::OpenConfigFile, t.settings_btn_open_config, 118.0, false),
+        (SettingsButtonKind::ReloadFromDisk, t.settings_btn_reload, 78.0, false),
+        (SettingsButtonKind::Close, t.settings_btn_done, 64.0, true),
+    ]
+    .map(|(kind, label, min_w, primary): (SettingsButtonKind, &str, f32, bool)| {
+        let (tw, _) = text_engine.measure_text(label, 12.0, None);
+        (kind, label, min_w.max(tw + 24.0), primary)
+    });
 
     let mut fx = pad_x;
     for (idx, (kind, label, bw, primary)) in footer_specs.into_iter().enumerate() {
@@ -264,7 +270,7 @@ fn draw_slot_section(
 
         text_engine.draw_text(
             scene,
-            slot.label_zh(),
+            slot.label(),
             PointF::new(x + 14.0, row_y + 10.0),
             12.5,
             ColorRgba::new(244, 244, 245, 255),
@@ -287,7 +293,7 @@ fn draw_slot_section(
             (
                 Color::from_rgba8(37, 99, 235, 245),
                 Color::from_rgba8(96, 165, 250, 255),
-                "请按键… (Esc 取消)".to_string(),
+                i18n::t().settings_pill_recording.to_string(),
             )
         } else if has_os_conflict {
             (

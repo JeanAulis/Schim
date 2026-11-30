@@ -1,5 +1,6 @@
 //! 2D vector canvas renderer for annotations, selection mask, 11x11 pixel loupe, and floating toolbar.
 
+use schim_core::i18n;
 use schim_core::{
     AnnotationNode, ColorFormat, ColorRgba, NodeId, PointF, RectF, RgbaFrame, SchimDocument,
     ToolKind, WindowRectInfo,
@@ -680,7 +681,7 @@ fn draw_loupe(
         Some(114.0),
         logical_to_phys,
     );
-    let hint = format!("[C] 复制  [Shift] {}", view.color_format.label());
+    let hint = i18n::fill(i18n::t().picker_hint, &[&view.color_format.label()]);
     text_engine.draw_text(
         scene,
         &hint,
@@ -700,27 +701,8 @@ fn draw_capture_toolbar(
     logical_to_phys: Affine,
 ) -> ToolbarLayout {
     let (vw, vh) = view.viewport_logical;
-    let items: &[(ToolbarButtonKind, &str, f32)] = &[
-        (ToolbarButtonKind::Tool(ToolKind::Select), "选", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Rect), "框", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Ellipse), "圆", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Arrow), "箭", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Pen), "笔", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Highlighter), "光", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::StepCounter), "序", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Mosaic), "码", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Blur), "糊", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Text), "文", 26.0),
-        (ToolbarButtonKind::Undo, "撤", 26.0),
-        (ToolbarButtonKind::Redo, "重", 26.0),
-        (ToolbarButtonKind::Pin, "贴图", 38.0),
-        (ToolbarButtonKind::Ocr, "识字", 38.0),
-        (ToolbarButtonKind::RecordMp4, "录屏", 38.0),
-        (ToolbarButtonKind::RecordGif, "GIF", 32.0),
-        (ToolbarButtonKind::Save, "存", 26.0),
-        (ToolbarButtonKind::Copy, "复制", 42.0),
-        (ToolbarButtonKind::Cancel, "✕", 26.0),
-    ];
+    let items = capture_toolbar_items();
+    let items = items.as_slice();
     let colors = [
         ColorRgba::RED,
         ColorRgba::ORANGE,
@@ -772,24 +754,8 @@ pub fn draw_pin_editing_toolbar(
     ocr_mode: bool,
     logical_to_phys: Affine,
 ) -> ToolbarLayout {
-    let items: &[(ToolbarButtonKind, &str, f32)] = &[
-        (ToolbarButtonKind::Tool(ToolKind::Select), "选", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Rect), "框", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Ellipse), "圆", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Arrow), "箭", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Pen), "笔", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Highlighter), "光", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::StepCounter), "序", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Mosaic), "码", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Blur), "糊", 26.0),
-        (ToolbarButtonKind::Tool(ToolKind::Text), "文", 26.0),
-        (ToolbarButtonKind::Undo, "撤", 26.0),
-        (ToolbarButtonKind::Redo, "重", 26.0),
-        (ToolbarButtonKind::Ocr, "识字", 36.0),
-        (ToolbarButtonKind::Save, "存", 26.0),
-        (ToolbarButtonKind::Copy, "复制", 40.0),
-        (ToolbarButtonKind::Cancel, "完成", 38.0),
-    ];
+    let items = pin_toolbar_items();
+    let items = items.as_slice();
     let colors = [
         ColorRgba::RED,
         ColorRgba::ORANGE,
@@ -813,9 +779,9 @@ pub fn draw_pin_editing_toolbar(
 }
 
 pub fn estimate_pin_toolbar_height(max_width: f32) -> f32 {
-    let widths = [26.0f32; 12]
+    let widths = pin_toolbar_items()
         .into_iter()
-        .chain([36.0, 26.0, 40.0, 38.0])
+        .map(|(_, _, w)| w)
         .chain([18.0; 6]);
     let mut rows = 1usize;
     let mut x = 8.0f32;
@@ -827,6 +793,73 @@ pub fn estimate_pin_toolbar_height(max_width: f32) -> f32 {
         x += w + 4.0;
     }
     (rows as f32) * 32.0 + 10.0
+}
+
+/// Rough advance width of `text` at `font_size`, without shaping. Wide (CJK / symbol)
+/// glyphs count as one em, everything else ~0.58 em. Used where layout must be known
+/// before a `TextEngine` is available, so drawing and estimation always agree.
+pub(crate) fn approx_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|c| if c >= '\u{1100}' { font_size } else { font_size * 0.58 })
+        .sum()
+}
+
+/// Button width for a 12pt toolbar label; never narrower than the hand-tuned CJK width.
+fn toolbar_button_width(label: &str, min: f32) -> f32 {
+    min.max(approx_text_width(label, 12.0) + 14.0)
+}
+
+fn sized(items: &[(ToolbarButtonKind, &'static str, f32)]) -> Vec<(ToolbarButtonKind, &'static str, f32)> {
+    items
+        .iter()
+        .map(|&(kind, label, min)| (kind, label, toolbar_button_width(label, min)))
+        .collect()
+}
+
+fn annotation_tool_items(t: &'static i18n::Strings) -> [(ToolbarButtonKind, &'static str, f32); 12] {
+    [
+        (ToolbarButtonKind::Tool(ToolKind::Select), t.tool_select, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Rect), t.tool_rect, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Ellipse), t.tool_ellipse, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Arrow), t.tool_arrow, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Pen), t.tool_pen, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Highlighter), t.tool_highlighter, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::StepCounter), t.tool_step, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Mosaic), t.tool_mosaic, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Blur), t.tool_blur, 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Text), t.tool_text, 26.0),
+        (ToolbarButtonKind::Undo, t.tool_undo, 26.0),
+        (ToolbarButtonKind::Redo, t.tool_redo, 26.0),
+    ]
+}
+
+/// Capture overlay toolbar, in the active UI language.
+fn capture_toolbar_items() -> Vec<(ToolbarButtonKind, &'static str, f32)> {
+    let t = i18n::t();
+    let mut items = annotation_tool_items(t).to_vec();
+    items.extend([
+        (ToolbarButtonKind::Pin, t.tool_pin, 38.0),
+        (ToolbarButtonKind::Ocr, t.tool_ocr, 38.0),
+        (ToolbarButtonKind::RecordMp4, t.tool_record, 38.0),
+        (ToolbarButtonKind::RecordGif, "GIF", 32.0),
+        (ToolbarButtonKind::Save, t.tool_save, 26.0),
+        (ToolbarButtonKind::Copy, t.tool_copy, 42.0),
+        (ToolbarButtonKind::Cancel, "✕", 26.0),
+    ]);
+    sized(&items)
+}
+
+/// Pin editing toolbar, in the active UI language. Shared by drawing and height estimation.
+fn pin_toolbar_items() -> Vec<(ToolbarButtonKind, &'static str, f32)> {
+    let t = i18n::t();
+    let mut items = annotation_tool_items(t).to_vec();
+    items.extend([
+        (ToolbarButtonKind::Ocr, t.tool_ocr, 36.0),
+        (ToolbarButtonKind::Save, t.tool_save, 26.0),
+        (ToolbarButtonKind::Copy, t.tool_copy, 40.0),
+        (ToolbarButtonKind::Cancel, t.tool_done, 38.0),
+    ]);
+    sized(&items)
 }
 
 fn estimate_toolbar_width(items: &[(ToolbarButtonKind, &str, f32)], colors: &[ColorRgba]) -> f32 {

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use schim_core::i18n;
 use schim_core::{
     HotkeyBinding, PointF, ShortcutConfig, ShortcutKey, ShortcutModifiers, ShortcutSlot,
 };
@@ -139,7 +140,7 @@ impl SettingsWindow {
         os_conflict_slots: Vec<ShortcutSlot>,
     ) -> Result<Self, String> {
         let attrs = Window::default_attributes()
-            .with_title("Schim — 快捷键设置")
+            .with_title(i18n::t().settings_window_title)
             .with_resizable(false)
             .with_visible(true)
             .with_inner_size(LogicalSize::new(
@@ -161,10 +162,10 @@ impl SettingsWindow {
             .map_err(|e| e.to_string())?;
 
         let (status_message, status_is_error) = if os_conflict_slots.is_empty() {
-            ("就绪：点击右侧胶囊录制快捷键，修改后立即热生效".to_string(), false)
+            (i18n::t().settings_status_ready.to_string(), false)
         } else {
             (
-                "部分全局快捷键被系统或其他应用占用（见 [!] 标记）".to_string(),
+                i18n::t().settings_status_some_taken.to_string(),
                 true,
             )
         };
@@ -208,10 +209,15 @@ impl SettingsWindow {
         self.window.request_redraw();
     }
 
+    /// Re-applies the window title after a UI language change.
+    pub fn refresh_title(&self) {
+        self.window.set_title(i18n::t().settings_window_title);
+    }
+
     pub fn set_os_conflicts(&mut self, os_conflict_slots: Vec<ShortcutSlot>) {
         self.os_conflict_slots = os_conflict_slots;
         if !self.os_conflict_slots.is_empty() {
-            self.status_message = "[冲突] 系统热键注册失败（可能与系统或其它软件冲突）".to_string();
+            self.status_message = i18n::t().settings_status_register_failed.to_string();
             self.status_is_error = true;
         }
         self.window.request_redraw();
@@ -271,7 +277,7 @@ impl SettingsWindow {
         }
         let Some(btn) = self.layout.hit_test(self.cursor_logical) else {
             if self.recording_slot.take().is_some() {
-                self.status_message = "已取消快捷键录制".to_string();
+                self.status_message = i18n::t().settings_status_cancelled.to_string();
                 self.status_is_error = false;
                 return SettingsOutcome::Redraw;
             }
@@ -282,14 +288,12 @@ impl SettingsWindow {
             SettingsButtonKind::SlotPill(slot) => {
                 if self.recording_slot == Some(slot) {
                     self.recording_slot = None;
-                    self.status_message = "已取消快捷键录制".to_string();
+                    self.status_message = i18n::t().settings_status_cancelled.to_string();
                     self.status_is_error = false;
                 } else {
                     self.recording_slot = Some(slot);
-                    self.status_message = format!(
-                        "正在录制「{}」：请按下组合键或功能键…",
-                        slot.label_zh()
-                    );
+                    self.status_message =
+                        i18n::fill(i18n::t().settings_status_recording, &[&slot.label()]);
                     self.status_is_error = false;
                 }
                 SettingsOutcome::Redraw
@@ -297,13 +301,13 @@ impl SettingsWindow {
             SettingsButtonKind::ResetDefaults => {
                 self.recording_slot = None;
                 self.shortcuts = ShortcutConfig::default();
-                self.status_message = "已恢复全部默认快捷键并实时生效".to_string();
+                self.status_message = i18n::t().settings_status_reset.to_string();
                 self.status_is_error = false;
                 SettingsOutcome::ShortcutsUpdated(self.shortcuts.clone())
             }
             SettingsButtonKind::OpenConfigFile => {
                 self.recording_slot = None;
-                self.status_message = "已打开 config.toml（编辑后点击「重载文件」生效）".to_string();
+                self.status_message = i18n::t().settings_status_opened_config.to_string();
                 self.status_is_error = false;
                 SettingsOutcome::OpenConfigRequested
             }
@@ -323,7 +327,7 @@ impl SettingsWindow {
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
                 self.recording_slot = None;
-                self.status_message = "已取消快捷键录制".to_string();
+                self.status_message = i18n::t().settings_status_cancelled.to_string();
                 self.status_is_error = false;
                 return SettingsOutcome::Redraw;
             }
@@ -333,10 +337,9 @@ impl SettingsWindow {
             match self.shortcuts.try_set(slot, binding) {
                 Ok(()) => {
                     self.recording_slot = None;
-                    self.status_message = format!(
-                        "已更新「{}」为 {}（已写入 config.toml）",
-                        slot.label_zh(),
-                        binding.display_macos()
+                    self.status_message = i18n::fill(
+                        i18n::t().settings_status_updated,
+                        &[&slot.label(), &binding.display_macos()],
                     );
                     self.status_is_error = false;
                     SettingsOutcome::ShortcutsUpdated(self.shortcuts.clone())

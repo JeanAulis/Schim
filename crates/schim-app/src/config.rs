@@ -3,13 +3,17 @@
 use std::fs;
 use std::path::PathBuf;
 
-use schim_core::{ColorFormat, ColorRgba, ShortcutConfig};
+use schim_core::i18n::{self, fill};
+use schim_core::{ColorFormat, ColorRgba, Language, ShortcutConfig};
 use schim_pal::paths::{config_file_path, default_recording_dir, default_save_dir};
+use schim_pal::platform::preferred_languages;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// UI language: `"auto"` (follow the system), `"zh-Hans"` or `"en"`.
+    pub language: Language,
     pub default_color: ColorRgba,
     pub stroke_width: f32,
     pub color_format: ColorFormat,
@@ -24,6 +28,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: Language::Auto,
             default_color: ColorRgba::RED,
             stroke_width: 3.0,
             color_format: ColorFormat::Hex,
@@ -51,9 +56,15 @@ impl AppConfig {
 
     pub fn load_strict() -> Result<Self, String> {
         let path = Self::config_path();
+        let t = i18n::t();
         let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("读取配置文件失败 ({}): {e}", path.display()))?;
-        toml::from_str::<Self>(&raw).map_err(|e| format!("解析 config.toml 失败: {e}"))
+            .map_err(|e| fill(t.config_read_failed, &[&path.display(), &e]))?;
+        toml::from_str::<Self>(&raw).map_err(|e| fill(t.config_parse_failed, &[&e]))
+    }
+
+    /// Resolves `language` against the system and activates that string catalog.
+    pub fn apply_language(&self) {
+        i18n::set_locale(self.language.resolve(&preferred_languages()));
     }
 
     pub fn ensure_exists_on_disk(&self) {
