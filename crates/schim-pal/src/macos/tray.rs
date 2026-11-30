@@ -4,14 +4,26 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSSize, NSString};
 use schim_core::ShortcutConfig;
 
 use crate::{PalError, SystemAction};
+
+/// Menu bar glyph (S2 · ghost frame), vector PDF exported from `assets/icons/src/menubar-template.svg`.
+const MENUBAR_ICON_PDF: &[u8] = include_bytes!("../../../../assets/icons/MenubarTemplate.pdf");
+
+/// Loads the menu bar glyph as an 18pt template image so AppKit tints it for light/dark/highlighted bars.
+fn menubar_icon() -> Option<Retained<NSImage>> {
+    let data = NSData::with_bytes(MENUBAR_ICON_PDF);
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    image.setSize(NSSize::new(18.0, 18.0));
+    image.setTemplate(true);
+    Some(image)
+}
 
 struct TrayTargetIvars {
     on_action: Rc<dyn Fn(SystemAction)>,
@@ -110,7 +122,13 @@ impl MacStatusBar {
         let status_item = bar.statusItemWithLength(NSVariableStatusItemLength);
 
         if let Some(button) = status_item.button(mtm) {
-            button.setTitle(&NSString::from_str("✂ Schim"));
+            match menubar_icon() {
+                Some(icon) => {
+                    button.setImage(Some(&icon));
+                    button.setTitle(&NSString::from_str(""));
+                }
+                None => button.setTitle(&NSString::from_str("✂ Schim")),
+            }
         }
 
         let menu = NSMenu::new(mtm);
