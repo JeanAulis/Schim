@@ -9,7 +9,7 @@ use vello::kurbo::{Affine, BezPath, Cap, Circle, Ellipse, Join, Rect, RoundedRec
 use vello::peniko::{Color, Fill};
 use vello::Scene;
 
-use crate::filters::{rgba_to_brush, ResolvedFilters};
+use crate::filters::{FilterImage, ResolvedFilters};
 use crate::overlays::draw_ocr_overlay;
 use crate::text::TextEngine;
 
@@ -59,8 +59,9 @@ pub struct CaptureOverlayView<'a> {
     pub viewport_logical: (f32, f32),
     pub scale_factor: f32,
     pub doc: &'a SchimDocument,
+    /// CPU copy of the screenshot, sampled only by the colour-picker loupe. The pixels on
+    /// screen come from the window's GPU base layer, composited under this scene.
     pub base_frame: &'a RgbaFrame,
-    pub base_brush: &'a vello::peniko::ImageBrush,
     pub filters: &'a ResolvedFilters,
     pub selection_rect: Option<RectF>,
     pub selection_confirmed: bool,
@@ -262,17 +263,9 @@ fn draw_single_node(
                 base_transform,
             );
         }
-        AnnotationNode::Mosaic {
-            region, block_size, ..
-        } => {
-            if let Some(brush) = filters.mosaics.get(block_size) {
-                draw_clipped_filter(scene, region, brush, base_transform, img_to_logical);
-            }
-        }
-        AnnotationNode::Blur { region, sigma, .. } => {
-            let tenths = (*sigma * 10.0).round().max(10.0) as u32;
-            if let Some(brush) = filters.blurs.get(&tenths) {
-                draw_clipped_filter(scene, region, brush, base_transform, img_to_logical);
+        AnnotationNode::Mosaic { id, region, .. } | AnnotationNode::Blur { id, region, .. } => {
+            if let Some(image) = filters.nodes.get(id) {
+                draw_clipped_filter(scene, region, image, base_transform, img_to_logical);
             }
         }
         AnnotationNode::Text {
@@ -298,10 +291,16 @@ fn draw_single_node(
 fn draw_clipped_filter(
     scene: &mut Scene,
     region: &schim_core::FilterRegion,
-    brush: &vello::peniko::ImageBrush,
+    image: &FilterImage,
     base_transform: Affine,
     img_to_logical: Affine,
 ) {
+    let brush = &image.brush;
+    let img_to_logical = img_to_logical
+        * Affine::translate((
+            f64::from(image.origin_phys.0),
+            f64::from(image.origin_phys.1),
+        ));
     match region {
         schim_core::FilterRegion::Rect(r) => {
             let nr = r.normalized();
@@ -425,10 +424,9 @@ pub fn draw_capture_overlay(
     let (vw, vh) = view.viewport_logical;
     let scale = f64::from(view.scale_factor.max(0.1));
     let logical_to_phys = Affine::scale(scale);
-    let img_to_phys = Affine::IDENTITY;
 
-    scene.draw_image(view.base_brush, img_to_phys);
-
+    // The screenshot itself is not part of the scene: the window composites its GPU base
+    // layer underneath, keeping full-screen pixels out of vello's image atlas.
     draw_annotations(
         scene,
         view.doc,
@@ -990,10 +988,6 @@ fn draw_toolbar_rows(
     }
 
     ToolbarLayout { bar_rect, buttons }
-}
-
-pub fn frame_to_image_brush(frame: &RgbaFrame) -> vello::peniko::ImageBrush {
-    rgba_to_brush(frame.data.clone(), frame.width, frame.height)
 }
 
 pub(crate) fn to_kurbo_rect(r: RectF) -> Rect {

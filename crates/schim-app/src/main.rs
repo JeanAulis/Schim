@@ -23,7 +23,7 @@ use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::platform::{
     configure_capture_overlay_window, default_capturer, default_ocr,
     has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    PlatformGlobalHotkeys, PlatformStatusBar,
+    release_free_heap_memory, PlatformGlobalHotkeys, PlatformStatusBar,
 };
 use schim_pal::{OcrHints, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
@@ -248,12 +248,56 @@ impl SchimApp {
     }
 
     fn close_all_capture_sessions(&mut self) {
-        self.capture_sessions.clear();
-        if self.pins.is_empty() {
-            if let Some(filters) = &mut self.filters {
-                filters.clear();
+        if let Some(filters) = &mut self.filters {
+            for session in self.capture_sessions.values() {
+                filters.release_layer(session.base_layer_id());
             }
         }
+        self.capture_sessions.clear();
+    }
+
+    fn close_pin(&mut self, window_id: WindowId) {
+        if let Some(pin) = self.pins.remove(&window_id)
+            && let Some(filters) = &mut self.filters
+        {
+            filters.release_layer(pin.base_layer_id());
+        }
+        self.release_gpu_memory_if_idle();
+    }
+
+    fn close_all_pins(&mut self) {
+        if let Some(filters) = &mut self.filters {
+            for pin in self.pins.values() {
+                filters.release_layer(pin.base_layer_id());
+            }
+        }
+        self.pins.clear();
+        self.release_gpu_memory_if_idle();
+    }
+
+    /// Once the last Schim window is gone, hands vello's grow-only GPU pools and caches,
+    /// and the allocator's cache of freed screenshots, back to the system so the menu-bar
+    /// daemon idles small. Keeps the device itself, so the next capture still starts instantly.
+    fn release_gpu_memory_if_idle(&mut self) {
+        let idle = self.capture_sessions.is_empty()
+            && self.pins.is_empty()
+            && self.settings_win.is_none()
+            && self.recording.is_none();
+        if !idle {
+            return;
+        }
+        let Some(gpu) = self.gpu.clone() else {
+            return;
+        };
+        if let Some(filters) = &mut self.filters {
+            filters.clear();
+        }
+        match gpu.release_idle_memory() {
+            Ok(took) => tracing::debug!(ms = took.as_millis() as u64, "released idle GPU memory"),
+            Err(e) => tracing::warn!(error = %e, "failed to release idle GPU memory"),
+        }
+        let heap = release_free_heap_memory();
+        tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
     }
 
     fn spawn_pin_window(
@@ -326,6 +370,7 @@ impl SchimApp {
         if let Some(rec) = self.recording.take() {
             rec.stop_and_finish();
         }
+        self.release_gpu_memory_if_idle();
     }
 
     fn apply_updated_shortcuts(
@@ -481,12 +526,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
             }
             AppUserEvent::Action(SystemAction::CloseAllPins) => {
-                self.pins.clear();
-                if self.capture_sessions.is_empty() {
-                    if let Some(filters) = &mut self.filters {
-                        filters.clear();
-                    }
-                }
+                self.close_all_pins();
             }
             AppUserEvent::Action(SystemAction::OpenShortcutSettings) => {
                 self.open_or_focus_settings_window(event_loop);
@@ -628,6 +668,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
                 SettingsOutcome::CloseWindow => {
                     self.settings_win = None;
+                    self.release_gpu_memory_if_idle();
                 }
             }
             return;
@@ -686,7 +727,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         s.window.request_redraw();
                     }
                 }
-                SessionAction::CloseAll => self.close_all_capture_sessions(),
+                SessionAction::CloseAll => {
+                    self.close_all_capture_sessions();
+                    self.release_gpu_memory_if_idle();
+                }
                 SessionAction::PinDocument { monitor, doc } => {
                     self.close_all_capture_sessions();
                     self.spawn_pin_window(event_loop, monitor, *doc);
@@ -762,7 +806,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
                 PinEventOutcome::CloseSelf => {
-                    self.pins.remove(&window_id);
+                    self.close_pin(window_id);
                 }
             }
         }
@@ -851,7 +895,7 @@ fn run_self_test() -> Result<(), String> {
     });
     assert!(doc.undo());
     assert!(doc.redo());
-    let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc)
+    let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc, None)
         .map_err(|e| e.to_string())?;
 
     // 2. End-to-end macOS Vision OCR verification using GPU-rendered text frame
@@ -872,7 +916,7 @@ fn run_self_test() -> Result<(), String> {
         box_width: None,
     });
     let rendered_ocr_frame =
-        export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc)
+        export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc, None)
             .map_err(|e| e.to_string())?;
     let ocr_doc = default_ocr()
         .recognize(&rendered_ocr_frame, &OcrHints::default())

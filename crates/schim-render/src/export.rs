@@ -1,94 +1,105 @@
 //! 1:1 physical-resolution GPU offscreen compositor for clipboard copy and PNG export.
 
-use schim_core::{RgbaFrame, SchimDocument};
+use schim_core::{PhysicalRect, RectF, RgbaFrame, SchimDocument};
 use vello::kurbo::Affine;
-use vello::peniko::Color;
-use vello::{wgpu, AaConfig, RenderParams, Scene};
+use vello::{wgpu, Scene};
 
 use crate::canvas::draw_annotations;
-use crate::context::GpuContext;
-use crate::filters::{rgba_to_brush, FilterPipelineCache};
+use crate::context::{BaseDraw, BaseLayer, GpuContext};
+use crate::filters::FilterPipelineCache;
 use crate::text::TextEngine;
 use crate::RenderError;
 
-/// Composites `doc` (cropped base frame + GPU WGSL Mosaic/Blur + 1:1 Retina vector annotations)
-/// onto an offscreen `Rgba8Unorm` texture and reads back tightly packed RGBA8 pixels.
+fn layer_covers(layer: &BaseLayer, r: PhysicalRect) -> bool {
+    let (ox, oy) = (layer.origin().0 as i32, layer.origin().1 as i32);
+    r.x >= ox
+        && r.y >= oy
+        && r.x + r.width as i32 <= ox + layer.width() as i32
+        && r.y + r.height as i32 <= oy + layer.height() as i32
+}
+
+/// Composites `doc` (cropped base + GPU Mosaic/Blur + 1:1 Retina vector annotations) on the
+/// GPU and reads back tightly packed RGBA8 pixels.
+///
+/// Pass the window's own `base` layer when it covers the crop (capture overlay, pin) so
+/// nothing is re-uploaded and filter passes are shared; otherwise only the crop is uploaded
+/// for the duration of the call.
 pub fn export_document_rgba(
     gpu: &GpuContext,
     filters: &mut FilterPipelineCache,
     text_engine: &mut TextEngine,
     doc: &mut SchimDocument,
+    base: Option<&BaseLayer>,
 ) -> Result<RgbaFrame, RenderError> {
-    let full_frame = doc
-        .ensure_base_frame()
-        .map_err(|e| RenderError::Export(e.to_string()))?;
-    let resolved_filters = filters.prepare_for_document(doc, &full_frame)?;
+    let temp_layer;
+    let (layer, is_temp, crop) = match base {
+        // The window's layer already holds every pixel we need: no CPU frame access, so a
+        // compressed pin frame is never decompressed just to copy it.
+        Some(layer)
+            if doc.crop_rect.width > 0
+                && doc.crop_rect.height > 0
+                && layer_covers(layer, doc.crop_rect) =>
+        {
+            (layer, false, doc.crop_rect)
+        }
+        _ => {
+            let full_frame = doc
+                .ensure_base_frame()
+                .map_err(|e| RenderError::Export(e.to_string()))?;
+            let crop = doc
+                .crop_rect
+                .clamp_to_bounds(full_frame.width, full_frame.height);
+            if crop.width == 0 || crop.height == 0 {
+                return Err(RenderError::Export(format!(
+                    "invalid dimensions: {}x{}",
+                    crop.width, crop.height
+                )));
+            }
+            temp_layer = BaseLayer::from_frame_region(gpu, &full_frame, crop)?;
+            (&temp_layer, true, crop)
+        }
+    };
+    let (out_w, out_h) = (crop.width, crop.height);
+    let scale = layer.scale_factor().max(0.1);
 
-    let cropped = full_frame
-        .crop(doc.crop_rect)
-        .map_err(|e| RenderError::Export(e.to_string()))?;
-    let out_w = cropped.width;
-    let out_h = cropped.height;
-    let scale = full_frame.scale_factor.max(0.1);
-    let crop_logical = doc.crop_logical_rect();
+    let result = (|| {
+        let resolved_filters = filters.prepare_for_document(doc, layer)?;
+        let crop_logical = doc.crop_logical_rect();
+        let logical_to_export_phys = Affine::scale(f64::from(scale))
+            * Affine::translate((-f64::from(crop_logical.x), -f64::from(crop_logical.y)));
 
-    let mut scene = Scene::new();
-    let cropped_brush = rgba_to_brush(cropped.data.clone(), out_w, out_h);
-    scene.draw_image(&cropped_brush, Affine::IDENTITY);
+        let mut scene = Scene::new();
+        draw_annotations(
+            &mut scene,
+            doc,
+            &resolved_filters,
+            text_engine,
+            scale,
+            logical_to_export_phys,
+            None,
+            false,
+        );
 
-    let logical_to_export_phys = Affine::scale(f64::from(scale))
-        * Affine::translate((-f64::from(crop_logical.x), -f64::from(crop_logical.y)));
+        let (ox, oy) = layer.origin();
+        let base_draw = BaseDraw {
+            layer,
+            dest: RectF::new(0.0, 0.0, out_w as f32, out_h as f32),
+            src: RectF::new(
+                (crop.x - ox as i32) as f32,
+                (crop.y - oy as i32) as f32,
+                out_w as f32,
+                out_h as f32,
+            ),
+        };
+        let out_tex = gpu.render_scene_to_texture(&scene, out_w, out_h, Some(base_draw))?;
+        let bytes = readback_rgba_texture(gpu, &out_tex, out_w, out_h)?;
+        RgbaFrame::new(out_w, out_h, scale, bytes).map_err(|e| RenderError::Export(e.to_string()))
+    })();
 
-    draw_annotations(
-        &mut scene,
-        doc,
-        &resolved_filters,
-        text_engine,
-        scale,
-        logical_to_export_phys,
-        None,
-        false,
-    );
-
-    let out_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("schim-export-target"),
-        size: wgpu::Extent3d {
-            width: out_w,
-            height: out_h,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-    {
-        let mut renderer = gpu
-            .renderer
-            .lock()
-            .map_err(|_| RenderError::Vello("renderer mutex poisoned".into()))?;
-        renderer
-            .render_to_texture(
-                &gpu.device,
-                &gpu.queue,
-                &scene,
-                &out_view,
-                &RenderParams {
-                    base_color: Color::TRANSPARENT,
-                    width: out_w,
-                    height: out_h,
-                    antialiasing_method: AaConfig::Area,
-                },
-            )
-            .map_err(|e| RenderError::Vello(e.to_string()))?;
+    if is_temp {
+        filters.release_layer(layer.id());
     }
-
-    let bytes = readback_rgba_texture(gpu, &out_tex, out_w, out_h)?;
-    RgbaFrame::new(out_w, out_h, scale, bytes).map_err(|e| RenderError::Export(e.to_string()))
+    result
 }
 
 /// Composites `doc` at 1:1 physical resolution and encodes a Retina-aware PNG byte vector.
@@ -97,8 +108,9 @@ pub fn export_document_png(
     filters: &mut FilterPipelineCache,
     text_engine: &mut TextEngine,
     doc: &mut SchimDocument,
+    base: Option<&BaseLayer>,
 ) -> Result<Vec<u8>, RenderError> {
-    let frame = export_document_rgba(gpu, filters, text_engine, doc)?;
+    let frame = export_document_rgba(gpu, filters, text_engine, doc, base)?;
     encode_png(&frame)
 }
 
@@ -279,9 +291,120 @@ mod tests {
             box_width: None,
         });
 
-        let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc)
+        let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc, None)
             .expect("GPU export should produce PNG");
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png_bytes.len() > 200);
+    }
+
+    /// Deterministic, high-entropy test frame (every pixel differs from its neighbours).
+    fn noise_frame(w: u32, h: u32, scale: f32) -> Arc<RgbaFrame> {
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        let mut s = 0x9E37_79B9u32;
+        for px in data.as_chunks_mut::<4>().0 {
+            s ^= s << 13;
+            s ^= s >> 17;
+            s ^= s << 5;
+            *px = [s as u8, (s >> 8) as u8, (s >> 16) as u8, 255];
+        }
+        Arc::new(RgbaFrame::new(w, h, scale, data).unwrap())
+    }
+
+    fn px(frame: &RgbaFrame, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * frame.width + x) * 4) as usize;
+        frame.data[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn composite_reproduces_base_pixels_exactly_for_any_crop_and_layer() {
+        let gpu = GpuContext::global().expect("Metal GPU context should initialize");
+        let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));
+        let mut te = TextEngine::new();
+        let frame = noise_frame(301, 203, 2.0);
+        let crop = PhysicalRect::new(37, 19, 150, 101);
+
+        // Through a temporary crop-only layer, and through a full-frame window layer.
+        let full_layer = BaseLayer::from_frame(&gpu, &frame);
+        for base in [None, Some(&full_layer)] {
+            let mut doc = SchimDocument::new(7, Arc::clone(&frame), crop);
+            let out = export_document_rgba(&gpu, &mut filters, &mut te, &mut doc, base).unwrap();
+            assert_eq!((out.width, out.height), (150, 101));
+            for y in 0..out.height {
+                for x in 0..out.width {
+                    assert_eq!(
+                        px(&out, x, y),
+                        px(&frame, x + 37, y + 19),
+                        "pixel ({x},{y}) differs (base layer: {})",
+                        base.is_some()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mosaic_only_touches_its_region_and_matches_between_full_and_cropped_layers() {
+        let gpu = GpuContext::global().expect("Metal GPU context should initialize");
+        let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));
+        let mut te = TextEngine::new();
+        let frame = noise_frame(320, 240, 2.0);
+        // Crop origin deliberately not a multiple of the mosaic block size.
+        let crop = PhysicalRect::new(21, 13, 260, 200);
+        let region = RectF::new(40.0, 30.0, 50.0, 40.0); // logical; phys 80..180 x 60..140
+
+        let render = |filters: &mut FilterPipelineCache, te: &mut TextEngine, base| {
+            let mut doc = SchimDocument::new(9, Arc::clone(&frame), crop);
+            doc.add_node(AnnotationNode::Mosaic {
+                id: 0,
+                region: FilterRegion::Rect(region),
+                block_size: 6,
+            });
+            export_document_rgba(&gpu, filters, te, &mut doc, base).unwrap()
+        };
+        let full_layer = BaseLayer::from_frame(&gpu, &frame);
+        let via_full = render(&mut filters, &mut te, Some(&full_layer));
+        let via_crop = render(&mut filters, &mut te, None);
+
+        let (mut changed_inside, mut checked) = (0, 0);
+        for y in 0..via_full.height {
+            for x in 0..via_full.width {
+                let (gx, gy) = (x + 21, y + 13);
+                let inside = (82..178).contains(&gx) && (62..138).contains(&gy);
+                let outside = !(78..182).contains(&gx) || !(58..142).contains(&gy);
+                let a = px(&via_full, x, y);
+                if outside {
+                    assert_eq!(
+                        a,
+                        px(&frame, gx, gy),
+                        "pixel ({gx},{gy}) outside region changed"
+                    );
+                }
+                if inside {
+                    checked += 1;
+                    if a != px(&frame, gx, gy) {
+                        changed_inside += 1;
+                    }
+                    // Same tile grid whether the layer is the whole screen or just the crop.
+                    let b = px(&via_crop, x, y);
+                    for c in 0..4 {
+                        assert!(
+                            a[c].abs_diff(b[c]) <= 1,
+                            "mosaic differs at ({gx},{gy}): {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            changed_inside * 10 > checked * 9,
+            "mosaic barely changed the region"
+        );
+        assert_eq!(
+            filters.cached_pass_count(),
+            1,
+            "only the live layer's pass stays cached"
+        );
+        filters.release_layer(full_layer.id());
+        assert_eq!(filters.cached_pass_count(), 0);
     }
 }
