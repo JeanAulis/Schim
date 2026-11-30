@@ -1,5 +1,35 @@
-//! Platform-independent core domain models for Schim.
+//! Platform-independent core domain models, mixed-DPI geometry, and non-destructive document engine.
 
-pub fn crate_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+pub mod annotation;
+pub mod color;
+pub mod document;
+pub mod frame;
+pub mod geometry;
+pub mod history;
+pub mod ocr;
+
+use thiserror::Error;
+
+pub use annotation::{
+    AnnotationNode, ArrowStyle, ControlHandle, ControlHandleKind, FilterRegion, NodeId,
+    StrokeFillStyle, StrokePoint, TextStyle, ToolKind,
+};
+pub use color::{ColorFormat, ColorRgba};
+pub use document::{DocId, SchimDocument};
+pub use frame::{BaseFrameStore, RgbaFrame};
+pub use geometry::{
+    DisplayId, LogicalPoint, LogicalRect, LogicalSize, MonitorInfo, MonitorTopology,
+    PhysicalPoint, PhysicalRect, PhysicalSize, PointF, RectF, WindowRectInfo,
+};
+pub use history::{DocOp, HistoryStack};
+pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("invalid dimensions: {width}x{height}")]
+    InvalidDimensions { width: u32, height: u32 },
+    #[error("invalid frame buffer length: expected {expected} bytes, got {actual}")]
+    InvalidFrameBuffer { expected: usize, actual: usize },
+    #[error("compression/decompression error: {0}")]
+    Compression(String),
 }
