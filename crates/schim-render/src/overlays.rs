@@ -1,5 +1,6 @@
 //! Renderers for Live-Text OCR overlay, vector-sharp Pin windows, and Recording HUD.
 
+use schim_core::i18n;
 use schim_core::{ColorRgba, NodeId, OcrDocument, PointF, RectF, SchimDocument, ToolKind};
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill, ImageBrush};
@@ -36,9 +37,9 @@ pub fn draw_ocr_overlay(
     }
 
     let hint = if ocr_doc.is_empty() {
-        "未识别到文字 · Esc 退出识字"
+        i18n::t().ocr_hint_empty
     } else {
-        "实况选词：拖拽框选局部文字自动复制 · Esc 退出识字"
+        i18n::t().ocr_hint_live
     };
     let (tw, _) = text_engine.measure_text(hint, 11.0, None);
     let pill_w = tw + 16.0;
@@ -170,13 +171,19 @@ pub fn draw_pin_window(
     let mut layout = PinOverlayLayout::default();
 
     if view.is_hovered && !view.is_editing && !view.ocr_mode {
-        let pills: &[(PinActionKind, &str, f32)] = &[
-            (PinActionKind::EditToggle, "编辑", 34.0),
-            (PinActionKind::OcrToggle, "识字", 34.0),
-            (PinActionKind::PassthroughToggle, "穿透", 34.0),
-            (PinActionKind::Copy, "复制", 34.0),
+        let t = i18n::t();
+        let pills = [
+            (PinActionKind::EditToggle, t.pin_edit, 34.0f32),
+            (PinActionKind::OcrToggle, t.pin_ocr, 34.0),
+            (PinActionKind::PassthroughToggle, t.pin_passthrough, 34.0),
+            (PinActionKind::Copy, t.pin_copy, 34.0),
             (PinActionKind::Close, "✕", 22.0),
-        ];
+        ]
+        .map(|(kind, label, min_w)| {
+            let (tw, _) = text_engine.measure_text(label, 11.0, None);
+            (kind, label, min_w.max(tw + 12.0))
+        });
+        let pills = pills.as_slice();
         let total_w: f32 = pills.iter().map(|(_, _, w)| *w + 4.0).sum::<f32>() + 8.0;
         let px = (img_w - total_w - 6.0).max(6.0);
         let py = 6.0f32;
@@ -315,10 +322,12 @@ pub fn draw_recording_hud(
         None,
         &stop_rr,
     );
+    let stop_label = i18n::t().hud_stop;
+    let (stop_tw, _) = text_engine.measure_text(stop_label, 11.0, None);
     text_engine.draw_text(
         scene,
-        "■ 停止",
-        PointF::new(stop_rect.x + 10.0, stop_rect.y + 6.0),
+        stop_label,
+        PointF::new(stop_rect.x + (stop_rect.width - stop_tw) * 0.5, stop_rect.y + 6.0),
         11.0,
         ColorRgba::WHITE,
         None,
@@ -336,11 +345,12 @@ pub fn draw_recording_hud(
             None,
             &pause_rr,
         );
-        let plabel = if view.is_paused { "继续" } else { "暂停" };
+        let plabel = if view.is_paused { i18n::t().hud_resume } else { i18n::t().hud_pause };
+        let (ptw, _) = text_engine.measure_text(plabel, 11.0, None);
         text_engine.draw_text(
             scene,
             plabel,
-            PointF::new(pause_rect.x + 11.0, pause_rect.y + 6.0),
+            PointF::new(pause_rect.x + (pause_rect.width - ptw) * 0.5, pause_rect.y + 6.0),
             11.0,
             ColorRgba::WHITE,
             None,

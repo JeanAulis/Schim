@@ -20,7 +20,7 @@ pub use permissions::{
     request_screen_capture_permission,
 };
 pub use recorder::MacMediaRecorder;
-pub use tray::MacStatusBar;
+pub use tray::{preferred_languages, MacStatusBar};
 pub use window::{
     appkit_view_and_window, configure_capture_overlay_window, configure_pin_window,
     focus_regular_window, open_file_in_default_app, place_and_configure_pin_window,
