@@ -2058,6 +2058,8 @@ name = "schim-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "libc",
+ "objc2 0.6.5",
  "parley",
  "png",
  "pollster",

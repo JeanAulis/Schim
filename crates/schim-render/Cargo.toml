@@ -14,3 +14,7 @@ pollster.workspace = true
 png.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
+objc2.workspace = true
