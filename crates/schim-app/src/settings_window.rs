@@ -164,7 +164,7 @@ impl SettingsWindow {
             ("就绪：点击右侧胶囊录制快捷键，修改后立即热生效".to_string(), false)
         } else {
             (
-                "部分全局快捷键被系统或其他应用占用（见 ⚠ 标记）".to_string(),
+                "部分全局快捷键被系统或其他应用占用（见 [!] 标记）".to_string(),
                 true,
             )
         };
@@ -211,7 +211,7 @@ impl SettingsWindow {
     pub fn set_os_conflicts(&mut self, os_conflict_slots: Vec<ShortcutSlot>) {
         self.os_conflict_slots = os_conflict_slots;
         if !self.os_conflict_slots.is_empty() {
-            self.status_message = "⚠ 系统热键注册失败（可能与系统或其它软件冲突）".to_string();
+            self.status_message = "[冲突] 系统热键注册失败（可能与系统或其它软件冲突）".to_string();
             self.status_is_error = true;
         }
         self.window.request_redraw();

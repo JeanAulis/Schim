@@ -1,12 +1,18 @@
-//! CJK + Latin text shaping and measurement via `parley`, rendered into `vello::Scene`.
+//! CJK + Latin + OS modifier symbol text shaping and measurement via `parley`, rendered into `vello::Scene`.
 
-use parley::{FontContext, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
+use std::borrow::Cow;
+
+use parley::{FontContext, FontFamily, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
 use schim_core::{ColorRgba, PointF};
 use vello::kurbo::Affine;
 use vello::peniko::{Color, Fill};
 use vello::{Glyph, Scene};
 
-/// Reusable text shaper supporting macOS CJK + Latin system font fallback.
+/// Ordered cross-platform fallback stack ensuring CJK, Latin, UI geometric symbols (`✕`, `■`),
+/// and Apple/Windows shortcut symbols (`⌘`, `⇧`, `⌥`, `⌃`) resolve to outline vector glyphs.
+const UI_FONT_STACK: &str = "PingFang SC, Hiragino Sans GB, STHeiti, Helvetica Neue, Lucida Grande, Menlo, Apple Symbols, Segoe UI, Microsoft YaHei, Segoe UI Symbol, Noto Sans CJK SC, sans-serif";
+
+/// Reusable text shaper supporting macOS CJK + Latin + shortcut symbol font fallback.
 pub struct TextEngine {
     font_cx: FontContext,
     layout_cx: LayoutContext<[u8; 4]>,
@@ -36,6 +42,9 @@ impl TextEngine {
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, 1.0, true);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(
+            UI_FONT_STACK,
+        ))));
         builder.push_default(StyleProperty::FontSize(font_size.max(8.0)));
         builder.push_default(StyleProperty::Brush([color.r, color.g, color.b, color.a]));
         let mut layout = builder.build(text);
@@ -96,5 +105,96 @@ impl TextEngine {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::GpuContext;
+    use crate::export::readback_rgba_texture;
+    use vello::wgpu;
+
+    #[test]
+    fn shapes_macos_modifier_symbols_and_cjk_without_tofu() {
+        use vello::{AaConfig, RenderParams};
+
+        let mut engine = TextEngine::new();
+        let sample = "⇧⌘A ⌃⌥F5 ✕ ■ 区域截图 快捷键设置";
+        let layout = engine.build_layout(sample, 16.0, ColorRgba::WHITE, None);
+
+        let mut glyph_count = 0usize;
+        let mut notdef_count = 0usize;
+        for line in layout.lines() {
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
+                    for g in glyph_run.positioned_glyphs() {
+                        glyph_count += 1;
+                        if g.id == 0 {
+                            notdef_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(glyph_count > 0, "expected shaped glyphs for {sample:?}");
+        assert_eq!(
+            notdef_count, 0,
+            "found {notdef_count} .notdef tofu glyphs in {sample:?}"
+        );
+
+        // Also verify GPU offscreen render of standalone "⌘" produces visible pixels.
+        let gpu = GpuContext::global().expect("Metal GPU context");
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("schim-cmd-glyph-test"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let out_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut scene = Scene::new();
+        engine.draw_text(
+            &mut scene,
+            "⌘",
+            PointF::new(12.0, 12.0),
+            32.0,
+            ColorRgba::WHITE,
+            None,
+            Affine::IDENTITY,
+        );
+        {
+            let mut renderer = gpu.renderer.lock().expect("renderer lock");
+            renderer
+                .render_to_texture(
+                    &gpu.device,
+                    &gpu.queue,
+                    &scene,
+                    &out_view,
+                    &RenderParams {
+                        base_color: Color::BLACK,
+                        width: 64,
+                        height: 64,
+                        antialiasing_method: AaConfig::Area,
+                    },
+                )
+                .expect("render ⌘ glyph");
+        }
+        let rgba = readback_rgba_texture(&gpu, &tex, 64, 64).expect("readback ⌘ texture");
+        let bright_pixels = rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] > 180 && px[1] > 180 && px[2] > 180)
+            .count();
+        assert!(
+            bright_pixels > 20,
+            "expected rendered '⌘' glyph pixels, found {bright_pixels}"
+        );
     }
 }

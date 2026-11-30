@@ -293,7 +293,7 @@ fn draw_slot_section(
             (
                 Color::from_rgba8(120, 53, 15, 220),
                 Color::from_rgba8(245, 158, 11, 255),
-                format!("⚠ {}", view.shortcuts.get(slot).display_macos()),
+                format!("! {}", view.shortcuts.get(slot).display_macos()),
             )
         } else {
             let f = if is_hovered {

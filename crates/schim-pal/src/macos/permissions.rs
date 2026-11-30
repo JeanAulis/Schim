@@ -13,10 +13,15 @@ pub fn request_screen_capture_permission() -> bool {
     CGRequestScreenCaptureAccess()
 }
 
-/// Opens macOS System Settings directly on Privacy & Security -> Screen Recording.
+/// Opens macOS System Settings directly on Privacy & Security -> Screen Recording,
+/// requesting permission first so macOS automatically registers Schim.app in the TCC list.
 pub fn open_screen_recording_settings() {
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::NSURL;
+
+    if !CGPreflightScreenCaptureAccess() {
+        let _ = CGRequestScreenCaptureAccess();
+    }
 
     let url_str = NSString::from_str(
         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
