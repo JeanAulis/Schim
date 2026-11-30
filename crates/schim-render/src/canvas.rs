@@ -9,6 +9,7 @@ use vello::peniko::{Color, Fill};
 use vello::Scene;
 
 use crate::filters::{rgba_to_brush, ResolvedFilters};
+use crate::overlays::draw_ocr_overlay;
 use crate::text::TextEngine;
 
 /// Button identifiers inside the floating secondary-edit toolbar.
@@ -18,6 +19,10 @@ pub enum ToolbarButtonKind {
     ColorSwatch(ColorRgba),
     Undo,
     Redo,
+    Pin,
+    Ocr,
+    RecordMp4,
+    RecordGif,
     Save,
     Copy,
     Cancel,
@@ -65,6 +70,8 @@ pub struct CaptureOverlayView<'a> {
     pub color_format: ColorFormat,
     pub show_loupe: bool,
     pub hidden_text_node: Option<NodeId>,
+    pub ocr_mode: bool,
+    pub ocr_selected_rects: &'a [RectF],
 }
 
 /// Renders all vector and filter annotations of `doc` into `scene` under `base_transform`.
@@ -108,17 +115,8 @@ pub fn draw_annotations(
                     &box_rect,
                 );
                 for h in node.control_handles() {
-                    let c = Circle::new(
-                        (f64::from(h.position.x), f64::from(h.position.y)),
-                        5.0,
-                    );
-                    scene.fill(
-                        Fill::NonZero,
-                        base_transform,
-                        Color::WHITE,
-                        None,
-                        &c,
-                    );
+                    let c = Circle::new((f64::from(h.position.x), f64::from(h.position.y)), 5.0);
+                    scene.fill(Fill::NonZero, base_transform, Color::WHITE, None, &c);
                     scene.stroke(
                         &Stroke::new(1.8),
                         base_transform,
@@ -186,7 +184,16 @@ fn draw_single_node(
             style,
             ..
         } => {
-            draw_arrow(scene, *start, *end, *ctrl, style.color, style.stroke_width, style.head_size, base_transform);
+            draw_arrow(
+                scene,
+                *start,
+                *end,
+                *ctrl,
+                style.color,
+                style.stroke_width,
+                style.head_size,
+                base_transform,
+            );
         }
         AnnotationNode::Pen {
             points,
@@ -239,13 +246,7 @@ fn draw_single_node(
         } => {
             let c = Circle::new((f64::from(center.x), f64::from(center.y)), f64::from(*radius));
             scene.fill(Fill::NonZero, base_transform, to_peniko(*color), None, &c);
-            scene.stroke(
-                &Stroke::new(2.0),
-                base_transform,
-                Color::WHITE,
-                None,
-                &c,
-            );
+            scene.stroke(&Stroke::new(2.0), base_transform, Color::WHITE, None, &c);
             let label = index.to_string();
             let font_size = (*radius * 1.15).clamp(11.0, 26.0);
             let (tw, th) = text_engine.measure_text(&label, font_size, None);
@@ -316,7 +317,10 @@ fn draw_clipped_filter(
                 return;
             }
             if points.len() == 1 {
-                let c = Circle::new((f64::from(points[0].x), f64::from(points[0].y)), f64::from(*radius));
+                let c = Circle::new(
+                    (f64::from(points[0].x), f64::from(points[0].y)),
+                    f64::from(*radius),
+                );
                 scene.push_clip_layer(Fill::NonZero, base_transform, &c);
                 scene.draw_image(brush, img_to_logical);
                 scene.pop_layer();
@@ -410,7 +414,7 @@ fn smooth_path(mut iter: impl Iterator<Item = PointF>) -> BezPath {
     path
 }
 
-/// Renders the full capture overlay (frozen desktop, dark mask, window snap, annotations, loupe, toolbar).
+/// Renders the full capture overlay (frozen desktop, dark mask, window snap, annotations, OCR, loupe, toolbar).
 pub fn draw_capture_overlay(
     scene: &mut Scene,
     view: &CaptureOverlayView<'_>,
@@ -422,10 +426,8 @@ pub fn draw_capture_overlay(
     let logical_to_phys = Affine::scale(scale);
     let img_to_phys = Affine::IDENTITY;
 
-    // 1. Frozen desktop background frame (1:1 physical alignment)
     scene.draw_image(view.base_brush, img_to_phys);
 
-    // 2. Vector & filter annotations inside logical space
     draw_annotations(
         scene,
         view.doc,
@@ -434,10 +436,23 @@ pub fn draw_capture_overlay(
         view.scale_factor,
         logical_to_phys,
         view.hidden_text_node,
-        view.selection_confirmed,
+        view.selection_confirmed && !view.ocr_mode,
     );
 
-    // 3. Selection mask or snapped window highlight
+    if view.ocr_mode {
+        if let Some(ocr_doc) = &view.doc.ocr_cache {
+            draw_ocr_overlay(
+                scene,
+                ocr_doc,
+                view.ocr_selected_rects,
+                text_engine,
+                logical_to_phys,
+                logical_to_phys,
+                view.viewport_logical,
+            );
+        }
+    }
+
     let mask_color = Color::from_rgba8(0, 0, 0, 120);
     let active_rect = view.selection_rect.map(|r| r.normalized()).or_else(|| {
         view.hovered_window.map(|w| {
@@ -458,12 +473,21 @@ pub fn draw_capture_overlay(
         let cw = (clamped_x1 - clamped_x0).max(0.0);
         let ch = (clamped_y1 - clamped_y0).max(0.0);
 
-        // 4 outer mask rectangles around selection
         let masks = [
             Rect::new(0.0, 0.0, f64::from(vw), f64::from(clamped_y0)),
             Rect::new(0.0, f64::from(clamped_y1), f64::from(vw), f64::from(vh)),
-            Rect::new(0.0, f64::from(clamped_y0), f64::from(clamped_x0), f64::from(clamped_y1)),
-            Rect::new(f64::from(clamped_x1), f64::from(clamped_y0), f64::from(vw), f64::from(clamped_y1)),
+            Rect::new(
+                0.0,
+                f64::from(clamped_y0),
+                f64::from(clamped_x0),
+                f64::from(clamped_y1),
+            ),
+            Rect::new(
+                f64::from(clamped_x1),
+                f64::from(clamped_y0),
+                f64::from(vw),
+                f64::from(clamped_y1),
+            ),
         ];
         for m in masks {
             if m.width() > 0.0 && m.height() > 0.0 {
@@ -479,14 +503,17 @@ pub fn draw_capture_overlay(
         );
         let accent = Color::from_rgba8(56, 189, 248, 255);
         scene.stroke(
-            &Stroke::new(if view.selection_rect.is_some() { 1.8 } else { 2.5 }),
+            &Stroke::new(if view.selection_rect.is_some() {
+                1.8
+            } else {
+                2.5
+            }),
             logical_to_phys,
             accent,
             None,
             &border_rect,
         );
 
-        // 8 resize handles once user has a selection
         if view.selection_rect.is_some() {
             for h in schim_core::annotation::rect_8_handles(RectF::new(clamped_x0, clamped_y0, cw, ch)) {
                 let c = Circle::new((f64::from(h.position.x), f64::from(h.position.y)), 4.0);
@@ -495,7 +522,6 @@ pub fn draw_capture_overlay(
             }
         }
 
-        // Size pill above selection
         let phys_w = (cw * view.scale_factor).round() as u32;
         let phys_h = (ch * view.scale_factor).round() as u32;
         let size_label = if let (None, Some(win)) = (view.selection_rect, view.hovered_window) {
@@ -548,15 +574,13 @@ pub fn draw_capture_overlay(
         );
     }
 
-    // 4. 11x11 Pixel Loupe when selecting / adjusting
     if view.show_loupe {
         draw_loupe(scene, view, text_engine, logical_to_phys);
     }
 
-    // 5. Floating rounded dark toolbar once selection is confirmed
     if view.selection_confirmed {
         if let Some(sel) = view.selection_rect {
-            return draw_toolbar(scene, view, text_engine, sel.normalized(), logical_to_phys);
+            return draw_capture_toolbar(scene, view, text_engine, sel.normalized(), logical_to_phys);
         }
     }
 
@@ -608,7 +632,6 @@ fn draw_loupe(
         &bg,
     );
 
-    // 11x11 pixel grid
     let cell = 12.0f32;
     let gx = lx + 11.0;
     let gy = ly + 10.0;
@@ -669,7 +692,7 @@ fn draw_loupe(
     );
 }
 
-fn draw_toolbar(
+fn draw_capture_toolbar(
     scene: &mut Scene,
     view: &CaptureOverlayView<'_>,
     text_engine: &mut TextEngine,
@@ -677,22 +700,26 @@ fn draw_toolbar(
     logical_to_phys: Affine,
 ) -> ToolbarLayout {
     let (vw, vh) = view.viewport_logical;
-    let items: &[(ToolbarButtonKind, &str)] = &[
-        (ToolbarButtonKind::Tool(ToolKind::Select), "选"),
-        (ToolbarButtonKind::Tool(ToolKind::Rect), "框"),
-        (ToolbarButtonKind::Tool(ToolKind::Ellipse), "圆"),
-        (ToolbarButtonKind::Tool(ToolKind::Arrow), "箭"),
-        (ToolbarButtonKind::Tool(ToolKind::Pen), "笔"),
-        (ToolbarButtonKind::Tool(ToolKind::Highlighter), "光"),
-        (ToolbarButtonKind::Tool(ToolKind::StepCounter), "序"),
-        (ToolbarButtonKind::Tool(ToolKind::Mosaic), "码"),
-        (ToolbarButtonKind::Tool(ToolKind::Blur), "糊"),
-        (ToolbarButtonKind::Tool(ToolKind::Text), "文"),
-        (ToolbarButtonKind::Undo, "撤"),
-        (ToolbarButtonKind::Redo, "重"),
-        (ToolbarButtonKind::Save, "存"),
-        (ToolbarButtonKind::Copy, "复制"),
-        (ToolbarButtonKind::Cancel, "✕"),
+    let items: &[(ToolbarButtonKind, &str, f32)] = &[
+        (ToolbarButtonKind::Tool(ToolKind::Select), "选", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Rect), "框", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Ellipse), "圆", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Arrow), "箭", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Pen), "笔", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Highlighter), "光", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::StepCounter), "序", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Mosaic), "码", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Blur), "糊", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Text), "文", 26.0),
+        (ToolbarButtonKind::Undo, "撤", 26.0),
+        (ToolbarButtonKind::Redo, "重", 26.0),
+        (ToolbarButtonKind::Pin, "贴图", 38.0),
+        (ToolbarButtonKind::Ocr, "识字", 38.0),
+        (ToolbarButtonKind::RecordMp4, "录屏", 38.0),
+        (ToolbarButtonKind::RecordGif, "GIF", 32.0),
+        (ToolbarButtonKind::Save, "存", 26.0),
+        (ToolbarButtonKind::Copy, "复制", 42.0),
+        (ToolbarButtonKind::Cancel, "✕", 26.0),
     ];
     let colors = [
         ColorRgba::RED,
@@ -702,24 +729,15 @@ fn draw_toolbar(
         ColorRgba::BLUE,
         ColorRgba::WHITE,
     ];
-
-    let btn_w = 28.0f32;
-    let copy_w = 44.0f32;
-    let btn_h = 28.0f32;
-    let gap = 4.0f32;
-    let color_w = 18.0f32;
-    let total_w = 10.0
-        + (items.len() as f32 - 1.0) * (btn_w + gap)
-        + copy_w
-        + gap
-        + (colors.len() as f32) * (color_w + 3.0)
-        + 10.0;
+    let total_w = estimate_toolbar_width(items, &colors);
     let bar_h = 38.0f32;
-
-    let mut bx = (sel.right() - total_w).max(8.0).min((vw - total_w - 8.0).max(8.0));
-    if sel.x > 8.0 && sel.x + total_w <= vw - 8.0 {
-        bx = sel.x.max(8.0);
-    }
+    let bx = if sel.x > 8.0 && sel.x + total_w <= vw - 8.0 {
+        sel.x.max(8.0)
+    } else {
+        (sel.right() - total_w)
+            .max(8.0)
+            .min((vw - total_w - 8.0).max(8.0))
+    };
     let by = if sel.bottom() + 10.0 + bar_h <= vh - 6.0 {
         sel.bottom() + 10.0
     } else if sel.y - 10.0 - bar_h >= 6.0 {
@@ -728,7 +746,154 @@ fn draw_toolbar(
         (vh - bar_h - 12.0).max(8.0)
     };
 
-    let bar_rect = RectF::new(bx, by, total_w, bar_h);
+    draw_toolbar_rows(
+        scene,
+        text_engine,
+        items,
+        &colors,
+        PointF::new(bx, by),
+        (vw - 16.0).max(total_w),
+        view.active_tool,
+        view.active_color,
+        view.ocr_mode,
+        logical_to_phys,
+    )
+}
+
+/// Shared multi-row-capable toolbar drawer used by both CaptureOverlay and PinWindow editing mode.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_pin_editing_toolbar(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    origin: PointF,
+    max_width: f32,
+    active_tool: ToolKind,
+    active_color: ColorRgba,
+    ocr_mode: bool,
+    logical_to_phys: Affine,
+) -> ToolbarLayout {
+    let items: &[(ToolbarButtonKind, &str, f32)] = &[
+        (ToolbarButtonKind::Tool(ToolKind::Select), "选", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Rect), "框", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Ellipse), "圆", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Arrow), "箭", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Pen), "笔", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Highlighter), "光", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::StepCounter), "序", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Mosaic), "码", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Blur), "糊", 26.0),
+        (ToolbarButtonKind::Tool(ToolKind::Text), "文", 26.0),
+        (ToolbarButtonKind::Undo, "撤", 26.0),
+        (ToolbarButtonKind::Redo, "重", 26.0),
+        (ToolbarButtonKind::Ocr, "识字", 36.0),
+        (ToolbarButtonKind::Save, "存", 26.0),
+        (ToolbarButtonKind::Copy, "复制", 40.0),
+        (ToolbarButtonKind::Cancel, "完成", 38.0),
+    ];
+    let colors = [
+        ColorRgba::RED,
+        ColorRgba::ORANGE,
+        ColorRgba::YELLOW,
+        ColorRgba::GREEN,
+        ColorRgba::BLUE,
+        ColorRgba::WHITE,
+    ];
+    draw_toolbar_rows(
+        scene,
+        text_engine,
+        items,
+        &colors,
+        origin,
+        max_width.max(220.0),
+        active_tool,
+        active_color,
+        ocr_mode,
+        logical_to_phys,
+    )
+}
+
+pub fn estimate_pin_toolbar_height(max_width: f32) -> f32 {
+    let widths = [26.0f32; 12]
+        .into_iter()
+        .chain([36.0, 26.0, 40.0, 38.0])
+        .chain([18.0; 6]);
+    let mut rows = 1usize;
+    let mut x = 8.0f32;
+    for w in widths {
+        if x + w + 4.0 > max_width.max(220.0) - 8.0 && x > 8.0 {
+            rows += 1;
+            x = 8.0;
+        }
+        x += w + 4.0;
+    }
+    (rows as f32) * 32.0 + 10.0
+}
+
+fn estimate_toolbar_width(items: &[(ToolbarButtonKind, &str, f32)], colors: &[ColorRgba]) -> f32 {
+    let mut w = 16.0f32;
+    for (_, _, bw) in items {
+        w += *bw + 4.0;
+    }
+    w += (colors.len() as f32) * 21.0 + 4.0;
+    w
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_toolbar_rows(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    items: &[(ToolbarButtonKind, &str, f32)],
+    colors: &[ColorRgba],
+    origin: PointF,
+    max_width: f32,
+    active_tool: ToolKind,
+    active_color: ColorRgba,
+    ocr_mode: bool,
+    logical_to_phys: Affine,
+) -> ToolbarLayout {
+    let mut placed: Vec<(ToolbarButtonKind, Option<&str>, RectF)> = Vec::new();
+    let pad_x = 8.0f32;
+    let pad_y = 5.0f32;
+    let row_h = 28.0f32;
+    let row_step = 32.0f32;
+    let gap = 4.0f32;
+
+    let mut cx = origin.x + pad_x;
+    let mut cy = origin.y + pad_y;
+    let mut max_right = origin.x + 120.0;
+
+    for (idx, (kind, label, bw)) in items.iter().enumerate() {
+        if cx + *bw > origin.x + max_width - pad_x && cx > origin.x + pad_x {
+            cx = origin.x + pad_x;
+            cy += row_step;
+        }
+        let rect = RectF::new(cx, cy, *bw, row_h);
+        placed.push((*kind, Some(*label), rect));
+        max_right = max_right.max(rect.right() + pad_x);
+        cx += *bw + gap;
+
+        if idx == 9 {
+            for &c in colors {
+                let cw = 18.0f32;
+                if cx + cw > origin.x + max_width - pad_x && cx > origin.x + pad_x {
+                    cx = origin.x + pad_x;
+                    cy += row_step;
+                }
+                let cr = RectF::new(cx, cy + 5.0, cw, cw);
+                placed.push((ToolbarButtonKind::ColorSwatch(c), None, cr));
+                max_right = max_right.max(cr.right() + pad_x);
+                cx += cw + 3.0;
+            }
+            cx += 3.0;
+        }
+    }
+
+    let bar_rect = RectF::new(
+        origin.x,
+        origin.y,
+        (max_right - origin.x).min(max_width),
+        (cy - origin.y) + row_h + pad_y,
+    );
     let bar_rr = RoundedRect::from_rect(to_kurbo_rect(bar_rect), 10.0);
     scene.fill(
         Fill::NonZero,
@@ -745,53 +910,14 @@ fn draw_toolbar(
         &bar_rr,
     );
 
-    let mut buttons = Vec::with_capacity(items.len() + colors.len());
-    let mut cx = bx + 8.0;
-    let cy = by + 5.0;
-
-    for (idx, (kind, label)) in items.iter().enumerate() {
-        let w = if *kind == ToolbarButtonKind::Copy {
-            copy_w
-        } else {
-            btn_w
-        };
-        let r = RectF::new(cx, cy, w, btn_h);
-        let is_active = matches!(kind, ToolbarButtonKind::Tool(t) if *t == view.active_tool);
-        let is_primary = *kind == ToolbarButtonKind::Copy;
-
-        if is_active || is_primary {
-            let bg_c = if is_primary {
-                Color::from_rgba8(34, 197, 94, 230)
-            } else {
-                Color::from_rgba8(59, 130, 246, 230)
-            };
-            let btn_rr = RoundedRect::from_rect(to_kurbo_rect(r), 6.0);
-            scene.fill(Fill::NonZero, logical_to_phys, bg_c, None, &btn_rr);
-        }
-
-        let (tw, _) = text_engine.measure_text(label, 12.0, None);
-        text_engine.draw_text(
-            scene,
-            label,
-            PointF::new(cx + (w - tw) * 0.5, cy + 7.0),
-            12.0,
-            ColorRgba::WHITE,
-            None,
-            logical_to_phys,
-        );
-        buttons.push(ToolbarButtonRect {
-            kind: *kind,
-            rect: r,
-        });
-        cx += w + gap;
-
-        if idx == 9 {
-            for &c in &colors {
-                let cr = RectF::new(cx, cy + 5.0, color_w, color_w);
-                let center = cr.center();
+    let mut buttons = Vec::with_capacity(placed.len());
+    for (kind, label_opt, r) in placed {
+        match kind {
+            ToolbarButtonKind::ColorSwatch(c) => {
+                let center = r.center();
                 let dot = Circle::new((f64::from(center.x), f64::from(center.y)), 6.5);
                 scene.fill(Fill::NonZero, logical_to_phys, to_peniko(c), None, &dot);
-                if c == view.active_color {
+                if c == active_color {
                     scene.stroke(
                         &Stroke::new(2.0),
                         logical_to_phys,
@@ -800,14 +926,34 @@ fn draw_toolbar(
                         &Circle::new((f64::from(center.x), f64::from(center.y)), 8.2),
                     );
                 }
-                buttons.push(ToolbarButtonRect {
-                    kind: ToolbarButtonKind::ColorSwatch(c),
-                    rect: cr,
-                });
-                cx += color_w + 3.0;
             }
-            cx += 3.0;
+            _ => {
+                let label = label_opt.unwrap_or("");
+                let is_active = matches!(kind, ToolbarButtonKind::Tool(t) if t == active_tool)
+                    || (kind == ToolbarButtonKind::Ocr && ocr_mode);
+                let is_primary = kind == ToolbarButtonKind::Copy;
+                if is_active || is_primary {
+                    let bg_c = if is_primary {
+                        Color::from_rgba8(34, 197, 94, 230)
+                    } else {
+                        Color::from_rgba8(59, 130, 246, 230)
+                    };
+                    let btn_rr = RoundedRect::from_rect(to_kurbo_rect(r), 6.0);
+                    scene.fill(Fill::NonZero, logical_to_phys, bg_c, None, &btn_rr);
+                }
+                let (tw, _) = text_engine.measure_text(label, 12.0, None);
+                text_engine.draw_text(
+                    scene,
+                    label,
+                    PointF::new(r.x + (r.width - tw) * 0.5, r.y + 7.0),
+                    12.0,
+                    ColorRgba::WHITE,
+                    None,
+                    logical_to_phys,
+                );
+            }
         }
+        buttons.push(ToolbarButtonRect { kind, rect: r });
     }
 
     ToolbarLayout { bar_rect, buttons }
@@ -817,7 +963,7 @@ pub fn frame_to_image_brush(frame: &RgbaFrame) -> vello::peniko::ImageBrush {
     rgba_to_brush(frame.data.clone(), frame.width, frame.height)
 }
 
-fn to_kurbo_rect(r: RectF) -> Rect {
+pub(crate) fn to_kurbo_rect(r: RectF) -> Rect {
     let nr = r.normalized();
     Rect::new(
         f64::from(nr.x),
@@ -827,6 +973,6 @@ fn to_kurbo_rect(r: RectF) -> Rect {
     )
 }
 
-fn to_peniko(c: ColorRgba) -> Color {
+pub(crate) fn to_peniko(c: ColorRgba) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, c.a)
 }
