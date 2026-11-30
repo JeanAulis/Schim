@@ -39,15 +39,13 @@ pollster = "0.4"
 # macOS native bindings (objc2 ecosystem)
 objc2 = "0.6"
 block2 = "0.6"
-dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std"] }
 objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std"] }
-objc2-vision = { version = "0.3", default-features = false, features = ["std"] }
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std"] }
+# Queued for Checkpoint 2 (OCR & Recording): dispatch2, objc2-vision, objc2-av-foundation
 
 [profile.release]
 opt-level = 3

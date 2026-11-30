@@ -1,0 +1,23 @@
+//! macOS native Platform Abstraction Layer implementations.
+
+pub mod capture;
+pub mod clipboard;
+pub mod hotkey;
+pub mod ime;
+pub mod permissions;
+pub mod tray;
+pub mod window;
+
+pub use capture::{enumerate_cg_displays, enumerate_onscreen_windows, MacScreenCapturer};
+pub use clipboard::{encode_rgba_frame_as_png, MacClipboard};
+pub use hotkey::MacGlobalHotkeys;
+pub use ime::NativeImeSession;
+pub use permissions::{
+    has_screen_capture_permission, open_screen_recording_settings,
+    request_screen_capture_permission,
+};
+pub use tray::MacStatusBar;
+pub use window::{
+    appkit_view_and_window, configure_capture_overlay_window, configure_pin_window,
+    set_window_top_left_frame,
+};

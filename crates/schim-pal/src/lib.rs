@@ -1,5 +1,103 @@
-//! Platform Abstraction Layer (PAL) for Schim.
+//! Platform Abstraction Layer (PAL) defining cross-platform OS contracts
+//! and native macOS implementations (Windows & Linux stubbed for future phases).
 
-pub fn crate_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+pub mod stubs;
+
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use schim_core::{
+    DisplayId, MonitorTopology, OcrDocument, RgbaFrame, WindowRectInfo,
+};
+use thiserror::Error;
+
+/// Unified error type returned by all platform abstraction providers.
+#[derive(Debug, Error)]
+pub enum PalError {
+    #[error("platform capability is not supported on this OS yet")]
+    UnsupportedPlatform,
+    #[error("missing OS permission: {0}")]
+    PermissionDenied(&'static str),
+    #[error("capture failed: {0}")]
+    CaptureFailed(String),
+    #[error("window operation failed: {0}")]
+    WindowFailed(String),
+    #[error("clipboard operation failed: {0}")]
+    ClipboardFailed(String),
+    #[error("hotkey registration failed: {0}")]
+    HotkeyFailed(String),
+    #[error("ocr failed: {0}")]
+    OcrFailed(String),
+    #[error("recording failed: {0}")]
+    RecordingFailed(String),
+}
+
+/// Captured display pixel snapshot bound to a display ID.
+#[derive(Debug, Clone)]
+pub struct CapturedDisplayFrame {
+    pub display_id: DisplayId,
+    pub frame: Arc<RgbaFrame>,
+}
+
+/// Cross-platform screen capture & window geometry inspection contract.
+pub trait ScreenCapturer: Send + Sync {
+    fn displays(&self) -> Result<MonitorTopology, PalError>;
+    fn capture_all_displays(&self) -> Result<Vec<CapturedDisplayFrame>, PalError>;
+    fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError>;
+}
+
+/// Cross-platform clipboard contract.
+pub trait ClipboardProvider: Send + Sync {
+    fn copy_text(&self, text: &str) -> Result<(), PalError>;
+    fn copy_png_bytes(&self, png_bytes: &[u8]) -> Result<(), PalError>;
+    fn copy_rgba_frame(&self, frame: &RgbaFrame) -> Result<(), PalError>;
+}
+
+/// Cross-platform OCR engine contract (implemented in Checkpoint 2 for macOS Vision).
+#[derive(Debug, Clone, Default)]
+pub struct OcrHints {
+    pub language_codes: Vec<String>,
+    pub accurate: bool,
+}
+
+pub trait OcrProvider: Send + Sync {
+    fn recognize(&self, frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument, PalError>;
+}
+
+/// Cross-platform hardware media recording contract (implemented in Checkpoint 2).
+#[derive(Debug, Clone)]
+pub struct RecordingConfig {
+    pub display_id: DisplayId,
+    pub output_path: PathBuf,
+    pub fps: u32,
+    pub capture_system_audio: bool,
+    pub capture_microphone: bool,
+    pub excluded_window_ids: Vec<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordingSummary {
+    pub output_path: PathBuf,
+    pub duration_ms: u64,
+    pub frame_count: u64,
+}
+
+pub trait MediaRecorder: Send {
+    fn start(&mut self, config: RecordingConfig) -> Result<(), PalError>;
+    fn pause(&mut self) -> Result<(), PalError>;
+    fn resume(&mut self) -> Result<(), PalError>;
+    fn stop(self: Box<Self>) -> Result<RecordingSummary, PalError>;
+}
+
+/// Global user intent triggered from OS hotkeys or menubar tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemAction {
+    StartCapture,
+    StartOcrCapture,
+    StartRecording,
+    OpenPreferencesHint,
+    Quit,
 }
