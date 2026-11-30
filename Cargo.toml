@@ -1,0 +1,57 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/schim-core",
+    "crates/schim-pal",
+    "crates/schim-render",
+    "crates/schim-gif",
+    "crates/schim-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+schim-core = { path = "crates/schim-core" }
+schim-pal = { path = "crates/schim-pal" }
+schim-render = { path = "crates/schim-render" }
+schim-gif = { path = "crates/schim-gif" }
+
+vello = "0.12"
+parley = "0.13"
+winit = "0.30"
+raw-window-handle = "0.6"
+qoi = "0.4"
+lz4_flex = "0.14"
+png = "0.18"
+gif = "0.14"
+color_quant = "2.0"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+
+# macOS native bindings (objc2 ecosystem)
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

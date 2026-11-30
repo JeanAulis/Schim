@@ -1,0 +1,22 @@
+[package]
+name = "schim-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "schim-app"
+path = "src/main.rs"
+
+[dependencies]
+schim-core.workspace = true
+schim-pal.workspace = true
+schim-render.workspace = true
+schim-gif.workspace = true
+winit.workspace = true
+raw-window-handle.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+toml.workspace = true

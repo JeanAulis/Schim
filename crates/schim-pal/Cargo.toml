@@ -1,0 +1,105 @@
+[package]
+name = "schim-pal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+schim-core.workspace = true
+raw-window-handle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+png.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+dispatch2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSAutoreleasePool",
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSNotification",
+    "NSObject",
+    "NSProcessInfo",
+    "NSRunLoop",
+    "NSString",
+    "NSThread",
+    "NSURL",
+    "NSValue",
+    "bitflags",
+    "block2",
+    "objc2-core-foundation",
+] }
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSColor",
+    "NSControl",
+    "NSDragging",
+    "NSEvent",
+    "NSFont",
+    "NSGraphics",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPanel",
+    "NSPasteboard",
+    "NSResponder",
+    "NSScreen",
+    "NSStatusBar",
+    "NSStatusItem",
+    "NSText",
+    "NSTextView",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+] }
+objc2-core-graphics = { workspace = true, features = [
+    "CGBase",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGDataProvider",
+    "CGDirectDisplay",
+    "CGImage",
+    "CGWindow",
+    "CGWindowLevel",
+] }
+objc2-core-foundation = { workspace = true, features = [
+    "CFArray",
+    "CFBase",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+    "CFCGTypes",
+] }
+objc2-quartz-core = { workspace = true, features = [
+    "CALayer",
+] }
+objc2-screen-capture-kit = { workspace = true, features = [
+    "SCShareableContent",
+    "SCScreenshotManager",
+    "SCStream",
+    "SCError",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+] }
+objc2-vision = { workspace = true, features = [
+    "VNRequest",
+    "VNRecognizeTextRequest",
+    "VNRequestHandler",
+    "VNObservation",
+    "VNTypes",
+    "objc2-core-graphics",
+] }
+objc2-av-foundation = { workspace = true, features = [
+    "AVAssetWriter",
+    "AVAssetWriterInput",
+    "AVMediaFormat",
+] }
