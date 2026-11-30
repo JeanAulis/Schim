@@ -9,6 +9,7 @@ use objc2_app_kit::{
     NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
+use schim_core::ShortcutConfig;
 
 use crate::{PalError, SystemAction};
 
@@ -55,6 +56,16 @@ define_class!(
             (self.ivars().on_action)(SystemAction::CloseAllPins);
         }
 
+        #[unsafe(method(onOpenShortcutSettings:))]
+        fn on_open_shortcut_settings(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().on_action)(SystemAction::OpenShortcutSettings);
+        }
+
+        #[unsafe(method(onReloadConfig:))]
+        fn on_reload_config(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().on_action)(SystemAction::ReloadConfig);
+        }
+
         #[unsafe(method(onPreferencesHint:))]
         fn on_preferences_hint(&self, _sender: Option<&AnyObject>) {
             (self.ivars().on_action)(SystemAction::OpenPreferencesHint);
@@ -79,10 +90,14 @@ pub struct MacStatusBar {
     status_item: Retained<NSStatusItem>,
     _target: Retained<SchimTrayTarget>,
     _menu: Retained<NSMenu>,
+    capture_item: Retained<NSMenuItem>,
+    ocr_item: Retained<NSMenuItem>,
+    record_item: Retained<NSMenuItem>,
+    unlock_pins_item: Retained<NSMenuItem>,
 }
 
 impl MacStatusBar {
-    pub fn new<F>(on_action: F) -> Result<Self, PalError>
+    pub fn new<F>(shortcuts: &ShortcutConfig, on_action: F) -> Result<Self, PalError>
     where
         F: Fn(SystemAction) + 'static,
     {
@@ -96,11 +111,10 @@ impl MacStatusBar {
 
         if let Some(button) = status_item.button(mtm) {
             button.setTitle(&NSString::from_str("✂ Schim"));
-            button.setToolTip(Some(&NSString::from_str("Schim 截图 / 贴图 / OCR / 录屏 (⌘⇧A)")));
         }
 
         let menu = NSMenu::new(mtm);
-        let add_item = |title: &str, action_sel: objc2::runtime::Sel| {
+        let add_item = |title: &str, action_sel: objc2::runtime::Sel| -> Retained<NSMenuItem> {
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     mtm.alloc::<NSMenuItem>(),
@@ -111,26 +125,64 @@ impl MacStatusBar {
             };
             unsafe { item.setTarget(Some(&target)) };
             menu.addItem(&item);
+            item
         };
 
-        add_item("区域截图 / 贴图  ⌘⇧A", sel!(onStartCapture:));
-        add_item("快速 OCR 识字  ⌘⇧O", sel!(onStartOcr:));
-        add_item("屏幕录制 (MP4/GIF)  ⌘⇧R", sel!(onStartRecording:));
+        let capture_item = add_item("", sel!(onStartCapture:));
+        let ocr_item = add_item("", sel!(onStartOcr:));
+        let record_item = add_item("", sel!(onStartRecording:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add_item("停止当前录屏", sel!(onStopRecording:));
-        add_item("解除所有贴图鼠标穿透", sel!(onUnlockPins:));
-        add_item("关闭所有贴图", sel!(onClosePins:));
+        let _ = add_item("停止当前录屏", sel!(onStopRecording:));
+        let unlock_pins_item = add_item("", sel!(onUnlockPins:));
+        let _ = add_item("关闭所有贴图", sel!(onClosePins:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add_item("检查屏幕录制权限", sel!(onPreferencesHint:));
-        add_item("退出 Schim", sel!(onQuit:));
+        let _ = add_item("快捷键设置…", sel!(onOpenShortcutSettings:));
+        let _ = add_item("重新加载配置文件", sel!(onReloadConfig:));
+        let _ = add_item("检查屏幕录制权限", sel!(onPreferencesHint:));
+        let _ = add_item("退出 Schim", sel!(onQuit:));
 
         status_item.setMenu(Some(&menu));
 
-        Ok(Self {
+        let tray = Self {
             status_item,
             _target: target,
             _menu: menu,
-        })
+            capture_item,
+            ocr_item,
+            record_item,
+            unlock_pins_item,
+        };
+        tray.update_shortcuts(shortcuts);
+        Ok(tray)
+    }
+
+    /// Updates menu item labels and button tooltip immediately when shortcuts change.
+    pub fn update_shortcuts(&self, shortcuts: &ShortcutConfig) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            if let Some(button) = self.status_item.button(mtm) {
+                let tip = format!(
+                    "Schim 截图 / 贴图 / OCR / 录屏 ({})",
+                    shortcuts.global_capture.display_macos()
+                );
+                button.setToolTip(Some(&NSString::from_str(&tip)));
+            }
+        }
+        self.capture_item.setTitle(&NSString::from_str(&format!(
+            "区域截图 / 贴图  {}",
+            shortcuts.global_capture.display_macos()
+        )));
+        self.ocr_item.setTitle(&NSString::from_str(&format!(
+            "快速 OCR 识字  {}",
+            shortcuts.global_ocr.display_macos()
+        )));
+        self.record_item.setTitle(&NSString::from_str(&format!(
+            "屏幕录制 (MP4/GIF)  {}",
+            shortcuts.global_record.display_macos()
+        )));
+        self.unlock_pins_item.setTitle(&NSString::from_str(&format!(
+            "解除所有贴图鼠标穿透  {}",
+            shortcuts.global_unlock_pins.display_macos()
+        )));
     }
 }
 

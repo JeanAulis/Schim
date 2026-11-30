@@ -122,6 +122,8 @@ pub enum SystemAction {
     StopRecording,
     UnlockAllPins,
     CloseAllPins,
+    OpenShortcutSettings,
+    ReloadConfig,
     OpenPreferencesHint,
     Quit,
 }

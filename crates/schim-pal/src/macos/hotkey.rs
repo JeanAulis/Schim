@@ -4,6 +4,8 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
 
+use schim_core::{HotkeyBinding, ShortcutConfig, ShortcutKey, ShortcutModifiers, ShortcutSlot};
+
 use crate::{PalError, SystemAction};
 
 const K_EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
@@ -12,13 +14,11 @@ const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOTKEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 const SCHIM_HOTKEY_SIG: u32 = u32::from_be_bytes(*b"SCHM");
 
+// HIToolbox/Events.h modifier masks
 const CMD_KEY: u32 = 1 << 8;
 const SHIFT_KEY: u32 = 1 << 9;
-
-// ANSI virtual keycodes from HIToolbox/Events.h
-const K_VK_ANSI_A: u32 = 0x00;
-const K_VK_ANSI_O: u32 = 0x1F;
-const K_VK_ANSI_R: u32 = 0x0F;
+const OPTION_KEY: u32 = 1 << 11;
+const CONTROL_KEY: u32 = 1 << 12;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -76,6 +76,96 @@ unsafe extern "C" {
     ) -> OSStatus;
 }
 
+fn modifiers_to_carbon(mods: ShortcutModifiers) -> u32 {
+    let mut mask = 0u32;
+    if mods.cmd {
+        mask |= CMD_KEY;
+    }
+    if mods.shift {
+        mask |= SHIFT_KEY;
+    }
+    if mods.alt {
+        mask |= OPTION_KEY;
+    }
+    if mods.ctrl {
+        mask |= CONTROL_KEY;
+    }
+    mask
+}
+
+/// Maps `ShortcutKey` to macOS HIToolbox virtual keycodes (`Events.h`).
+pub fn shortcut_key_to_carbon_vk(key: ShortcutKey) -> Option<u32> {
+    match key {
+        ShortcutKey::Char(ch) => match ch.to_ascii_uppercase() {
+            'A' => Some(0x00),
+            'S' => Some(0x01),
+            'D' => Some(0x02),
+            'F' => Some(0x03),
+            'H' => Some(0x04),
+            'G' => Some(0x05),
+            'Z' => Some(0x06),
+            'X' => Some(0x07),
+            'C' => Some(0x08),
+            'V' => Some(0x09),
+            'B' => Some(0x0B),
+            'Q' => Some(0x0C),
+            'W' => Some(0x0D),
+            'E' => Some(0x0E),
+            'R' => Some(0x0F),
+            'Y' => Some(0x10),
+            'T' => Some(0x11),
+            '1' => Some(0x12),
+            '2' => Some(0x13),
+            '3' => Some(0x14),
+            '4' => Some(0x15),
+            '6' => Some(0x16),
+            '5' => Some(0x17),
+            '=' => Some(0x18),
+            '9' => Some(0x19),
+            '7' => Some(0x1A),
+            '-' => Some(0x1B),
+            '8' => Some(0x1C),
+            '0' => Some(0x1D),
+            ']' => Some(0x1E),
+            'O' => Some(0x1F),
+            'U' => Some(0x20),
+            '[' => Some(0x21),
+            'I' => Some(0x22),
+            'P' => Some(0x23),
+            'L' => Some(0x25),
+            'J' => Some(0x26),
+            '\'' => Some(0x27),
+            'K' => Some(0x28),
+            ';' => Some(0x29),
+            '\\' => Some(0x2A),
+            ',' => Some(0x2B),
+            '/' => Some(0x2C),
+            'N' => Some(0x2D),
+            'M' => Some(0x2E),
+            '.' => Some(0x2F),
+            '`' => Some(0x32),
+            _ => None,
+        },
+        ShortcutKey::Tab => Some(0x30),
+        ShortcutKey::Space => Some(0x31),
+        ShortcutKey::F(n) => match n {
+            1 => Some(0x7A),
+            2 => Some(0x78),
+            3 => Some(0x63),
+            4 => Some(0x76),
+            5 => Some(0x60),
+            6 => Some(0x61),
+            7 => Some(0x62),
+            8 => Some(0x64),
+            9 => Some(0x65),
+            10 => Some(0x6D),
+            11 => Some(0x67),
+            12 => Some(0x6F),
+            _ => None,
+        },
+    }
+}
+
 struct HotkeyContext {
     callback: Box<dyn Fn(SystemAction) + Send + Sync>,
 }
@@ -108,6 +198,7 @@ extern "C" fn hotkey_handler(
             1 => Some(SystemAction::StartCapture),
             2 => Some(SystemAction::StartOcrCapture),
             3 => Some(SystemAction::StartRecording),
+            4 => Some(SystemAction::UnlockAllPins),
             _ => None,
         };
         if let Some(act) = action {
@@ -118,7 +209,7 @@ extern "C" fn hotkey_handler(
     0
 }
 
-/// Manages active Carbon global hotkeys (`Cmd+Shift+A`, `Cmd+Shift+O`, `Cmd+Shift+R`).
+/// Manages active Carbon global hotkeys with in-place live reload support.
 pub struct MacGlobalHotkeys {
     handler_ref: EventHandlerRef,
     hotkey_refs: Vec<EventHotKeyRef>,
@@ -127,6 +218,16 @@ pub struct MacGlobalHotkeys {
 
 impl MacGlobalHotkeys {
     pub fn register<F>(on_action: F) -> Result<Self, PalError>
+    where
+        F: Fn(SystemAction) + Send + Sync + 'static,
+    {
+        Self::register_with_config(&ShortcutConfig::default(), on_action).map(|(hk, _)| hk)
+    }
+
+    pub fn register_with_config<F>(
+        config: &ShortcutConfig,
+        on_action: F,
+    ) -> Result<(Self, Vec<ShortcutSlot>), PalError>
     where
         F: Fn(SystemAction) + Send + Sync + 'static,
     {
@@ -158,14 +259,40 @@ impl MacGlobalHotkeys {
             )));
         }
 
-        let bindings = [
-            (1u32, K_VK_ANSI_A, CMD_KEY | SHIFT_KEY),
-            (2u32, K_VK_ANSI_O, CMD_KEY | SHIFT_KEY),
-            (3u32, K_VK_ANSI_R, CMD_KEY | SHIFT_KEY),
+        let mut hotkeys = Self {
+            handler_ref,
+            hotkey_refs: Vec::new(),
+            ctx_ptr,
+        };
+        let failed = hotkeys.reload(config);
+        Ok((hotkeys, failed))
+    }
+
+    /// Unregisters existing global hotkeys and immediately registers all bindings in `config`.
+    /// Returns any slots whose OS registration failed (e.g., already bound by macOS or another app).
+    pub fn reload(&mut self, config: &ShortcutConfig) -> Vec<ShortcutSlot> {
+        for hk in self.hotkey_refs.drain(..) {
+            unsafe {
+                let _ = UnregisterEventHotKey(hk);
+            }
+        }
+
+        let target = unsafe { GetApplicationEventTarget() };
+        let entries: [(u32, ShortcutSlot, HotkeyBinding); 4] = [
+            (1, ShortcutSlot::GlobalCapture, config.global_capture),
+            (2, ShortcutSlot::GlobalOcr, config.global_ocr),
+            (3, ShortcutSlot::GlobalRecord, config.global_record),
+            (4, ShortcutSlot::GlobalUnlockPins, config.global_unlock_pins),
         ];
 
-        let mut hotkey_refs = Vec::new();
-        for (id, vk, mods) in bindings {
+        let mut failed_slots = Vec::new();
+        for (id, slot, binding) in entries {
+            let Some(vk) = shortcut_key_to_carbon_vk(binding.key) else {
+                tracing::warn!(?slot, binding = %binding, "unsupported Carbon virtual keycode");
+                failed_slots.push(slot);
+                continue;
+            };
+            let mods = modifiers_to_carbon(binding.modifiers);
             let mut hk_ref: EventHotKeyRef = ptr::null_mut();
             let hk_id = EventHotKeyID {
                 signature: SCHIM_HOTKEY_SIG,
@@ -173,21 +300,18 @@ impl MacGlobalHotkeys {
             };
             let st = unsafe { RegisterEventHotKey(vk, mods, hk_id, target, 0, &mut hk_ref) };
             if st == 0 && !hk_ref.is_null() {
-                hotkey_refs.push(hk_ref);
+                self.hotkey_refs.push(hk_ref);
             } else {
                 tracing::warn!(
-                    hotkey_id = id,
+                    ?slot,
+                    binding = %binding,
                     status = st,
-                    "failed to register macOS global hotkey (may already be bound)"
+                    "failed to register macOS global hotkey (may conflict with system/other app)"
                 );
+                failed_slots.push(slot);
             }
         }
-
-        Ok(Self {
-            handler_ref,
-            hotkey_refs,
-            ctx_ptr,
-        })
+        failed_slots
     }
 }
 

@@ -26,19 +26,38 @@ cargo build --release
 # 3. 运行非交互式全链路自检（GPU + 显示器 + 窗口树 + 贴图再编辑 + Vision OCR + GIF）
 ./target/release/schim-app --self-test
 
-# 4. 启动菜单栏常驻守护进程（或加 --capture 立即开始截屏）
+# 4. 启动菜单栏常驻守护进程（或加 --capture 立即截屏 / --settings 打开快捷键设置）
 ./target/release/schim-app
 ```
 
 > **macOS 权限提示**：首次实际截屏或录屏时，请在「系统设置 -> 隐私与安全性 -> 屏幕录制」中勾选终端或 `schim-app`。
 
-## 快捷键速查表（macOS）
+## 自定义快捷键（图形界面 + `config.toml`）
+
+- **可视化录制面板**：点击菜单栏 `✂ Schim -> 快捷键设置…`（或运行 `./target/release/schim-app --settings`）打开 GPU 渲染设置窗口，点击任意右侧快捷键胶囊后直接按下新组合键或单功能键（`F1~F12`），自动检测冲突、无需重启即时热生效并保存。
+- **配置文件路径**：`~/Library/Application Support/Schim/config.toml`（修改保存后可直接在菜单栏点击「重新加载配置文件」热加载）：
+
+```toml
+[shortcuts]
+global_capture = "Cmd+Shift+A"
+global_ocr = "Cmd+Shift+O"
+global_record = "Cmd+Shift+R"
+global_unlock_pins = "Cmd+Shift+U"
+local_pin = "T"
+local_edit_pin = "E"
+local_ocr = "O"
+local_passthrough = "P"
+local_copy_color = "C"
+```
+
+## 默认快捷键速查表（macOS，均可在设置中自定义）
 
 | 场景 | 快捷键 / 操作 | 功能说明 |
 | :--- | :--- | :--- |
 | **全局** | `⌘ + Shift + A` | 启动区域截图 / 窗口自动吸附 |
 | **全局** | `⌘ + Shift + O` | 快速选区 OCR 识字并自动复制 |
 | **全局** | `⌘ + Shift + R` | 选区录屏 / 再次按下停止并保存 |
+| **全局** | `⌘ + Shift + U` | 解除全部贴图的鼠标点击穿透 |
 | **取色器** | `C` / `Shift` | 复制当前像素色值 / 循环切换 `HEX · RGB · HSL · OKLCH` |
 | **截屏编辑** | `Enter` / `⌘ + C` / 双击选区 | 1:1 Retina 高清合成复制到剪贴板 |
 | **截屏编辑** | `⌘ + S` | 保存高清 PNG 至 `~/Pictures/Schim/` |

@@ -1,10 +1,14 @@
 //! Native AppKit window/panel configuration for capture overlays and floating pin windows.
 
+use std::path::Path;
+
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSApplication, NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWorkspace,
 };
+use objc2_foundation::{NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use schim_core::LogicalRect;
 
@@ -101,4 +105,26 @@ pub fn set_window_top_left_frame(ns_win: &NSWindow, rect: LogicalRect) {
         CGSize::new(rect.width.max(1.0), rect.height.max(1.0)),
     );
     ns_win.setFrame_display(frame, true);
+}
+
+/// Brings a standard titled window (such as Shortcut Settings) to the foreground and focuses it,
+/// even while `SchimApp` runs under `ActivationPolicy::Accessory`.
+pub fn focus_regular_window(window: &impl HasWindowHandle) -> Result<(), PalError> {
+    let mtm = MainThreadMarker::new().ok_or_else(|| {
+        PalError::WindowFailed("focus_regular_window must run on main thread".into())
+    })?;
+    let (_view, ns_win) = appkit_view_and_window(window)?;
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    ns_win.setLevel(3); // NSFloatingWindowLevel
+    ns_win.makeKeyAndOrderFront(None);
+    Ok(())
+}
+
+/// Opens a local file (such as `config.toml`) with the system default editor/application.
+pub fn open_file_in_default_app(path: &Path) {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let ws = NSWorkspace::sharedWorkspace();
+    let _ = ws.openURL(&url);
 }

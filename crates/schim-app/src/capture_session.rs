@@ -9,7 +9,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use schim_core::{
     annotation::{drag_rect_handle, rect_8_handles},
     AnnotationNode, ColorFormat, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId,
-    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, TextStyle, ToolKind, WindowRectInfo,
+    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
+    WindowRectInfo,
 };
 use schim_pal::macos::MacClipboard;
 use schim_pal::{ClipboardProvider, RecordingFormat};
@@ -18,7 +19,7 @@ use schim_render::{
     peniko, CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine,
     ToolbarButtonKind, ToolbarLayout, WindowSurface,
 };
-use winit::event::{ElementState, MouseButton};
+use winit::event::{ElementState, KeyEvent, MouseButton};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
@@ -26,6 +27,7 @@ use crate::editor_helpers::{
     commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
     update_drawing_node, ActiveImeEdit,
 };
+use crate::settings_window::key_event_to_binding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -97,6 +99,7 @@ pub struct CaptureSession {
     modifiers: ModifiersState,
     last_click: Option<(Instant, PointF)>,
     save_dir: PathBuf,
+    shortcuts: ShortcutConfig,
     scene: Scene,
 }
 
@@ -114,6 +117,7 @@ impl CaptureSession {
         stroke_width: f32,
         color_format: ColorFormat,
         save_dir: PathBuf,
+        shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
         let phys = window.inner_size();
         let win_surface = gpu
@@ -169,8 +173,13 @@ impl CaptureSession {
             modifiers: ModifiersState::empty(),
             last_click: None,
             save_dir,
+            shortcuts,
             scene: Scene::new(),
         })
+    }
+
+    pub fn set_shortcuts(&mut self, shortcuts: ShortcutConfig) {
+        self.shortcuts = shortcuts;
     }
 
     pub fn resize(&mut self, gpu: &GpuContext, phys_w: u32, phys_h: u32) {
@@ -595,15 +604,15 @@ impl CaptureSession {
 
     pub fn on_key_input(
         &mut self,
-        logical_key: &Key,
-        state: ElementState,
+        event: &KeyEvent,
         gpu: &GpuContext,
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
-        if state != ElementState::Pressed {
+        if event.state != ElementState::Pressed {
             return SessionAction::None;
         }
+        let logical_key = &event.logical_key;
 
         if let Key::Named(NamedKey::Shift) = logical_key {
             self.color_format = self.color_format.next();
@@ -617,6 +626,28 @@ impl CaptureSession {
             }
             self.ime_edit = Some(ime);
             return SessionAction::None;
+        }
+
+        let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers);
+        if self.selection_confirmed {
+            if pressed_binding == Some(self.shortcuts.local_pin) {
+                return self.build_pin_handoff();
+            }
+            if pressed_binding == Some(self.shortcuts.local_ocr) {
+                self.toggle_ocr_mode();
+                return SessionAction::Redraw;
+            }
+        } else if pressed_binding == Some(self.shortcuts.local_copy_color) {
+            let phys_x = (self.cursor_logical.x * self.monitor.scale_factor).round() as i32;
+            let phys_y = (self.cursor_logical.y * self.monitor.scale_factor).round() as i32;
+            let pixel = self.base_frame.sample_clamped(phys_x, phys_y);
+            let formatted = self.color_format.format(pixel);
+            if let Err(e) = MacClipboard::new().copy_text(&formatted) {
+                tracing::error!(error = %e, "failed to copy pixel color");
+            } else {
+                tracing::info!(color = %formatted, "copied picked pixel color");
+            }
+            return SessionAction::CloseAll;
         }
 
         let cmd = self.modifiers.super_key();
@@ -672,25 +703,6 @@ impl CaptureSession {
                     }
                     self.sync_selection_from_doc();
                     return SessionAction::Redraw;
-                }
-                if (lower == "t") && self.selection_confirmed {
-                    return self.build_pin_handoff();
-                }
-                if !cmd && lower == "o" && self.selection_confirmed {
-                    self.toggle_ocr_mode();
-                    return SessionAction::Redraw;
-                }
-                if !cmd && lower == "c" && !self.selection_confirmed {
-                    let phys_x = (self.cursor_logical.x * self.monitor.scale_factor).round() as i32;
-                    let phys_y = (self.cursor_logical.y * self.monitor.scale_factor).round() as i32;
-                    let pixel = self.base_frame.sample_clamped(phys_x, phys_y);
-                    let formatted = self.color_format.format(pixel);
-                    if let Err(e) = MacClipboard::new().copy_text(&formatted) {
-                        tracing::error!(error = %e, "failed to copy pixel color");
-                    } else {
-                        tracing::info!(color = %formatted, "copied picked pixel color");
-                    }
-                    return SessionAction::CloseAll;
                 }
                 SessionAction::None
             }

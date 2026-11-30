@@ -5,6 +5,7 @@ pub mod context;
 pub mod export;
 pub mod filters;
 pub mod overlays;
+pub mod settings_view;
 pub mod text;
 
 use thiserror::Error;
@@ -21,6 +22,10 @@ pub use filters::{rgba_to_brush, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{
     draw_ocr_overlay, draw_pin_window, draw_recording_hud, HudButtonKind, HudLayout,
     PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
+};
+pub use settings_view::{
+    draw_settings_panel, SettingsButtonKind, SettingsLayout, SettingsPanelView,
+    SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_WIDTH,
 };
 pub use text::TextEngine;
 

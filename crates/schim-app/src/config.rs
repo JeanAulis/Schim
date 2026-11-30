@@ -3,10 +3,11 @@
 use std::fs;
 use std::path::PathBuf;
 
-use schim_core::{ColorFormat, ColorRgba};
+use schim_core::{ColorFormat, ColorRgba, ShortcutConfig};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub default_color: ColorRgba,
     pub stroke_width: f32,
@@ -14,6 +15,8 @@ pub struct AppConfig {
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
     pub recording_directory: PathBuf,
+    #[serde(default)]
+    pub shortcuts: ShortcutConfig,
 }
 
 fn default_recording_dir() -> PathBuf {
@@ -34,6 +37,7 @@ impl Default for AppConfig {
             color_format: ColorFormat::Hex,
             save_directory: home.join("Pictures").join("Schim"),
             recording_directory: default_recording_dir(),
+            shortcuts: ShortcutConfig::default(),
         }
     }
 }
@@ -59,6 +63,20 @@ impl AppConfig {
         Self::default()
     }
 
+    pub fn load_strict() -> Result<Self, String> {
+        let path = Self::config_path();
+        let raw = fs::read_to_string(&path)
+            .map_err(|e| format!("读取配置文件失败 ({}): {e}", path.display()))?;
+        toml::from_str::<Self>(&raw).map_err(|e| format!("解析 config.toml 失败: {e}"))
+    }
+
+    pub fn ensure_exists_on_disk(&self) {
+        let path = Self::config_path();
+        if !path.exists() {
+            self.save_best_effort();
+        }
+    }
+
     pub fn save_best_effort(&self) {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
@@ -67,5 +85,30 @@ impl AppConfig {
         if let Ok(serialized) = toml::to_string_pretty(self) {
             let _ = fs::write(path, serialized);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use schim_core::{HotkeyBinding, ShortcutSlot};
+
+    #[test]
+    fn app_config_toml_roundtrip_with_custom_shortcuts() {
+        let mut cfg = AppConfig::default();
+        let f2: HotkeyBinding = "F2".parse().unwrap();
+        let opt_p: HotkeyBinding = "Alt+P".parse().unwrap();
+        cfg.shortcuts
+            .try_set(ShortcutSlot::GlobalCapture, f2)
+            .unwrap();
+        cfg.shortcuts
+            .try_set(ShortcutSlot::LocalPassthrough, opt_p)
+            .unwrap();
+
+        let serialized = toml::to_string_pretty(&cfg).expect("serialize AppConfig");
+        let parsed: AppConfig = toml::from_str(&serialized).expect("deserialize AppConfig");
+        assert_eq!(parsed.shortcuts, cfg.shortcuts);
+        assert_eq!(parsed.shortcuts.global_capture, f2);
+        assert_eq!(parsed.shortcuts.local_passthrough, opt_p);
     }
 }

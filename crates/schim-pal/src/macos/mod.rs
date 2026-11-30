@@ -23,5 +23,5 @@ pub use recorder::MacMediaRecorder;
 pub use tray::MacStatusBar;
 pub use window::{
     appkit_view_and_window, configure_capture_overlay_window, configure_pin_window,
-    set_window_top_left_frame,
+    focus_regular_window, open_file_in_default_app, set_window_top_left_frame,
 };

@@ -5,6 +5,7 @@ mod config;
 mod editor_helpers;
 mod pin_window;
 mod recording_session;
+mod settings_window;
 
 use std::collections::HashMap;
 use std::process::ExitCode;
@@ -16,18 +17,19 @@ use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingSession};
 use schim_core::{
     AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF, RectF,
-    SchimDocument, StrokeFillStyle, TextStyle,
+    SchimDocument, ShortcutConfig, ShortcutError, ShortcutSlot, StrokeFillStyle, TextStyle,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::macos::{
     configure_capture_overlay_window, has_screen_capture_permission,
-    open_screen_recording_settings, MacGlobalHotkeys, MacScreenCapturer, MacStatusBar,
-    MacVisionOcr,
+    open_file_in_default_app, open_screen_recording_settings, MacGlobalHotkeys, MacScreenCapturer,
+    MacStatusBar, MacVisionOcr,
 };
 use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
     export_document_png, export_document_rgba, FilterPipelineCache, GpuContext, TextEngine,
 };
+use settings_window::{SettingsOutcome, SettingsWindow};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
@@ -61,7 +63,9 @@ fn main() -> ExitCode {
     }
 
     let immediate_capture = args.iter().any(|a| a == "--capture");
+    let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
+    config.ensure_exists_on_disk();
 
     let event_loop = EventLoop::<AppUserEvent>::with_user_event()
         .with_activation_policy(ActivationPolicy::Accessory)
@@ -72,7 +76,7 @@ fn main() -> ExitCode {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
-    let mut app = SchimApp::new(config, proxy, immediate_capture);
+    let mut app = SchimApp::new(config, proxy, immediate_capture, open_settings_on_start);
     if let Err(e) = event_loop.run_app(&mut app) {
         tracing::error!(error = %e, "event loop exited with error");
         return ExitCode::FAILURE;
@@ -84,15 +88,18 @@ struct SchimApp {
     config: AppConfig,
     proxy: EventLoopProxy<AppUserEvent>,
     immediate_capture: bool,
+    open_settings_on_start: bool,
     gpu: Option<Arc<GpuContext>>,
     filters: Option<FilterPipelineCache>,
     text_engine: TextEngine,
     tray: Option<MacStatusBar>,
     hotkeys: Option<MacGlobalHotkeys>,
+    hotkey_conflicts: Vec<ShortcutSlot>,
     capturer: MacScreenCapturer,
     capture_sessions: HashMap<WindowId, CaptureSession>,
     pins: HashMap<WindowId, PinWindow>,
     recording: Option<RecordingSession>,
+    settings_win: Option<SettingsWindow>,
     next_doc_id: u64,
 }
 
@@ -101,20 +108,24 @@ impl SchimApp {
         config: AppConfig,
         proxy: EventLoopProxy<AppUserEvent>,
         immediate_capture: bool,
+        open_settings_on_start: bool,
     ) -> Self {
         Self {
             config,
             proxy,
             immediate_capture,
+            open_settings_on_start,
             gpu: None,
             filters: None,
             text_engine: TextEngine::new(),
             tray: None,
             hotkeys: None,
+            hotkey_conflicts: Vec::new(),
             capturer: MacScreenCapturer::new(),
             capture_sessions: HashMap::new(),
             pins: HashMap::new(),
             recording: None,
+            settings_win: None,
             next_doc_id: 1,
         }
     }
@@ -209,6 +220,7 @@ impl SchimApp {
                 self.config.stroke_width,
                 self.config.color_format,
                 self.config.save_directory.clone(),
+                self.config.shortcuts.clone(),
             ) {
                 Ok(session) => {
                     let wid = window.id();
@@ -252,6 +264,7 @@ impl SchimApp {
             self.config.default_color,
             self.config.stroke_width,
             self.config.save_directory.clone(),
+            self.config.shortcuts.clone(),
         ) {
             Ok(pin) => {
                 let wid = pin.window.id();
@@ -301,13 +314,96 @@ impl SchimApp {
             rec.stop_and_finish();
         }
     }
+
+    fn apply_updated_shortcuts(
+        &mut self,
+        shortcuts: ShortcutConfig,
+        persist: bool,
+    ) -> Vec<ShortcutSlot> {
+        self.config.shortcuts = shortcuts.clone();
+        if persist {
+            self.config.save_best_effort();
+        }
+        let conflicts = if let Some(hk) = &mut self.hotkeys {
+            hk.reload(&shortcuts)
+        } else {
+            Vec::new()
+        };
+        self.hotkey_conflicts = conflicts.clone();
+        if let Some(tray) = &self.tray {
+            tray.update_shortcuts(&shortcuts);
+        }
+        for session in self.capture_sessions.values_mut() {
+            session.set_shortcuts(shortcuts.clone());
+        }
+        for pin in self.pins.values_mut() {
+            pin.set_shortcuts(shortcuts.clone());
+        }
+        conflicts
+    }
+
+    fn open_or_focus_settings_window(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(win) = &self.settings_win {
+            win.focus();
+            return;
+        }
+        let gpu = match self.ensure_gpu() {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::error!(error = %e, "GPU missing for shortcut settings window");
+                return;
+            }
+        };
+        match SettingsWindow::create(
+            event_loop,
+            &gpu,
+            self.config.shortcuts.clone(),
+            self.hotkey_conflicts.clone(),
+        ) {
+            Ok(win) => self.settings_win = Some(win),
+            Err(e) => tracing::error!(error = %e, "failed to create SettingsWindow"),
+        }
+    }
+
+    fn reload_config_from_disk(&mut self) {
+        match AppConfig::load_strict() {
+            Ok(new_cfg) => {
+                let new_shortcuts = new_cfg.shortcuts.clone();
+                self.config = new_cfg;
+                let conflicts = self.apply_updated_shortcuts(new_shortcuts.clone(), false);
+                let (msg, is_err) = if conflicts.is_empty() {
+                    ("已从 config.toml 重载并实时生效".to_string(), false)
+                } else {
+                    (
+                        "配置已重载，但部分全局快捷键被系统或其他应用占用".to_string(),
+                        true,
+                    )
+                };
+                if let Some(sw) = &mut self.settings_win {
+                    sw.sync_from_app(new_shortcuts, conflicts, msg, is_err);
+                }
+                tracing::info!("reloaded Schim config.toml cleanly");
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to reload config.toml");
+                if let Some(sw) = &mut self.settings_win {
+                    sw.sync_from_app(
+                        self.config.shortcuts.clone(),
+                        self.hotkey_conflicts.clone(),
+                        err,
+                        true,
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl ApplicationHandler<AppUserEvent> for SchimApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.tray.is_none() {
             let p = self.proxy.clone();
-            match MacStatusBar::new(move |act| {
+            match MacStatusBar::new(&self.config.shortcuts, move |act| {
                 let _ = p.send_event(AppUserEvent::Action(act));
             }) {
                 Ok(tray) => self.tray = Some(tray),
@@ -317,10 +413,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
         if self.hotkeys.is_none() {
             let p = self.proxy.clone();
-            match MacGlobalHotkeys::register(move |act| {
+            match MacGlobalHotkeys::register_with_config(&self.config.shortcuts, move |act| {
                 let _ = p.send_event(AppUserEvent::Action(act));
             }) {
-                Ok(hk) => self.hotkeys = Some(hk),
+                Ok((hk, conflicts)) => {
+                    self.hotkey_conflicts = conflicts;
+                    self.hotkeys = Some(hk);
+                }
                 Err(e) => tracing::error!(error = %e, "failed to register global hotkeys"),
             }
         }
@@ -328,6 +427,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         if self.immediate_capture {
             self.immediate_capture = false;
             self.start_capture_session(event_loop, CaptureIntent::Standard);
+        }
+
+        if self.open_settings_on_start {
+            self.open_settings_on_start = false;
+            self.open_or_focus_settings_window(event_loop);
         }
     }
 
@@ -370,12 +474,21 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
             }
+            AppUserEvent::Action(SystemAction::OpenShortcutSettings) => {
+                self.open_or_focus_settings_window(event_loop);
+            }
+            AppUserEvent::Action(SystemAction::ReloadConfig) => {
+                self.reload_config_from_disk();
+            }
             AppUserEvent::Action(SystemAction::OpenPreferencesHint) => {
                 if !has_screen_capture_permission() {
                     open_screen_recording_settings();
                 } else {
                     tracing::info!(
-                        "Screen Recording permission granted (Capture: Cmd+Shift+A, OCR: Cmd+Shift+O, Record: Cmd+Shift+R)"
+                        capture = %self.config.shortcuts.global_capture.display_macos(),
+                        ocr = %self.config.shortcuts.global_ocr.display_macos(),
+                        record = %self.config.shortcuts.global_record.display_macos(),
+                        "Screen Recording permission granted"
                     );
                 }
             }
@@ -383,6 +496,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.stop_recording_session();
                 self.close_all_capture_sessions();
                 self.pins.clear();
+                self.settings_win = None;
                 self.config.save_best_effort();
                 event_loop.exit();
             }
@@ -441,6 +555,70 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             return;
         }
 
+        // 1b. Shortcut Settings window events
+        if self
+            .settings_win
+            .as_ref()
+            .is_some_and(|s| s.window.id() == window_id)
+        {
+            let outcome = if let Some(sw) = self.settings_win.as_mut() {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        sw.render(&gpu, &mut self.text_engine);
+                        SettingsOutcome::None
+                    }
+                    WindowEvent::Resized(sz) => {
+                        sw.resize(&gpu, sz.width, sz.height);
+                        sw.window.request_redraw();
+                        SettingsOutcome::None
+                    }
+                    WindowEvent::ModifiersChanged(mods) => {
+                        sw.set_modifiers(mods.state());
+                        SettingsOutcome::None
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        sw.on_cursor_moved(position.x, position.y)
+                    }
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        sw.on_mouse_input(state, button)
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => sw.on_key_input(&event),
+                    WindowEvent::CloseRequested => SettingsOutcome::CloseWindow,
+                    _ => SettingsOutcome::None,
+                }
+            } else {
+                SettingsOutcome::None
+            };
+            match outcome {
+                SettingsOutcome::None => {}
+                SettingsOutcome::Redraw => {
+                    if let Some(sw) = &self.settings_win {
+                        sw.window.request_redraw();
+                    }
+                }
+                SettingsOutcome::ShortcutsUpdated(new_shortcuts) => {
+                    let conflicts = self.apply_updated_shortcuts(new_shortcuts, true);
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.set_os_conflicts(conflicts);
+                    }
+                }
+                SettingsOutcome::ReloadRequested => {
+                    self.reload_config_from_disk();
+                }
+                SettingsOutcome::OpenConfigRequested => {
+                    self.config.save_best_effort();
+                    open_file_in_default_app(&AppConfig::config_path());
+                    if let Some(sw) = &self.settings_win {
+                        sw.window.request_redraw();
+                    }
+                }
+                SettingsOutcome::CloseWindow => {
+                    self.settings_win = None;
+                }
+            }
+            return;
+        }
+
         let Some(filters) = self.filters.as_mut() else {
             return;
         };
@@ -474,8 +652,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
                         action = session.on_key_input(
-                            &event.logical_key,
-                            event.state,
+                            &event,
                             &gpu,
                             filters,
                             &mut self.text_engine,
@@ -550,8 +727,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
                         outcome = pin.on_key_input(
-                            &event.logical_key,
-                            event.state,
+                            &event,
                             &gpu,
                             filters,
                             &mut self.text_engine,
@@ -717,9 +893,33 @@ fn run_self_test() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
 
+    // 4. Verify ShortcutConfig parser, conflict validator, and AppConfig TOML round-trip
+    let mut sc_cfg = AppConfig::default();
+    let f2 = "F2".parse().map_err(|e| format!("{e}"))?;
+    let opt_p = "Alt+P".parse().map_err(|e| format!("{e}"))?;
+    sc_cfg
+        .shortcuts
+        .try_set(ShortcutSlot::GlobalCapture, f2)
+        .map_err(|e| e.to_string())?;
+    sc_cfg
+        .shortcuts
+        .try_set(ShortcutSlot::LocalPassthrough, opt_p)
+        .map_err(|e| e.to_string())?;
+    if !matches!(
+        sc_cfg.shortcuts.try_set(ShortcutSlot::GlobalOcr, f2),
+        Err(ShortcutError::Conflict { .. })
+    ) {
+        return Err("ShortcutConfig conflict check failed".into());
+    }
+    let toml_text = toml::to_string_pretty(&sc_cfg).map_err(|e| e.to_string())?;
+    let roundtrip: AppConfig = toml::from_str(&toml_text).map_err(|e| e.to_string())?;
+    if roundtrip.shortcuts != sc_cfg.shortcuts {
+        return Err("AppConfig ShortcutConfig TOML roundtrip mismatch".into());
+    }
+
     let primary = topology.primary_monitor();
     println!(
-        "Schim self-test OK:\n  adapter: {}\n  displays: {} (primary: {})\n  visible_windows: {}\n  capture_path: {}\n  pin_reedit_png_bytes: {}\n  qoi_lz4_compressed_bytes: {}\n  vision_ocr_text: {:?} (live_rects: {})\n  gif_probe_bytes: {}",
+        "Schim self-test OK:\n  adapter: {}\n  displays: {} (primary: {})\n  visible_windows: {}\n  capture_path: {}\n  pin_reedit_png_bytes: {}\n  qoi_lz4_compressed_bytes: {}\n  vision_ocr_text: {:?} (live_rects: {})\n  gif_probe_bytes: {}\n  custom_shortcuts: ok ({} configurable slots)",
         gpu.adapter_name(),
         topology.monitors.len(),
         primary
@@ -734,7 +934,8 @@ fn run_self_test() -> Result<(), String> {
         compressed_bytes,
         ocr_text,
         live_rects.len(),
-        gif_buf.len()
+        gif_buf.len(),
+        ShortcutSlot::ALL.len()
     );
     Ok(())
 }

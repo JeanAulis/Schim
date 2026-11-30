@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
     AnnotationNode, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId, PointF,
-    RectF, SchimDocument, TextStyle, ToolKind,
+    RectF, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
 };
 use schim_pal::macos::{configure_pin_window, set_window_top_left_frame, appkit_view_and_window, MacClipboard};
 use schim_pal::ClipboardProvider;
@@ -18,7 +18,7 @@ use schim_render::{
     PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
@@ -27,6 +27,7 @@ use crate::editor_helpers::{
     commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
     update_drawing_node, ActiveImeEdit,
 };
+use crate::settings_window::key_event_to_binding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEventOutcome {
@@ -77,6 +78,7 @@ pub struct PinWindow {
     modifiers: ModifiersState,
     last_click: Option<(Instant, PointF)>,
     save_dir: PathBuf,
+    shortcuts: ShortcutConfig,
     scene: Scene,
 }
 
@@ -90,6 +92,7 @@ impl PinWindow {
         default_color: ColorRgba,
         stroke_width: f32,
         save_dir: PathBuf,
+        shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
         doc.selected_node = None;
         let full_frame = doc.ensure_base_frame().map_err(|e| e.to_string())?;
@@ -156,8 +159,13 @@ impl PinWindow {
             modifiers: ModifiersState::empty(),
             last_click: None,
             save_dir,
+            shortcuts,
             scene: Scene::new(),
         })
+    }
+
+    pub fn set_shortcuts(&mut self, shortcuts: ShortcutConfig) {
+        self.shortcuts = shortcuts;
     }
 
     pub fn set_mouse_passthrough(&mut self, enabled: bool) {
@@ -514,15 +522,15 @@ impl PinWindow {
 
     pub fn on_key_input(
         &mut self,
-        logical_key: &Key,
-        state: ElementState,
+        event: &KeyEvent,
         gpu: &GpuContext,
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> PinEventOutcome {
-        if state != ElementState::Pressed {
+        if event.state != ElementState::Pressed {
             return PinEventOutcome::None;
         }
+        let logical_key = &event.logical_key;
         if let Some(ime) = self.ime_edit.take() {
             if matches!(logical_key, Key::Named(NamedKey::Escape)) {
                 commit_ime_edit(ime, &mut self.doc);
@@ -530,6 +538,24 @@ impl PinWindow {
             }
             self.ime_edit = Some(ime);
             return PinEventOutcome::None;
+        }
+
+        let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers);
+        if pressed_binding == Some(self.shortcuts.local_edit_pin) {
+            if self.is_editing {
+                self.exit_editing_mode();
+            } else {
+                self.enter_editing_mode();
+            }
+            return PinEventOutcome::Redraw;
+        }
+        if pressed_binding == Some(self.shortcuts.local_ocr) {
+            self.toggle_ocr_mode();
+            return PinEventOutcome::Redraw;
+        }
+        if pressed_binding == Some(self.shortcuts.local_passthrough) {
+            self.set_mouse_passthrough(!self.mouse_passthrough);
+            return PinEventOutcome::Redraw;
         }
 
         let cmd = self.modifiers.super_key();
@@ -580,22 +606,6 @@ impl PinWindow {
                     } else {
                         self.doc.undo();
                     }
-                    return PinEventOutcome::Redraw;
-                }
-                if !cmd && lower == "e" {
-                    if self.is_editing {
-                        self.exit_editing_mode();
-                    } else {
-                        self.enter_editing_mode();
-                    }
-                    return PinEventOutcome::Redraw;
-                }
-                if !cmd && lower == "o" {
-                    self.toggle_ocr_mode();
-                    return PinEventOutcome::Redraw;
-                }
-                if !cmd && lower == "p" {
-                    self.set_mouse_passthrough(!self.mouse_passthrough);
                     return PinEventOutcome::Redraw;
                 }
                 if !cmd && lower == "s" {

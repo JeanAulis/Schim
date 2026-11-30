@@ -7,6 +7,7 @@ pub mod frame;
 pub mod geometry;
 pub mod history;
 pub mod ocr;
+pub mod shortcut;
 
 use thiserror::Error;
 
@@ -23,6 +24,9 @@ pub use geometry::{
 };
 pub use history::{DocOp, HistoryStack};
 pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
+pub use shortcut::{
+    HotkeyBinding, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers, ShortcutSlot,
+};
 
 #[derive(Debug, Error)]
 pub enum CoreError {
