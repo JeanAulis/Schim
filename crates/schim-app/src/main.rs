@@ -1,14 +1,19 @@
-//! Schim macOS menubar agent, instant screenshot overlay, and diagnostic self-test runner.
+//! Schim macOS menubar agent: instant capture, non-destructive pins, Vision OCR, and recording.
 
 mod capture_session;
 mod config;
+mod editor_helpers;
+mod pin_window;
+mod recording_session;
 
 use std::collections::HashMap;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use capture_session::{CaptureSession, SessionAction};
+use capture_session::{CaptureIntent, CaptureSession, SessionAction};
 use config::AppConfig;
+use pin_window::{PinEventOutcome, PinWindow};
+use recording_session::{RecordingHudOutcome, RecordingSession};
 use schim_core::{
     AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF, RectF,
     SchimDocument, StrokeFillStyle, TextStyle,
@@ -17,9 +22,12 @@ use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::macos::{
     configure_capture_overlay_window, has_screen_capture_permission,
     open_screen_recording_settings, MacGlobalHotkeys, MacScreenCapturer, MacStatusBar,
+    MacVisionOcr,
 };
-use schim_pal::{PalError, ScreenCapturer, SystemAction};
-use schim_render::{export_document_png, FilterPipelineCache, GpuContext, TextEngine};
+use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
+use schim_render::{
+    export_document_png, export_document_rgba, FilterPipelineCache, GpuContext, TextEngine,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
@@ -30,6 +38,7 @@ use winit::window::{Window, WindowId};
 #[derive(Debug, Clone)]
 enum AppUserEvent {
     Action(SystemAction),
+    TickRecordingHud,
 }
 
 fn main() -> ExitCode {
@@ -81,7 +90,9 @@ struct SchimApp {
     tray: Option<MacStatusBar>,
     hotkeys: Option<MacGlobalHotkeys>,
     capturer: MacScreenCapturer,
-    sessions: HashMap<WindowId, CaptureSession>,
+    capture_sessions: HashMap<WindowId, CaptureSession>,
+    pins: HashMap<WindowId, PinWindow>,
+    recording: Option<RecordingSession>,
     next_doc_id: u64,
 }
 
@@ -101,7 +112,9 @@ impl SchimApp {
             tray: None,
             hotkeys: None,
             capturer: MacScreenCapturer::new(),
-            sessions: HashMap::new(),
+            capture_sessions: HashMap::new(),
+            pins: HashMap::new(),
+            recording: None,
             next_doc_id: 1,
         }
     }
@@ -116,8 +129,8 @@ impl SchimApp {
         Ok(gpu)
     }
 
-    fn start_capture_session(&mut self, event_loop: &ActiveEventLoop) {
-        if !self.sessions.is_empty() {
+    fn start_capture_session(&mut self, event_loop: &ActiveEventLoop, intent: CaptureIntent) {
+        if !self.capture_sessions.is_empty() {
             return;
         }
         let gpu = match self.ensure_gpu() {
@@ -187,6 +200,7 @@ impl SchimApp {
             match CaptureSession::new(
                 &gpu,
                 doc_id,
+                intent,
                 monitor,
                 Arc::clone(&window),
                 item.frame,
@@ -199,7 +213,7 @@ impl SchimApp {
                 Ok(session) => {
                     let wid = window.id();
                     window.request_redraw();
-                    self.sessions.insert(wid, session);
+                    self.capture_sessions.insert(wid, session);
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "failed to create CaptureSession");
@@ -208,10 +222,83 @@ impl SchimApp {
         }
     }
 
-    fn close_all_sessions(&mut self) {
-        self.sessions.clear();
-        if let Some(filters) = &mut self.filters {
-            filters.clear();
+    fn close_all_capture_sessions(&mut self) {
+        self.capture_sessions.clear();
+        if self.pins.is_empty() {
+            if let Some(filters) = &mut self.filters {
+                filters.clear();
+            }
+        }
+    }
+
+    fn spawn_pin_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        monitor: schim_core::MonitorInfo,
+        doc: SchimDocument,
+    ) {
+        let gpu = match self.ensure_gpu() {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::error!(error = %e, "GPU missing for pin");
+                return;
+            }
+        };
+        match PinWindow::create(
+            event_loop,
+            &gpu,
+            monitor,
+            doc,
+            self.config.default_color,
+            self.config.stroke_width,
+            self.config.save_directory.clone(),
+        ) {
+            Ok(pin) => {
+                let wid = pin.window.id();
+                self.pins.insert(wid, pin);
+            }
+            Err(e) => tracing::error!(error = %e, "failed to create PinWindow"),
+        }
+    }
+
+    fn start_recording_session(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        monitor: &schim_core::MonitorInfo,
+        region_local: schim_core::LogicalRect,
+        format: RecordingFormat,
+    ) {
+        if self.recording.is_some() {
+            tracing::warn!("recording is already active");
+            return;
+        }
+        let gpu = match self.ensure_gpu() {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::error!(error = %e, "GPU missing for recording HUD");
+                return;
+            }
+        };
+        let proxy = self.proxy.clone();
+        match RecordingSession::start(
+            event_loop,
+            &gpu,
+            monitor,
+            Some(region_local),
+            format,
+            self.config.recording_directory.clone(),
+            move || {
+                let _ = proxy.send_event(AppUserEvent::TickRecordingHud);
+            },
+        ) {
+            Ok(rec) => self.recording = Some(rec),
+            Err(e) => tracing::error!(error = %e, "failed to start recording"),
+        }
+    }
+
+    fn stop_recording_session(&mut self) {
+        if let Some(rec) = self.recording.take() {
+            rec.stop_and_finish();
         }
     }
 }
@@ -240,30 +327,62 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
         if self.immediate_capture {
             self.immediate_capture = false;
-            self.start_capture_session(event_loop);
+            self.start_capture_session(event_loop, CaptureIntent::Standard);
         }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
+            AppUserEvent::TickRecordingHud => {
+                if let Some(rec) = &self.recording {
+                    rec.window.request_redraw();
+                }
+            }
             AppUserEvent::Action(SystemAction::StartCapture) => {
-                self.start_capture_session(event_loop);
+                self.start_capture_session(event_loop, CaptureIntent::Standard);
             }
             AppUserEvent::Action(SystemAction::StartOcrCapture) => {
-                tracing::info!("OCR capture trigger queued for Checkpoint 2 (Phase 3)");
+                self.start_capture_session(event_loop, CaptureIntent::QuickOcr);
             }
             AppUserEvent::Action(SystemAction::StartRecording) => {
-                tracing::info!("Hardware screen recording queued for Checkpoint 2 (Phase 4)");
+                if self.recording.is_some() {
+                    self.stop_recording_session();
+                } else {
+                    self.start_capture_session(
+                        event_loop,
+                        CaptureIntent::StartRecording(RecordingFormat::Mp4),
+                    );
+                }
+            }
+            AppUserEvent::Action(SystemAction::StopRecording) => {
+                self.stop_recording_session();
+            }
+            AppUserEvent::Action(SystemAction::UnlockAllPins) => {
+                for pin in self.pins.values_mut() {
+                    pin.set_mouse_passthrough(false);
+                }
+            }
+            AppUserEvent::Action(SystemAction::CloseAllPins) => {
+                self.pins.clear();
+                if self.capture_sessions.is_empty() {
+                    if let Some(filters) = &mut self.filters {
+                        filters.clear();
+                    }
+                }
             }
             AppUserEvent::Action(SystemAction::OpenPreferencesHint) => {
                 if !has_screen_capture_permission() {
                     open_screen_recording_settings();
                 } else {
-                    tracing::info!("Screen Recording permission is granted (hotkey: Cmd+Shift+A)");
+                    tracing::info!(
+                        "Screen Recording permission granted (Capture: Cmd+Shift+A, OCR: Cmd+Shift+O, Record: Cmd+Shift+R)"
+                    );
                 }
             }
             AppUserEvent::Action(SystemAction::Quit) => {
-                self.close_all_sessions();
+                self.stop_recording_session();
+                self.close_all_capture_sessions();
+                self.pins.clear();
                 self.config.save_best_effort();
                 event_loop.exit();
             }
@@ -272,68 +391,189 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
     fn window_event(
         &mut self,
-        _event_loop: &ActiveEventLoop,
+        event_loop: &ActiveEventLoop,
         window_id: WindowId,
         event: WindowEvent,
     ) {
         let Some(gpu) = self.gpu.as_ref().map(Arc::clone) else {
             return;
         };
+
+        // 1. Recording HUD events
+        if self
+            .recording
+            .as_ref()
+            .is_some_and(|r| r.window.id() == window_id)
+        {
+            let outcome = if let Some(rec) = self.recording.as_mut() {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        rec.render(&gpu, &mut self.text_engine);
+                        RecordingHudOutcome::None
+                    }
+                    WindowEvent::Resized(sz) => {
+                        rec.resize(&gpu, sz.width, sz.height);
+                        rec.window.request_redraw();
+                        RecordingHudOutcome::None
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        rec.on_cursor_moved(position.x, position.y);
+                        RecordingHudOutcome::None
+                    }
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        rec.on_mouse_input(state, button)
+                    }
+                    WindowEvent::CloseRequested => RecordingHudOutcome::StopRecording,
+                    _ => RecordingHudOutcome::None,
+                }
+            } else {
+                RecordingHudOutcome::None
+            };
+            match outcome {
+                RecordingHudOutcome::None => {}
+                RecordingHudOutcome::Redraw => {
+                    if let Some(r) = &self.recording {
+                        r.window.request_redraw();
+                    }
+                }
+                RecordingHudOutcome::StopRecording => self.stop_recording_session(),
+            }
+            return;
+        }
+
         let Some(filters) = self.filters.as_mut() else {
             return;
         };
 
-        let mut action = SessionAction::None;
-
-        if let Some(session) = self.sessions.get_mut(&window_id) {
-            match event {
-                WindowEvent::RedrawRequested => {
-                    session.render(&gpu, filters, &mut self.text_engine);
+        // 2. Capture overlay events
+        if self.capture_sessions.contains_key(&window_id) {
+            let mut action = SessionAction::None;
+            if let Some(session) = self.capture_sessions.get_mut(&window_id) {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        session.render(&gpu, filters, &mut self.text_engine);
+                    }
+                    WindowEvent::Resized(size) => {
+                        session.resize(&gpu, size.width, size.height);
+                        session.window.request_redraw();
+                    }
+                    WindowEvent::ModifiersChanged(mods) => {
+                        session.set_modifiers(mods.state());
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        action = session.on_cursor_moved(position.x, position.y);
+                    }
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        action = session.on_mouse_input(
+                            state,
+                            button,
+                            &gpu,
+                            filters,
+                            &mut self.text_engine,
+                        );
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => {
+                        action = session.on_key_input(
+                            &event.logical_key,
+                            event.state,
+                            &gpu,
+                            filters,
+                            &mut self.text_engine,
+                        );
+                    }
+                    WindowEvent::CloseRequested => {
+                        action = SessionAction::CloseAll;
+                    }
+                    _ => {}
                 }
-                WindowEvent::Resized(size) => {
-                    session.resize(&gpu, size.width, size.height);
-                    session.window.request_redraw();
-                }
-                WindowEvent::ModifiersChanged(mods) => {
-                    session.set_modifiers(mods.state());
-                }
-                WindowEvent::CursorMoved { position, .. } => {
-                    action = session.on_cursor_moved(position.x, position.y);
-                }
-                WindowEvent::MouseInput { state, button, .. } => {
-                    action = session.on_mouse_input(
-                        state,
-                        button,
-                        &gpu,
-                        filters,
-                        &mut self.text_engine,
-                    );
-                }
-                WindowEvent::KeyboardInput { event, .. } => {
-                    action = session.on_key_input(
-                        &event.logical_key,
-                        event.state,
-                        &gpu,
-                        filters,
-                        &mut self.text_engine,
-                    );
-                }
-                WindowEvent::CloseRequested => {
-                    action = SessionAction::CloseAll;
-                }
-                _ => {}
             }
+
+            match action {
+                SessionAction::None => {}
+                SessionAction::Redraw => {
+                    if let Some(s) = self.capture_sessions.get(&window_id) {
+                        s.window.request_redraw();
+                    }
+                }
+                SessionAction::CloseAll => self.close_all_capture_sessions(),
+                SessionAction::PinDocument { monitor, doc } => {
+                    self.close_all_capture_sessions();
+                    self.spawn_pin_window(event_loop, monitor, *doc);
+                }
+                SessionAction::BeginRecording {
+                    monitor,
+                    region_local,
+                    format,
+                } => {
+                    self.close_all_capture_sessions();
+                    self.start_recording_session(event_loop, &monitor, region_local, format);
+                }
+            }
+            return;
         }
 
-        match action {
-            SessionAction::None => {}
-            SessionAction::Redraw => {
-                if let Some(s) = self.sessions.get(&window_id) {
-                    s.window.request_redraw();
+        // 3. Pin window events
+        if self.pins.contains_key(&window_id) {
+            let mut outcome = PinEventOutcome::None;
+            if let Some(pin) = self.pins.get_mut(&window_id) {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        pin.render(&gpu, filters, &mut self.text_engine);
+                    }
+                    WindowEvent::Resized(size) => {
+                        pin.resize_surface(&gpu, size.width, size.height);
+                        pin.window.request_redraw();
+                    }
+                    WindowEvent::ModifiersChanged(mods) => {
+                        pin.set_modifiers(mods.state());
+                    }
+                    WindowEvent::CursorEntered { .. } => {
+                        outcome = pin.set_hovered(true);
+                    }
+                    WindowEvent::CursorLeft { .. } => {
+                        outcome = pin.set_hovered(false);
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        outcome = pin.on_cursor_moved(position.x, position.y);
+                    }
+                    WindowEvent::MouseWheel { delta, .. } => {
+                        outcome = pin.on_mouse_wheel(delta);
+                    }
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        outcome = pin.on_mouse_input(
+                            state,
+                            button,
+                            &gpu,
+                            filters,
+                            &mut self.text_engine,
+                        );
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => {
+                        outcome = pin.on_key_input(
+                            &event.logical_key,
+                            event.state,
+                            &gpu,
+                            filters,
+                            &mut self.text_engine,
+                        );
+                    }
+                    WindowEvent::CloseRequested => {
+                        outcome = PinEventOutcome::CloseSelf;
+                    }
+                    _ => {}
                 }
             }
-            SessionAction::CloseAll => {
-                self.close_all_sessions();
+
+            match outcome {
+                PinEventOutcome::None => {}
+                PinEventOutcome::Redraw => {
+                    if let Some(p) = self.pins.get(&window_id) {
+                        p.window.request_redraw();
+                    }
+                }
+                PinEventOutcome::CloseSelf => {
+                    self.pins.remove(&window_id);
+                }
             }
         }
     }
@@ -367,6 +607,7 @@ fn run_self_test() -> Result<(), String> {
         )
     };
 
+    // 1. Verify Pin handoff, QOI+LZ4 compression, secondary re-edit, Undo/Redo, and 1:1 PNG export
     let crop_w = test_frame.width.min(480);
     let crop_h = test_frame.height.min(320);
     let mut doc = SchimDocument::new(
@@ -374,7 +615,7 @@ fn run_self_test() -> Result<(), String> {
         Arc::clone(&test_frame),
         PhysicalRect::new(0, 0, crop_w, crop_h),
     );
-    doc.add_node(AnnotationNode::Rect {
+    let rect_id = doc.add_node(AnnotationNode::Rect {
         id: 0,
         bounds: RectF::new(16.0, 16.0, 120.0, 80.0),
         style: StrokeFillStyle {
@@ -405,23 +646,58 @@ fn run_self_test() -> Result<(), String> {
         region: FilterRegion::Rect(RectF::new(150.0, 84.0, 60.0, 40.0)),
         sigma: 6.0,
     });
-    doc.add_node(AnnotationNode::Text {
+
+    // Simulate Pin dormant compression -> wake up for secondary re-edit -> mutate historical node
+    let compressed_bytes = doc.compress_base_frame().map_err(|e| e.to_string())?;
+    doc.ensure_base_frame().map_err(|e| e.to_string())?;
+    doc.selected_node = Some(rect_id);
+    doc.set_selected_color(ColorRgba::BLUE);
+    doc.add_node(AnnotationNode::StepCounter {
         id: 0,
-        origin: PointF::new(24.0, 40.0),
-        content: "Schim 测试文本".into(),
+        center: PointF::new(180.0, 150.0),
+        index: 0,
+        radius: 14.0,
+        color: ColorRgba::ORANGE,
+    });
+    assert!(doc.undo());
+    assert!(doc.redo());
+    let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc)
+        .map_err(|e| e.to_string())?;
+
+    // 2. End-to-end macOS Vision OCR verification using GPU-rendered text frame
+    let ocr_bg = Arc::new(
+        schim_core::RgbaFrame::new(560, 160, 2.0, vec![255; 560 * 160 * 4])
+            .map_err(|e| e.to_string())?,
+    );
+    let mut ocr_test_doc = SchimDocument::new(2, ocr_bg, PhysicalRect::new(0, 0, 560, 160));
+    ocr_test_doc.add_node(AnnotationNode::Text {
+        id: 0,
+        origin: PointF::new(24.0, 24.0),
+        content: "Schim OCR 2026".into(),
         font: TextStyle {
-            font_size: 18.0,
-            color: ColorRgba::WHITE,
+            font_size: 26.0,
+            color: ColorRgba::BLACK,
             ..Default::default()
         },
         box_width: None,
     });
-
-    let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc)
+    let rendered_ocr_frame =
+        export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc)
+            .map_err(|e| e.to_string())?;
+    let ocr_doc = MacVisionOcr::new()
+        .recognize(&rendered_ocr_frame, &OcrHints::default())
         .map_err(|e| e.to_string())?;
-    let compressed_bytes = doc.compress_base_frame().map_err(|e| e.to_string())?;
-    doc.ensure_base_frame().map_err(|e| e.to_string())?;
+    let ocr_text = ocr_doc.merged_text();
+    if !ocr_text.contains("Schim") || !ocr_text.contains("2026") {
+        return Err(format!("Vision OCR self-test mismatch: got {ocr_text:?}"));
+    }
+    let (live_sel, live_rects) =
+        ocr_doc.extract_selection(PointF::new(20.0, 20.0), PointF::new(250.0, 70.0));
+    if live_sel.is_empty() || live_rects.is_empty() {
+        return Err("Live-Text selection returned empty result".into());
+    }
 
+    // 3. Verify GIF encoder probe
     let mut gif_buf = Vec::new();
     {
         let mut gif = GifEncoder::new(
@@ -443,7 +719,7 @@ fn run_self_test() -> Result<(), String> {
 
     let primary = topology.primary_monitor();
     println!(
-        "Schim self-test OK:\n  adapter: {}\n  displays: {} (primary: {})\n  visible_windows: {}\n  capture_path: {}\n  exported_png_bytes: {}\n  qoi_lz4_compressed_bytes: {}\n  gif_probe_bytes: {}",
+        "Schim self-test OK:\n  adapter: {}\n  displays: {} (primary: {})\n  visible_windows: {}\n  capture_path: {}\n  pin_reedit_png_bytes: {}\n  qoi_lz4_compressed_bytes: {}\n  vision_ocr_text: {:?} (live_rects: {})\n  gif_probe_bytes: {}",
         gpu.adapter_name(),
         topology.monitors.len(),
         primary
@@ -456,6 +732,8 @@ fn run_self_test() -> Result<(), String> {
         capture_source,
         png_bytes.len(),
         compressed_bytes,
+        ocr_text,
+        live_rects.len(),
         gif_buf.len()
     );
     Ok(())

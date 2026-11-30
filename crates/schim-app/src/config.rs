@@ -12,6 +12,15 @@ pub struct AppConfig {
     pub stroke_width: f32,
     pub color_format: ColorFormat,
     pub save_directory: PathBuf,
+    #[serde(default = "default_recording_dir")]
+    pub recording_directory: PathBuf,
+}
+
+fn default_recording_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    home.join("Movies").join("Schim")
 }
 
 impl Default for AppConfig {
@@ -24,6 +33,7 @@ impl Default for AppConfig {
             stroke_width: 3.0,
             color_format: ColorFormat::Hex,
             save_directory: home.join("Pictures").join("Schim"),
+            recording_directory: default_recording_dir(),
         }
     }
 }
