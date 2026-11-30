@@ -14,6 +14,16 @@
 - **零 FFmpeg 捆绑硬件录屏 & GIF**：通过 `ScreenCaptureKit` (`SCRecordingOutput` / `VideoToolbox` H.264) 硬件编码 MP4（含系统内录声音）以及流式 `schim-gif` 调色板量化 GIF 导出，悬浮控制条自带 `NSWindowSharingType::None` 录屏隐身。
 - **极致轻量**：Thin-LTO Release 单二进制产物 **约 7 MB**，无 WebView 进程。
 
+## 多平台架构与分支管理
+
+项目已抽取公用核心逻辑并与各平台原生实现完全解耦（`schim-app` 仅通过 `schim_pal::platform` 与 `schim_pal::paths` 调用系统能力）：
+
+| 分支 | 定位与职责 | 核心目录 |
+| :--- | :--- | :--- |
+| **`main`** | 跨平台公共干线与已合入的稳定版本 | `schim-core` / `schim-render` / `schim-gif` / `schim-app` / `schim-pal` 公共门面 |
+| **`feat/macOS`** | macOS 原生增强（`ScreenCaptureKit` / `Vision` / `.app` 与 DMG 打包） | `crates/schim-pal/src/macos/*` |
+| **`feat/Windows`** | Windows 10/11 原生接入（`WGC` / `DXGI` / `Windows.Media.Ocr` / `Media Foundation`） | `crates/schim-pal/src/windows/*` |
+
 ## 构建与运行
 
 ```sh

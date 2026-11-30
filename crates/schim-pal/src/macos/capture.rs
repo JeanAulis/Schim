@@ -42,27 +42,7 @@ impl MacScreenCapturer {
     /// Generates a clear synthetic Retina-scaled grid test pattern when Screen Recording TCC
     /// is unavailable in headless/CI environments so UI and GPU export pipelines stay verifiable.
     pub fn synthetic_diagnostic_frame(width: u32, height: u32, scale_factor: f32) -> Arc<RgbaFrame> {
-        let mut data = vec![0u8; (width as usize) * (height as usize) * 4];
-        for y in 0..height {
-            for x in 0..width {
-                let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
-                let grid = (x % 32 == 0) || (y % 32 == 0);
-                if grid {
-                    data[idx] = 72;
-                    data[idx + 1] = 88;
-                    data[idx + 2] = 114;
-                } else {
-                    data[idx] = ((x * 255) / width.max(1)) as u8;
-                    data[idx + 1] = ((y * 255) / height.max(1)) as u8;
-                    data[idx + 2] = 128;
-                }
-                data[idx + 3] = 255;
-            }
-        }
-        Arc::new(
-            RgbaFrame::new(width, height, scale_factor, data)
-                .expect("synthetic frame dimensions are valid"),
-        )
+        RgbaFrame::synthetic_diagnostic(width, height, scale_factor)
     }
 }
 

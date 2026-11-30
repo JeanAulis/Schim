@@ -1,9 +1,10 @@
-//! User configuration persistence (`~/Library/Application Support/Schim/config.toml`).
+//! User configuration persistence via `schim_pal::paths::config_file_path()`.
 
 use std::fs;
 use std::path::PathBuf;
 
 use schim_core::{ColorFormat, ColorRgba, ShortcutConfig};
+use schim_pal::paths::{config_file_path, default_recording_dir, default_save_dir};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,6 +13,7 @@ pub struct AppConfig {
     pub default_color: ColorRgba,
     pub stroke_width: f32,
     pub color_format: ColorFormat,
+    #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
     pub recording_directory: PathBuf,
@@ -19,23 +21,13 @@ pub struct AppConfig {
     pub shortcuts: ShortcutConfig,
 }
 
-fn default_recording_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Movies").join("Schim")
-}
-
 impl Default for AppConfig {
     fn default() -> Self {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
         Self {
             default_color: ColorRgba::RED,
             stroke_width: 3.0,
             color_format: ColorFormat::Hex,
-            save_directory: home.join("Pictures").join("Schim"),
+            save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             shortcuts: ShortcutConfig::default(),
         }
@@ -44,13 +36,7 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn config_path() -> PathBuf {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        home.join("Library")
-            .join("Application Support")
-            .join("Schim")
-            .join("config.toml")
+        config_file_path()
     }
 
     pub fn load_or_default() -> Self {

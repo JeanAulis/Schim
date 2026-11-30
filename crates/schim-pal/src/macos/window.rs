@@ -86,6 +86,21 @@ pub fn configure_pin_window(
     Ok(())
 }
 
+/// Positions a floating Pin window (when `initial_rect` is supplied) and applies its AppKit flags.
+pub fn place_and_configure_pin_window(
+    window: &impl HasWindowHandle,
+    initial_rect: Option<LogicalRect>,
+    has_shadow: bool,
+    mouse_passthrough: bool,
+    opacity: f64,
+) -> Result<(), PalError> {
+    if let Some(rect) = initial_rect {
+        let (_view, ns_win) = appkit_view_and_window(window)?;
+        set_window_top_left_frame(&ns_win, rect);
+    }
+    configure_pin_window(window, has_shadow, mouse_passthrough, opacity)
+}
+
 /// Positions an `NSWindow` using global top-left logical coordinates (matching CoreGraphics / winit).
 pub fn set_window_top_left_frame(ns_win: &NSWindow, rect: LogicalRect) {
     use objc2_app_kit::NSScreen;

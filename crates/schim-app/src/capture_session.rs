@@ -12,8 +12,8 @@ use schim_core::{
     PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
     WindowRectInfo,
 };
-use schim_pal::macos::MacClipboard;
-use schim_pal::{ClipboardProvider, RecordingFormat};
+use schim_pal::platform::default_clipboard;
+use schim_pal::RecordingFormat;
 use schim_render::{
     draw_capture_overlay, export_document_png, export_document_rgba, frame_to_image_brush,
     peniko, CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine,
@@ -547,7 +547,7 @@ impl CaptureSession {
                             let (txt, rects) = ocr_doc.extract_selection(anchor, pt);
                             self.ocr_selected_rects = rects;
                             if !txt.trim().is_empty() {
-                                let _ = MacClipboard::new().copy_text(&txt);
+                                let _ = default_clipboard().copy_text(&txt);
                                 tracing::info!(
                                     chars = txt.chars().count(),
                                     "copied Live-Text OCR selection"
@@ -642,7 +642,7 @@ impl CaptureSession {
             let phys_y = (self.cursor_logical.y * self.monitor.scale_factor).round() as i32;
             let pixel = self.base_frame.sample_clamped(phys_x, phys_y);
             let formatted = self.color_format.format(pixel);
-            if let Err(e) = MacClipboard::new().copy_text(&formatted) {
+            if let Err(e) = default_clipboard().copy_text(&formatted) {
                 tracing::error!(error = %e, "failed to copy pixel color");
             } else {
                 tracing::info!(color = %formatted, "copied picked pixel color");
@@ -810,7 +810,7 @@ impl CaptureSession {
         if let Some(ocr_doc) = &self.doc.ocr_cache {
             let merged = ocr_doc.merged_text();
             if !merged.trim().is_empty() {
-                let _ = MacClipboard::new().copy_text(&merged);
+                let _ = default_clipboard().copy_text(&merged);
                 tracing::info!(
                     lines = ocr_doc.lines.len(),
                     "Vision OCR recognized and copied text to clipboard"
@@ -861,8 +861,8 @@ impl CaptureSession {
         }
         match export_document_rgba(gpu, filters, text_engine, &mut self.doc) {
             Ok(frame) => {
-                if let Err(e) = MacClipboard::new().copy_rgba_frame(&frame) {
-                    tracing::error!(error = %e, "failed to copy screenshot to NSPasteboard");
+                if let Err(e) = default_clipboard().copy_rgba_frame(&frame) {
+                    tracing::error!(error = %e, "failed to copy screenshot to clipboard");
                 } else {
                     tracing::info!(
                         width = frame.width,

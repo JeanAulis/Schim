@@ -75,6 +75,15 @@ impl OcrQuad {
         }
         true
     }
+
+    pub fn offset(self, dx: f32, dy: f32) -> Self {
+        Self {
+            top_left: self.top_left.offset(dx, dy),
+            top_right: self.top_right.offset(dx, dy),
+            bottom_right: self.bottom_right.offset(dx, dy),
+            bottom_left: self.bottom_left.offset(dx, dy),
+        }
+    }
 }
 
 /// Recognized token or word span inside a line.
@@ -82,6 +91,12 @@ impl OcrQuad {
 pub struct OcrWord {
     pub text: String,
     pub quad: OcrQuad,
+}
+
+impl OcrWord {
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        self.quad = self.quad.offset(dx, dy);
+    }
 }
 
 /// Recognized line of text with confidence and optional word breakdown.
@@ -93,6 +108,15 @@ pub struct OcrLine {
     pub words: Vec<OcrWord>,
 }
 
+impl OcrLine {
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        self.quad = self.quad.offset(dx, dy);
+        for word in &mut self.words {
+            word.translate(dx, dy);
+        }
+    }
+}
+
 /// Structured OCR output attached to a screenshot or pin document.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OcrDocument {
@@ -101,6 +125,12 @@ pub struct OcrDocument {
 }
 
 impl OcrDocument {
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        for line in &mut self.lines {
+            line.translate(dx, dy);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }

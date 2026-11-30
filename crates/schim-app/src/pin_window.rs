@@ -10,8 +10,7 @@ use schim_core::{
     AnnotationNode, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId, PointF,
     RectF, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
 };
-use schim_pal::macos::{configure_pin_window, set_window_top_left_frame, appkit_view_and_window, MacClipboard};
-use schim_pal::ClipboardProvider;
+use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     draw_pin_window, estimate_pin_toolbar_height, export_document_png, export_document_rgba,
     frame_to_image_brush, peniko, FilterPipelineCache, GpuContext, PinActionKind, PinOverlayLayout,
@@ -123,10 +122,13 @@ impl PinWindow {
                 .create_window(attrs)
                 .map_err(|e| format!("failed to create pin window: {e}"))?,
         );
-        if let Ok((_view, ns_win)) = appkit_view_and_window(&*window) {
-            set_window_top_left_frame(&ns_win, LogicalRect::new(desktop_x, desktop_y, w, h));
-        }
-        let _ = configure_pin_window(&*window, true, false, 1.0);
+        let _ = place_and_configure_pin_window(
+            &*window,
+            Some(LogicalRect::new(desktop_x, desktop_y, w, h)),
+            true,
+            false,
+            1.0,
+        );
 
         let phys = window.inner_size();
         let win_surface = gpu
@@ -170,7 +172,13 @@ impl PinWindow {
 
     pub fn set_mouse_passthrough(&mut self, enabled: bool) {
         self.mouse_passthrough = enabled;
-        let _ = configure_pin_window(&*self.window, self.has_shadow, enabled, self.opacity);
+        let _ = place_and_configure_pin_window(
+            &*self.window,
+            None,
+            self.has_shadow,
+            enabled,
+            self.opacity,
+        );
         self.window.request_redraw();
     }
 
@@ -303,8 +311,9 @@ impl PinWindow {
         }
         if self.modifiers.alt_key() {
             self.opacity = (self.opacity + f64::from(dy) * 0.008).clamp(0.15, 1.0);
-            let _ = configure_pin_window(
+            let _ = place_and_configure_pin_window(
                 &*self.window,
+                None,
                 self.has_shadow,
                 self.mouse_passthrough,
                 self.opacity,
@@ -490,7 +499,7 @@ impl PinWindow {
                             let (txt, rects) = ocr_doc.extract_selection(anchor_doc, pt_doc);
                             self.ocr_selected_rects = rects;
                             if !txt.trim().is_empty() {
-                                let _ = MacClipboard::new().copy_text(&txt);
+                                let _ = default_clipboard().copy_text(&txt);
                                 tracing::info!(chars = txt.chars().count(), "copied Live-Text selection from Pin");
                             }
                         }
@@ -610,8 +619,9 @@ impl PinWindow {
                 }
                 if !cmd && lower == "s" {
                     self.has_shadow = !self.has_shadow;
-                    let _ = configure_pin_window(
+                    let _ = place_and_configure_pin_window(
                         &*self.window,
+                        None,
                         self.has_shadow,
                         self.mouse_passthrough,
                         self.opacity,
@@ -701,7 +711,7 @@ impl PinWindow {
                 Ok(ocr_doc) => {
                     let full_text = ocr_doc.merged_text();
                     if !full_text.trim().is_empty() {
-                        let _ = MacClipboard::new().copy_text(&full_text);
+                        let _ = default_clipboard().copy_text(&full_text);
                         tracing::info!(
                             lines = ocr_doc.lines.len(),
                             "Pin OCR recognized and copied text to clipboard"
@@ -720,7 +730,7 @@ impl PinWindow {
         } else if let Some(ocr_doc) = &self.doc.ocr_cache {
             let full_text = ocr_doc.merged_text();
             if !full_text.trim().is_empty() {
-                let _ = MacClipboard::new().copy_text(&full_text);
+                let _ = default_clipboard().copy_text(&full_text);
             }
         }
         self.ocr_mode = true;
@@ -801,7 +811,7 @@ impl PinWindow {
         }
         match export_document_rgba(gpu, filters, text_engine, &mut self.doc) {
             Ok(frame) => {
-                let _ = MacClipboard::new().copy_rgba_frame(&frame);
+                let _ = default_clipboard().copy_rgba_frame(&frame);
                 tracing::info!(
                     width = frame.width,
                     height = frame.height,

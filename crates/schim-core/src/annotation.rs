@@ -486,6 +486,137 @@ impl AnnotationNode {
         }
     }
 
+    /// Creates a new interactive vector/filter node anchored at `anchor` for pointer dragging.
+    pub fn new_interactive(
+        tool: ToolKind,
+        anchor: PointF,
+        color: ColorRgba,
+        stroke_width: f32,
+    ) -> Self {
+        match tool {
+            ToolKind::Rect => Self::Rect {
+                id: 0,
+                bounds: RectF::new(anchor.x, anchor.y, 0.0, 0.0),
+                style: StrokeFillStyle {
+                    stroke_color: color,
+                    stroke_width,
+                    fill_color: None,
+                },
+                radius: 4.0,
+            },
+            ToolKind::Ellipse => Self::Ellipse {
+                id: 0,
+                bounds: RectF::new(anchor.x, anchor.y, 0.0, 0.0),
+                style: StrokeFillStyle {
+                    stroke_color: color,
+                    stroke_width,
+                    fill_color: None,
+                },
+            },
+            ToolKind::Arrow => Self::Arrow {
+                id: 0,
+                start: anchor,
+                end: anchor,
+                ctrl: None,
+                style: ArrowStyle {
+                    color,
+                    stroke_width,
+                    head_size: (stroke_width * 3.5).max(12.0),
+                },
+            },
+            ToolKind::Pen => Self::Pen {
+                id: 0,
+                points: vec![StrokePoint::new(anchor.x, anchor.y, 1.0)],
+                width: stroke_width,
+                color,
+            },
+            ToolKind::Highlighter => Self::Highlighter {
+                id: 0,
+                points: vec![anchor],
+                width: (stroke_width * 5.0).max(16.0),
+                color: color.with_alpha(96),
+            },
+            ToolKind::Mosaic => Self::Mosaic {
+                id: 0,
+                region: FilterRegion::Rect(RectF::new(anchor.x, anchor.y, 0.0, 0.0)),
+                block_size: 10,
+            },
+            ToolKind::Blur => Self::Blur {
+                id: 0,
+                region: FilterRegion::Rect(RectF::new(anchor.x, anchor.y, 0.0, 0.0)),
+                sigma: 8.0,
+            },
+            ToolKind::StepCounter => Self::StepCounter {
+                id: 0,
+                center: anchor,
+                index: 0,
+                radius: (stroke_width * 3.0 + 6.0).clamp(11.0, 24.0),
+                color,
+            },
+            ToolKind::Text => Self::Text {
+                id: 0,
+                origin: anchor,
+                content: String::new(),
+                font: TextStyle {
+                    font_size: (stroke_width * 4.0 + 8.0).clamp(14.0, 48.0),
+                    color,
+                    ..Default::default()
+                },
+                box_width: None,
+            },
+            ToolKind::Select => Self::Rect {
+                id: 0,
+                bounds: RectF::new(anchor.x, anchor.y, 0.0, 0.0),
+                style: StrokeFillStyle {
+                    stroke_color: color,
+                    stroke_width,
+                    fill_color: None,
+                },
+                radius: 4.0,
+            },
+        }
+    }
+
+    /// Updates a node currently being drawn with the pointer from `anchor` to `pt`.
+    pub fn update_interactive_drag(&mut self, anchor: PointF, pt: PointF) {
+        match self {
+            Self::Rect { bounds, .. }
+            | Self::Ellipse { bounds, .. }
+            | Self::Mosaic {
+                region: FilterRegion::Rect(bounds),
+                ..
+            }
+            | Self::Blur {
+                region: FilterRegion::Rect(bounds),
+                ..
+            } => {
+                *bounds = RectF::from_points(anchor, pt);
+            }
+            Self::Arrow { end, .. } => {
+                *end = pt;
+            }
+            Self::Pen { points, .. } => {
+                if points
+                    .last()
+                    .map(|last| last.point().distance_to(pt) >= 1.5)
+                    .unwrap_or(true)
+                {
+                    points.push(StrokePoint::new(pt.x, pt.y, 1.0));
+                }
+            }
+            Self::Highlighter { points, .. } => {
+                if points
+                    .last()
+                    .map(|last| last.distance_to(pt) >= 2.0)
+                    .unwrap_or(true)
+                {
+                    points.push(pt);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn set_stroke_width(&mut self, new_width: f32) {
         let w = new_width.clamp(1.0, 48.0);
         match self {

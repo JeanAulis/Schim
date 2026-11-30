@@ -16,16 +16,16 @@ use config::AppConfig;
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingSession};
 use schim_core::{
-    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF, RectF,
+    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF, RectF, RgbaFrame,
     SchimDocument, ShortcutConfig, ShortcutError, ShortcutSlot, StrokeFillStyle, TextStyle,
 };
 use schim_gif::{GifConfig, GifEncoder};
-use schim_pal::macos::{
-    configure_capture_overlay_window, has_screen_capture_permission,
-    open_file_in_default_app, open_screen_recording_settings, MacGlobalHotkeys, MacScreenCapturer,
-    MacStatusBar, MacVisionOcr,
+use schim_pal::platform::{
+    configure_capture_overlay_window, default_capturer, default_ocr,
+    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+    PlatformGlobalHotkeys, PlatformStatusBar,
 };
-use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
+use schim_pal::{OcrHints, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
     export_document_png, export_document_rgba, FilterPipelineCache, GpuContext, TextEngine,
 };
@@ -34,8 +34,25 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 use winit::window::{Window, WindowId};
+
+#[cfg(target_os = "macos")]
+fn build_event_loop() -> EventLoop<AppUserEvent> {
+    use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    EventLoop::<AppUserEvent>::with_user_event()
+        .with_activation_policy(ActivationPolicy::Accessory)
+        .with_default_menu(false)
+        .with_activate_ignoring_other_apps(true)
+        .build()
+        .expect("failed to build winit macOS event loop")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn build_event_loop() -> EventLoop<AppUserEvent> {
+    EventLoop::<AppUserEvent>::with_user_event()
+        .build()
+        .expect("failed to build winit event loop")
+}
 
 #[derive(Debug, Clone)]
 enum AppUserEvent {
@@ -67,12 +84,7 @@ fn main() -> ExitCode {
     let config = AppConfig::load_or_default();
     config.ensure_exists_on_disk();
 
-    let event_loop = EventLoop::<AppUserEvent>::with_user_event()
-        .with_activation_policy(ActivationPolicy::Accessory)
-        .with_default_menu(false)
-        .with_activate_ignoring_other_apps(true)
-        .build()
-        .expect("failed to build winit macOS event loop");
+    let event_loop = build_event_loop();
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
@@ -92,10 +104,10 @@ struct SchimApp {
     gpu: Option<Arc<GpuContext>>,
     filters: Option<FilterPipelineCache>,
     text_engine: TextEngine,
-    tray: Option<MacStatusBar>,
-    hotkeys: Option<MacGlobalHotkeys>,
+    tray: Option<PlatformStatusBar>,
+    hotkeys: Option<PlatformGlobalHotkeys>,
     hotkey_conflicts: Vec<ShortcutSlot>,
-    capturer: MacScreenCapturer,
+    capturer: Box<dyn ScreenCapturer>,
     capture_sessions: HashMap<WindowId, CaptureSession>,
     pins: HashMap<WindowId, PinWindow>,
     recording: Option<RecordingSession>,
@@ -121,7 +133,7 @@ impl SchimApp {
             tray: None,
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
-            capturer: MacScreenCapturer::new(),
+            capturer: default_capturer(),
             capture_sessions: HashMap::new(),
             pins: HashMap::new(),
             recording: None,
@@ -403,7 +415,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.tray.is_none() {
             let p = self.proxy.clone();
-            match MacStatusBar::new(&self.config.shortcuts, move |act| {
+            match PlatformStatusBar::new(&self.config.shortcuts, move |act| {
                 let _ = p.send_event(AppUserEvent::Action(act));
             }) {
                 Ok(tray) => self.tray = Some(tray),
@@ -413,7 +425,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
         if self.hotkeys.is_none() {
             let p = self.proxy.clone();
-            match MacGlobalHotkeys::register_with_config(&self.config.shortcuts, move |act| {
+            match PlatformGlobalHotkeys::register_with_config(&self.config.shortcuts, move |act| {
                 let _ = p.send_event(AppUserEvent::Action(act));
             }) {
                 Ok((hk, conflicts)) => {
@@ -761,7 +773,7 @@ fn run_self_test() -> Result<(), String> {
     let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));
     let mut text_engine = TextEngine::new();
 
-    let capturer = MacScreenCapturer::new();
+    let capturer = default_capturer();
     let topology = capturer.displays().map_err(|e| e.to_string())?;
     let windows = capturer.window_hierarchy().map_err(|e| e.to_string())?;
     let has_tcc = has_screen_capture_permission();
@@ -773,13 +785,13 @@ fn run_self_test() -> Result<(), String> {
             }
             _ => (
                 "synthetic-fallback",
-                MacScreenCapturer::synthetic_diagnostic_frame(640, 400, 2.0),
+                RgbaFrame::synthetic_diagnostic(640, 400, 2.0),
             ),
         }
     } else {
         (
             "synthetic (TCC Screen Recording ungranted in CLI)",
-            MacScreenCapturer::synthetic_diagnostic_frame(640, 400, 2.0),
+            RgbaFrame::synthetic_diagnostic(640, 400, 2.0),
         )
     };
 
@@ -860,7 +872,7 @@ fn run_self_test() -> Result<(), String> {
     let rendered_ocr_frame =
         export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc)
             .map_err(|e| e.to_string())?;
-    let ocr_doc = MacVisionOcr::new()
+    let ocr_doc = default_ocr()
         .recognize(&rendered_ocr_frame, &OcrHints::default())
         .map_err(|e| e.to_string())?;
     let ocr_text = ocr_doc.merged_text();

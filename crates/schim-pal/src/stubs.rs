@@ -1,14 +1,26 @@
-//! Clean platform stubs for Windows and Linux (Tier 1 Win & Tier 2 Linux queued after macOS).
+//! Clean platform stubs for Linux / fallback platforms (`#[cfg(not(any(target_os = "macos", target_os = "windows")))]`).
 
-use schim_core::{MonitorTopology, OcrDocument, RgbaFrame, WindowRectInfo};
+use std::path::Path;
+
+use raw_window_handle::HasWindowHandle;
+use schim_core::{
+    LogicalRect, MonitorTopology, OcrDocument, RectF, RgbaFrame, ShortcutConfig, ShortcutSlot,
+    TextStyle, WindowRectInfo,
+};
 
 use crate::{
     CapturedDisplayFrame, ClipboardProvider, MediaRecorder, OcrHints, OcrProvider, PalError,
-    RecordingConfig, RecordingSummary, ScreenCapturer,
+    RecordingConfig, RecordingSummary, ScreenCapturer, SystemAction,
 };
 
 #[derive(Debug, Default)]
 pub struct StubPlatform;
+
+impl StubPlatform {
+    pub fn new() -> Self {
+        Self
+    }
+}
 
 impl ScreenCapturer for StubPlatform {
     fn displays(&self) -> Result<MonitorTopology, PalError> {
@@ -61,3 +73,82 @@ impl MediaRecorder for StubPlatform {
         Err(PalError::UnsupportedPlatform)
     }
 }
+
+pub struct StubGlobalHotkeys;
+
+impl StubGlobalHotkeys {
+    pub fn register_with_config<F>(
+        _config: &ShortcutConfig,
+        _on_action: F,
+    ) -> Result<(Self, Vec<ShortcutSlot>), PalError>
+    where
+        F: Fn(SystemAction) + Send + Sync + 'static,
+    {
+        Err(PalError::UnsupportedPlatform)
+    }
+
+    pub fn reload(&mut self, _config: &ShortcutConfig) -> Vec<ShortcutSlot> {
+        Vec::new()
+    }
+}
+
+pub struct StubStatusBar;
+
+impl StubStatusBar {
+    pub fn new<F>(_shortcuts: &ShortcutConfig, _on_action: F) -> Result<Self, PalError>
+    where
+        F: Fn(SystemAction) + 'static,
+    {
+        Err(PalError::UnsupportedPlatform)
+    }
+
+    pub fn update_shortcuts(&self, _shortcuts: &ShortcutConfig) {}
+}
+
+pub struct StubImeSession {
+    text: String,
+}
+
+impl StubImeSession {
+    pub fn attach(
+        _window: &impl HasWindowHandle,
+        _view_rect: RectF,
+        _initial_text: &str,
+        _style: &TextStyle,
+    ) -> Result<Self, PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+
+    pub fn finish_and_detach(self) -> String {
+        self.text
+    }
+}
+
+pub fn configure_capture_overlay_window(
+    _window: &impl HasWindowHandle,
+    _logical_rect: Option<LogicalRect>,
+) -> Result<(), PalError> {
+    Ok(())
+}
+
+pub fn place_and_configure_pin_window(
+    _window: &impl HasWindowHandle,
+    _initial_rect: Option<LogicalRect>,
+    _has_shadow: bool,
+    _mouse_passthrough: bool,
+    _opacity: f64,
+) -> Result<(), PalError> {
+    Ok(())
+}
+
+pub fn focus_regular_window(_window: &impl HasWindowHandle) -> Result<(), PalError> {
+    Ok(())
+}
+
+pub fn open_file_in_default_app(_path: &Path) {}
+
+pub fn has_screen_capture_permission() -> bool {
+    true
+}
+
+pub fn open_screen_recording_settings() {}

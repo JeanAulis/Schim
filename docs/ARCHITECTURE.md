@@ -359,3 +359,24 @@ pub trait MediaRecorder: Send {
 6. **Phase 5：Linux 平台适配与插件化增强**
    - 实现 `crates/schim-pal/src/linux`（`XDG Desktop Portal` + `PipeWire` + Wayland/X11）。
    - 提供按需下载的 `RapidOCR` 离线插件，补齐 Linux 与精简版 Windows 的 OCR 能力。
+
+---
+
+## 7. 跨平台代码抽取边界与多分支管理规范
+
+### 7.1 共享核心 vs 平台层边界
+
+| Crate / 模块 | 职责与平台无关性 | 允许依赖 OS 原生 API？ |
+| :--- | :--- | :--- |
+| `crates/schim-core` | 几何坐标系、非破坏性矢量文档 `SchimDocument`、交互图元构造/拖拽、`QOI+LZ4` 帧压缩、`OcrDocument`、快捷键模型 | ❌ 100% 纯 Rust 无 OS 依赖 |
+| `crates/schim-render` | 单例 `wgpu` + `vello` + `parley` + WGSL 滤镜管线、设置面板与离屏 1:1 导出 | ❌ 通过 `raw-window-handle` 渲染 |
+| `crates/schim-gif` | 流式调色板量化 GIF 编码器 | ❌ 100% 纯 Rust |
+| `crates/schim-app` | 应用状态机、捕获/贴图/录屏/快捷键设置交互控制器 | ⚠️ 仅通过 `schim_pal::platform` 与 `schim_pal::paths` 调用系统能力，禁止直接引入 `schim_pal::macos` / `windows` |
+| `crates/schim-pal` | 统一 Trait + `platform` 门面 + `paths` 标准路径，按 `#[cfg(target_os)]` 分发至 `macos/`、`windows/`、`stubs.rs` | ✅ **唯一允许调用 OS 原生 API 的位置** |
+
+### 7.2 多系统 Git 分支流转规范
+
+- **`main`（公共基线干线）**：托管跨平台公共核心（`schim-core`、`schim-render`、`schim-gif`、`schim-app`、`schim-pal` 公共 Trait/Facade）及已验收合入的稳定平台实现。
+- **`feat/macOS`（macOS 专项开发线）**：负责 `crates/schim-pal/src/macos/*` 及 macOS 打包/上架能力（详见 `docs/MACOS_ROADMAP.md`）。
+- **`feat/Windows`（Windows 专项开发线）**：负责 `crates/schim-pal/src/windows/*`（`WGC` / `DXGI` / `Windows.Media.Ocr` / `Media Foundation` / `WASAPI` / `RegisterHotKey` / `Shell_NotifyIconW` / `ImmSetCompositionWindow` 等，详见 `docs/WINDOWS_ROADMAP.md`）。
+- **日常同步规则**：公用逻辑优先合入 `main`；各平台分支通过 `git rebase main` 或 `git merge main` 获取最新核心能力，再通过 PR 合回 `main`。

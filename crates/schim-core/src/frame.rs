@@ -100,6 +100,31 @@ impl RgbaFrame {
         }
         Self::new(clamped.width, clamped.height, self.scale_factor, out)
     }
+
+    /// Generates a deterministic gradient + 64px diagnostic grid frame for headless self-tests.
+    pub fn synthetic_diagnostic(width: u32, height: u32, scale_factor: f32) -> Arc<Self> {
+        let mut data = vec![255u8; (width as usize) * (height as usize) * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+                let grid = (x % 64 < 2) || (y % 64 < 2);
+                if grid {
+                    data[idx] = 72;
+                    data[idx + 1] = 88;
+                    data[idx + 2] = 114;
+                } else {
+                    data[idx] = ((x * 255) / width.max(1)) as u8;
+                    data[idx + 1] = ((y * 255) / height.max(1)) as u8;
+                    data[idx + 2] = 128;
+                }
+                data[idx + 3] = 255;
+            }
+        }
+        Arc::new(
+            Self::new(width, height, scale_factor, data)
+                .expect("synthetic diagnostic frame dimensions are valid"),
+        )
+    }
 }
 
 #[derive(Debug, Clone)]

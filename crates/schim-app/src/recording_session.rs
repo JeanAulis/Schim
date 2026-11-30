@@ -7,11 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{DisplayId, LogicalRect, MonitorInfo, PointF};
-use schim_pal::macos::{
-    configure_capture_overlay_window, set_window_top_left_frame, appkit_view_and_window,
-    MacClipboard, MacMediaRecorder,
-};
-use schim_pal::{ClipboardProvider, MediaRecorder, RecordingConfig, RecordingFormat};
+use schim_pal::platform::{configure_capture_overlay_window, default_clipboard, default_recorder};
+use schim_pal::{MediaRecorder, RecordingConfig, RecordingFormat};
 use schim_render::{
     draw_recording_hud, peniko, GpuContext, HudButtonKind, HudLayout, RecordingHudView, Scene,
     TextEngine, WindowSurface,
@@ -107,9 +104,6 @@ impl RecordingSession {
                 .map_err(|e| format!("failed to create HUD window: {e}"))?,
         );
         let hud_rect = LogicalRect::new(hud_x, hud_y, hud_w, hud_h);
-        if let Ok((_view, ns_win)) = appkit_view_and_window(&*window) {
-            set_window_top_left_frame(&ns_win, hud_rect);
-        }
         let _ = configure_capture_overlay_window(&*window, Some(hud_rect));
 
         let phys = window.inner_size();
@@ -117,7 +111,7 @@ impl RecordingSession {
             .create_surface_from_target(Arc::clone(&window), phys.width.max(1), phys.height.max(1))
             .map_err(|e| e.to_string())?;
 
-        let mut recorder: Box<dyn MediaRecorder> = Box::new(MacMediaRecorder::new());
+        let mut recorder: Box<dyn MediaRecorder> = default_recorder();
         let cfg = RecordingConfig {
             display_id: DisplayId(monitor.id.0),
             region_logical: region_local,
@@ -222,7 +216,7 @@ impl RecordingSession {
             match rec.stop() {
                 Ok(summary) => {
                     let path_str = summary.output_path.to_string_lossy().to_string();
-                    let _ = MacClipboard::new().copy_text(&path_str);
+                    let _ = default_clipboard().copy_text(&path_str);
                     tracing::info!(
                         path = %summary.output_path.display(),
                         duration_ms = summary.duration_ms,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use schim_core::{
     HotkeyBinding, PointF, ShortcutConfig, ShortcutKey, ShortcutModifiers, ShortcutSlot,
 };
-use schim_pal::macos::focus_regular_window;
+use schim_pal::platform::focus_regular_window;
 use schim_render::{
     draw_settings_panel, peniko, GpuContext, Scene, SettingsButtonKind, SettingsLayout,
     SettingsPanelView, TextEngine, WindowSurface, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_WIDTH,
