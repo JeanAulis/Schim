@@ -243,7 +243,7 @@ pub fn enumerate_onscreen_windows() -> Result<Vec<WindowRectInfo>, PalError> {
     Ok(result)
 }
 
-fn fetch_shareable_content() -> Result<Retained<SCShareableContent>, PalError> {
+pub(crate) fn fetch_shareable_content() -> Result<Retained<SCShareableContent>, PalError> {
     let (tx, rx) = mpsc::channel::<Result<Retained<SCShareableContent>, String>>();
     let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
         if !err.is_null() {
@@ -279,7 +279,7 @@ fn fetch_shareable_content() -> Result<Retained<SCShareableContent>, PalError> {
         .map_err(PalError::CaptureFailed)
 }
 
-fn capture_sc_display_image(
+pub(crate) fn capture_sc_display_image(
     display: &SCDisplay,
     excluded_windows: &NSArray<SCWindow>,
     phys_w: u32,

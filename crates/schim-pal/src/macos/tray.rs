@@ -40,6 +40,21 @@ define_class!(
             (self.ivars().on_action)(SystemAction::StartRecording);
         }
 
+        #[unsafe(method(onStopRecording:))]
+        fn on_stop_recording(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().on_action)(SystemAction::StopRecording);
+        }
+
+        #[unsafe(method(onUnlockPins:))]
+        fn on_unlock_pins(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().on_action)(SystemAction::UnlockAllPins);
+        }
+
+        #[unsafe(method(onClosePins:))]
+        fn on_close_pins(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().on_action)(SystemAction::CloseAllPins);
+        }
+
         #[unsafe(method(onPreferencesHint:))]
         fn on_preferences_hint(&self, _sender: Option<&AnyObject>) {
             (self.ivars().on_action)(SystemAction::OpenPreferencesHint);
@@ -81,7 +96,7 @@ impl MacStatusBar {
 
         if let Some(button) = status_item.button(mtm) {
             button.setTitle(&NSString::from_str("✂ Schim"));
-            button.setToolTip(Some(&NSString::from_str("Schim 截图工具 (⌘⇧A)")));
+            button.setToolTip(Some(&NSString::from_str("Schim 截图 / 贴图 / OCR / 录屏 (⌘⇧A)")));
         }
 
         let menu = NSMenu::new(mtm);
@@ -98,9 +113,13 @@ impl MacStatusBar {
             menu.addItem(&item);
         };
 
-        add_item("区域截图  ⌘⇧A", sel!(onStartCapture:));
-        add_item("OCR 识字 (Phase 3)  ⌘⇧O", sel!(onStartOcr:));
-        add_item("录屏 (Phase 4)  ⌘⇧R", sel!(onStartRecording:));
+        add_item("区域截图 / 贴图  ⌘⇧A", sel!(onStartCapture:));
+        add_item("快速 OCR 识字  ⌘⇧O", sel!(onStartOcr:));
+        add_item("屏幕录制 (MP4/GIF)  ⌘⇧R", sel!(onStartRecording:));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        add_item("停止当前录屏", sel!(onStopRecording:));
+        add_item("解除所有贴图鼠标穿透", sel!(onUnlockPins:));
+        add_item("关闭所有贴图", sel!(onClosePins:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add_item("检查屏幕录制权限", sel!(onPreferencesHint:));
         add_item("退出 Schim", sel!(onQuit:));

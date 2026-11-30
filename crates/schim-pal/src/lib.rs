@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use schim_core::{
-    DisplayId, MonitorTopology, OcrDocument, RgbaFrame, WindowRectInfo,
+    DisplayId, LogicalRect, MonitorTopology, OcrDocument, RgbaFrame, WindowRectInfo,
 };
 use thiserror::Error;
 
@@ -56,21 +56,42 @@ pub trait ClipboardProvider: Send + Sync {
     fn copy_rgba_frame(&self, frame: &RgbaFrame) -> Result<(), PalError>;
 }
 
-/// Cross-platform OCR engine contract (implemented in Checkpoint 2 for macOS Vision).
-#[derive(Debug, Clone, Default)]
+/// Cross-platform OCR hints.
+#[derive(Debug, Clone)]
 pub struct OcrHints {
     pub language_codes: Vec<String>,
     pub accurate: bool,
 }
 
+impl Default for OcrHints {
+    fn default() -> Self {
+        Self {
+            language_codes: vec!["zh-Hans".into(), "zh-Hant".into(), "en-US".into()],
+            accurate: true,
+        }
+    }
+}
+
+/// Cross-platform OCR engine contract.
 pub trait OcrProvider: Send + Sync {
     fn recognize(&self, frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument, PalError>;
 }
 
-/// Cross-platform hardware media recording contract (implemented in Checkpoint 2).
+/// Supported screen recording container formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordingFormat {
+    #[default]
+    Mp4,
+    Gif,
+}
+
+/// Cross-platform hardware media recording configuration.
 #[derive(Debug, Clone)]
 pub struct RecordingConfig {
     pub display_id: DisplayId,
+    /// Optional crop region in display-local logical coordinates (`None` = full display).
+    pub region_logical: Option<LogicalRect>,
+    pub format: RecordingFormat,
     pub output_path: PathBuf,
     pub fps: u32,
     pub capture_system_audio: bool,
@@ -98,6 +119,9 @@ pub enum SystemAction {
     StartCapture,
     StartOcrCapture,
     StartRecording,
+    StopRecording,
+    UnlockAllPins,
+    CloseAllPins,
     OpenPreferencesHint,
     Quit,
 }

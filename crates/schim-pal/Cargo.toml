@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 schim-core.workspace = true
+schim-gif.workspace = true
 raw-window-handle.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -14,9 +15,9 @@ png.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 block2.workspace = true
-# Queued for Checkpoint 2 (OCR & Recording): dispatch2, objc2-vision, objc2-av-foundation
 objc2-foundation = { workspace = true, features = [
     "NSArray",
+    "NSAttributedString",
     "NSAutoreleasePool",
     "NSData",
     "NSDictionary",
@@ -36,6 +37,7 @@ objc2-foundation = { workspace = true, features = [
 ] }
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
+    "NSAttributedString",
     "NSButton",
     "NSColor",
     "NSControl",
@@ -43,6 +45,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSEvent",
     "NSFont",
     "NSGraphics",
+    "NSGraphicsContext",
     "NSImage",
     "NSMenu",
     "NSMenuItem",
@@ -53,6 +56,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSStringDrawing",
     "NSText",
     "NSTextView",
     "NSView",
@@ -60,6 +64,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSWorkspace",
     "bitflags",
     "objc2-core-foundation",
+    "objc2-core-graphics",
     "objc2-quartz-core",
 ] }
 objc2-core-graphics = { workspace = true, features = [
@@ -91,8 +96,20 @@ objc2-screen-capture-kit = { workspace = true, features = [
     "SCShareableContent",
     "SCScreenshotManager",
     "SCStream",
+    "SCRecordingOutput",
     "SCError",
     "block2",
+    "libc",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+] }
+objc2-vision = { workspace = true, features = [
+    "VNRequest",
+    "VNRecognizeTextRequest",
+    "VNRequestHandler",
+    "VNObservation",
+    "VNTypes",
+    "VNRequestRevisionProviding",
     "objc2-core-foundation",
     "objc2-core-graphics",
 ] }
