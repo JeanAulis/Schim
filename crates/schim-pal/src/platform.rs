@@ -48,6 +48,24 @@ pub use imp::{
     PlatformRecorder, PlatformStatusBar,
 };
 
+/// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX
+/// tags (`zh-Hans-CN`, `en_US.UTF-8`). Feed into `schim_core::Language::resolve`.
+pub fn preferred_languages() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let langs = crate::macos::preferred_languages();
+        if !langs.is_empty() {
+            return langs;
+        }
+    }
+    // POSIX precedence; Windows backends can replace this with GetUserPreferredUILanguages.
+    ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .filter(|v| !v.is_empty() && v != "C" && v != "POSIX")
+        .collect()
+}
+
 pub fn default_capturer() -> Box<dyn ScreenCapturer> {
     Box::new(PlatformCapturer::new())
 }

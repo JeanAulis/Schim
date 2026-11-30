@@ -1,53 +1,92 @@
-# Schim
+<p align="center">
+  <img src="assets/icons/AppIcon-1024.png" width="128" alt="Schim">
+</p>
 
-超轻量、纯血 Rust + 原生 GPU 驱动的跨平台截图、无损贴图二次编辑、离线 OCR 与硬件加速录屏工具（当前 **macOS 端核心能力已完整就绪**，Windows 与 Linux 保留干净平台抽象层接口待后续接入）。
+<h1 align="center">Schim</h1>
 
-## 核心特性
+<p align="center">
+  截图、贴图、识字、录屏，一个 7 MB 的纯 Rust 二进制。
+</p>
 
-- **瞬时截图与窗口自动吸附**：基于 macOS `ScreenCaptureKit` 截屏 + `CGWindowListCopyWindowInfo` Z-Order 窗口识别，搭配全局单例 `wgpu`（Metal）+ `vello` 实现低延迟无感冻结。
-- **非破坏性矢量二次编辑**：支持矩形、椭圆、直/曲线箭头、平滑画笔、半透明荧光笔、递增序号球、GPU WGSL 局部马赛克与 Kawase 高斯模糊、以及原生透明 `NSTextView` 挂载的 CJK 中文输入法文本标注；全部图元支持重选、拖拽移动、拉控制柄变形、改色、删除及无限撤销/重做。
-- **无损贴图（Pin）与贴图原地二次编辑**：
-  - 贴图与截屏共享统一内存文档 `SchimDocument`，滚轮缩放时所有历史文字与矢量图形均保持绝对矢量锐利。
-  - 浏览静置态自动触发 `QOI + LZ4` 无损原图压缩节省约 70% 内存；按 `E` / `Space` / 双击 `< 2ms` 解压原地重入二次编辑，历史标注依然可拖动修改。
-  - 支持 `Alt/Option + 滚轮` 调节透明度、`P` 鼠标点击穿透（菜单栏一键解锁）、`S` 切换窗口阴影。
-- **零体积离线 OCR 与“贴图实况选词”**：调用 macOS 原生 `Vision.framework`，支持一键静默提取复制与仿 Live Text 悬浮划词框选局部复制。
-- **零 FFmpeg 捆绑硬件录屏 & GIF**：通过 `ScreenCaptureKit` (`SCRecordingOutput` / `VideoToolbox` H.264) 硬件编码 MP4（含系统内录声音）以及流式 `schim-gif` 调色板量化 GIF 导出，悬浮控制条自带 `NSWindowSharingType::None` 录屏隐身。
-- **极致轻量**：Thin-LTO Release 单二进制产物 **约 7 MB**，无 WebView 进程。
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-macOS-2B2A2E?style=flat-square" alt="platform: macOS">
+  <img src="https://img.shields.io/badge/Rust-2024-2B2A2E?style=flat-square&logo=rust" alt="Rust 2024">
+  <img src="https://img.shields.io/badge/GPU-wgpu%20%2B%20vello-2B2A2E?style=flat-square" alt="GPU: wgpu + vello">
+  <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-2B2A2E?style=flat-square" alt="license: MIT / Apache-2.0">
+</p>
 
-## 多平台架构与分支管理
+<p align="center">
+  <b>简体中文</b> · <a href="README.en.md">English</a>
+</p>
 
-项目已抽取公用核心逻辑并与各平台原生实现完全解耦（`schim-app` 仅通过 `schim_pal::platform` 与 `schim_pal::paths` 调用系统能力）：
+---
 
-| 分支 | 定位与职责 | 核心目录 |
-| :--- | :--- | :--- |
-| **`main`** | 跨平台公共干线与已合入的稳定版本 | `schim-core` / `schim-render` / `schim-gif` / `schim-app` / `schim-pal` 公共门面 |
-| **`feat/macOS`** | macOS 原生增强（`ScreenCaptureKit` / `Vision` / `.app` 与 DMG 打包） | `crates/schim-pal/src/macos/*` |
-| **`feat/Windows`** | Windows 10/11 原生接入（`WGC` / `DXGI` / `Windows.Media.Ocr` / `Media Foundation`） | `crates/schim-pal/src/windows/*` |
+*Schim* 在荷兰语里是“影子”。按下快捷键，屏幕在一帧之内定格；框出来的那一块，可以标注、贴在桌面上、提取文字，或者直接录下来。
 
-## 构建与运行
+全部由 Rust 写成，GPU 渲染走 `wgpu`（Metal）+ `vello`，系统能力直接调用原生框架。没有 WebView 进程，也不捆绑 FFmpeg 或 OCR 模型。
 
-```sh
-# 1. 运行全量工作区测试（含 Metal GPU 离屏合成与 Vision OCR 实机测试）
-cargo test --workspace
+## 特性
 
-# 2. 构建 Release 二进制
+|  |  |
+| :--- | :--- |
+| **瞬时截图** | `ScreenCaptureKit` 截屏，配合 `CGWindowListCopyWindowInfo` 按 Z 序识别窗口并自动吸附；全局单例 GPU 上下文，按下即冻结 |
+| **非破坏性标注** | 矩形、椭圆、直/曲线箭头、平滑画笔、荧光笔、递增序号、GPU 马赛克与 Kawase 模糊、支持中文输入法的文字；全部图元可重选、移动、变形、改色，无限撤销/重做 |
+| **无损贴图** | 贴图与截图共享同一个 `SchimDocument`，缩放时矢量标注保持锐利；静置时以 `QOI + LZ4` 压缩原图（约省 70% 内存），按 `E` 可在 2 ms 内回到编辑态 |
+| **离线 OCR** | 调用系统 `Vision.framework`，零额外体积；一键提取全文，或像 Live Text 一样在贴图上框选局部文字复制 |
+| **硬件录屏** | `SCRecordingOutput` + `VideoToolbox` 硬件编码 H.264 MP4（含系统声音），或流式导出 GIF；悬浮控制条对录屏隐身 |
+| **轻量** | Thin-LTO Release 单二进制约 **7 MB** |
+| **双语界面** | 简体中文 / English，默认跟随系统，可在 `config.toml` 中指定 |
+
+## 快速开始
+
+需要 macOS 和 Rust 稳定版工具链。录屏用到的 `SCRecordingOutput` 需要 macOS 15 及以上。
+
+```bash
 cargo build --release
+```
 
-# 3. 运行非交互式全链路自检（GPU + 显示器 + 窗口树 + 贴图再编辑 + Vision OCR + GIF）
-./target/release/schim-app --self-test
-
-# 4. 启动菜单栏常驻守护进程（或加 --capture 立即截屏 / --settings 打开快捷键设置）
+```bash
 ./target/release/schim-app
 ```
 
-> **macOS 权限提示**：首次实际截屏或录屏时，请在「系统设置 -> 隐私与安全性 -> 屏幕录制」中勾选终端或 `schim-app`。
+启动后 Schim 常驻在菜单栏。也可以加参数直接进入某个功能：
 
-## 自定义快捷键（图形界面 + `config.toml`）
+| 参数 | 作用 |
+| :--- | :--- |
+| `--capture` | 启动后立即进入截图 |
+| `--settings` | 打开快捷键设置窗口 |
+| `--self-test` | 非交互式全链路自检：GPU、显示器、窗口树、贴图再编辑、Vision OCR、GIF |
 
-- **可视化录制面板**：点击菜单栏 `✂ Schim -> 快捷键设置…`（或运行 `./target/release/schim-app --settings`）打开 GPU 渲染设置窗口，点击任意右侧快捷键胶囊后直接按下新组合键或单功能键（`F1~F12`），自动检测冲突、无需重启即时热生效并保存。
-- **配置文件路径**：`~/Library/Application Support/Schim/config.toml`（修改保存后可直接在菜单栏点击「重新加载配置文件」热加载）：
+> [!NOTE]
+> 首次截图或录屏时，macOS 会要求授权：在「系统设置 → 隐私与安全性 → 屏幕录制」中勾选 `schim-app`（从终端启动时则勾选终端）。
+
+## 快捷键
+
+所有快捷键都可以在菜单栏「快捷键设置…」中重新录制：点击右侧的按键胶囊，直接按下新的组合键或 `F1`–`F12`。冲突会自动检测，修改即时生效。
+
+| 场景 | 快捷键 | 功能 |
+| :--- | :--- | :--- |
+| 全局 | `⇧⌘A` | 区域截图 / 窗口吸附 |
+| 全局 | `⇧⌘O` | 选区 OCR 并复制 |
+| 全局 | `⇧⌘R` | 开始 / 停止区域录屏 |
+| 全局 | `⇧⌘U` | 解除所有贴图的鼠标穿透 |
+| 截图编辑 | `↩` / `⌘C` / 双击选区 | 以 1:1 Retina 分辨率复制到剪贴板 |
+| 截图编辑 | `⌘S` | 保存 PNG 到 `~/Pictures/Schim/` |
+| 截图编辑 | `T` / `O` | 转为贴图 / 进入实况识字 |
+| 取色器 | `C` / `⇧` | 复制色值 / 切换 `HEX · RGB · HSL · OKLCH` |
+| 贴图 | 滚轮 / `⌥` + 滚轮 | 缩放 / 调节透明度 |
+| 贴图 | `E` / `Space` / 双击 | 进入二次编辑 |
+| 贴图 | `O` / `P` / `S` | 识字 / 鼠标穿透 / 切换阴影 |
+| 编辑通用 | `⌘Z` / `⇧⌘Z` / `⌫` | 撤销 / 重做 / 删除选中标注 |
+
+## 配置
+
+配置文件位于 `~/Library/Application Support/Schim/config.toml`。编辑保存后，在菜单栏点击「重新加载配置文件」即可生效，语言切换也一样，不需要重启。
 
 ```toml
+# 界面语言："auto"（跟随系统）、"zh-Hans" 或 "en"
+language = "auto"
+
 [shortcuts]
 global_capture = "Cmd+Shift+A"
 global_ocr = "Cmd+Shift+O"
@@ -60,19 +99,35 @@ local_passthrough = "P"
 local_copy_color = "C"
 ```
 
-## 默认快捷键速查表（macOS，均可在设置中自定义）
+## 架构
 
-| 场景 | 快捷键 / 操作 | 功能说明 |
-| :--- | :--- | :--- |
-| **全局** | `⌘ + Shift + A` | 启动区域截图 / 窗口自动吸附 |
-| **全局** | `⌘ + Shift + O` | 快速选区 OCR 识字并自动复制 |
-| **全局** | `⌘ + Shift + R` | 选区录屏 / 再次按下停止并保存 |
-| **全局** | `⌘ + Shift + U` | 解除全部贴图的鼠标点击穿透 |
-| **取色器** | `C` / `Shift` | 复制当前像素色值 / 循环切换 `HEX · RGB · HSL · OKLCH` |
-| **截屏编辑** | `Enter` / `⌘ + C` / 双击选区 | 1:1 Retina 高清合成复制到剪贴板 |
-| **截屏编辑** | `⌘ + S` | 保存高清 PNG 至 `~/Pictures/Schim/` |
-| **截屏编辑** | `T` / `O` | 一键生成无损贴图 / 开启实时实况选词 |
-| **贴图浏览** | 滚轮 / `Alt + 滚轮` | 矢量无损缩放 / 调节贴图透明度 |
-| **贴图浏览** | `E` / `Space` / 双击 | 原地进入**贴图二次编辑**模式 |
-| **贴图浏览** | `O` / `P` / `S` | 贴图识字选词 / 鼠标穿透 / 切换阴影 |
-| **编辑通用** | `⌘ + Z` / `⌘ + Shift + Z` / `Backspace` | 撤销 / 重做 / 删除选中标注 |
+```text
+schim-app ──► schim-pal::platform    系统能力（截屏、OCR、录屏、托盘、热键）
+    │           ├─ macos/            ScreenCaptureKit · Vision · VideoToolbox · AppKit
+    │           └─ windows/          WGC · Windows.Media.Ocr · Media Foundation（规划中）
+    ├──────► schim-render            wgpu + vello + parley，GPU 合成与 WGSL 滤镜
+    ├──────► schim-gif               流式调色板量化 GIF 编码
+    └──────► schim-core              文档模型、几何、历史栈、快捷键、i18n
+```
+
+`schim-app` 只通过 `schim_pal::platform` 和 `schim_pal::paths` 调用系统能力，各平台实现互相隔离。详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+| 分支 | 职责 |
+| :--- | :--- |
+| `main` | 跨平台公共主干与已合入的稳定版本 |
+| `feat/macOS` | macOS 原生增强，`.app` 与 DMG 打包 |
+| `feat/Windows` | Windows 10/11 原生接入 |
+
+## 参与贡献
+
+```bash
+cargo test --workspace
+```
+
+测试包含 Metal GPU 离屏合成和 Vision OCR 的实机用例，需要在 macOS 上运行。
+
+新增界面文案时，请在 [`crates/schim-core/src/i18n.rs`](crates/schim-core/src/i18n.rs) 的 `catalog!` 表中同时写入中文和英文。漏写任何一种语言都会编译失败。
+
+## 许可证
+
+MIT 或 Apache-2.0，任选其一。

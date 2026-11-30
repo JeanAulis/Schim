@@ -1,0 +1,133 @@
+<p align="center">
+  <img src="assets/icons/AppIcon-1024.png" width="128" alt="Schim">
+</p>
+
+<h1 align="center">Schim</h1>
+
+<p align="center">
+  Capture, pin, OCR and record, in one 7 MB pure-Rust binary.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/platform-macOS-2B2A2E?style=flat-square" alt="platform: macOS">
+  <img src="https://img.shields.io/badge/Rust-2024-2B2A2E?style=flat-square&logo=rust" alt="Rust 2024">
+  <img src="https://img.shields.io/badge/GPU-wgpu%20%2B%20vello-2B2A2E?style=flat-square" alt="GPU: wgpu + vello">
+  <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-2B2A2E?style=flat-square" alt="license: MIT / Apache-2.0">
+</p>
+
+<p align="center">
+  <a href="README.md">简体中文</a> · <b>English</b>
+</p>
+
+---
+
+*Schim* is Dutch for "shade". Press a shortcut and the screen freezes within a frame; the area you select can be annotated, pinned to your desktop, read as text, or recorded.
+
+It's written entirely in Rust. Rendering runs on the GPU through `wgpu` (Metal) and `vello`, and system features call the native frameworks directly. There's no WebView process, and no bundled FFmpeg or OCR model.
+
+## Features
+
+|  |  |
+| :--- | :--- |
+| **Instant capture** | `ScreenCaptureKit` capture with Z-ordered window detection via `CGWindowListCopyWindowInfo` for snapping; a single shared GPU context freezes the screen on keypress |
+| **Non-destructive annotation** | Rectangles, ellipses, straight and curved arrows, smoothed pen, highlighter, step counters, GPU mosaic and Kawase blur, and IME-aware text. Every shape can be reselected, moved, reshaped and recolored, with unlimited undo/redo |
+| **Lossless pins** | Pins share one `SchimDocument` with the capture, so vector annotations stay sharp at any zoom. Idle pins compress their source with `QOI + LZ4` (about 70% less memory) and return to editing in under 2 ms with `E` |
+| **Offline OCR** | Uses the system `Vision.framework` at zero extra size. Copy all text at once, or drag over part of a pin to copy it, Live Text style |
+| **Hardware recording** | H.264 MP4 through `SCRecordingOutput` + `VideoToolbox`, system audio included, or streamed GIF export. The floating control bar is hidden from the recording |
+| **Small** | About **7 MB** as a single Thin-LTO release binary |
+| **Bilingual UI** | Simplified Chinese and English, following the system by default or set in `config.toml` |
+
+## Getting started
+
+You need macOS and a stable Rust toolchain. Screen recording uses `SCRecordingOutput`, which requires macOS 15 or later.
+
+```bash
+cargo build --release
+```
+
+```bash
+./target/release/schim-app
+```
+
+Schim then lives in the menu bar. Flags jump straight to a feature:
+
+| Flag | What it does |
+| :--- | :--- |
+| `--capture` | Start a capture right after launch |
+| `--settings` | Open the keyboard shortcuts window |
+| `--self-test` | Non-interactive end-to-end check: GPU, displays, window tree, pin re-editing, Vision OCR, GIF |
+
+> [!NOTE]
+> The first capture or recording triggers a macOS permission prompt. Enable `schim-app` under System Settings → Privacy & Security → Screen Recording (or your terminal, if you launched it from one).
+
+## Keyboard shortcuts
+
+Every shortcut can be re-recorded from the menu bar under Keyboard Shortcuts…: click a key pill on the right and press the new combination or `F1`–`F12`. Conflicts are detected automatically and changes apply instantly.
+
+| Context | Shortcut | Action |
+| :--- | :--- | :--- |
+| Global | `⇧⌘A` | Capture area / snap to window |
+| Global | `⇧⌘O` | OCR a selection and copy |
+| Global | `⇧⌘R` | Start / stop area recording |
+| Global | `⇧⌘U` | Turn off click-through on all pins |
+| Capture editing | `↩` / `⌘C` / double-click | Copy at 1:1 Retina resolution |
+| Capture editing | `⌘S` | Save PNG to `~/Pictures/Schim/` |
+| Capture editing | `T` / `O` | Pin the selection / enter Live Text |
+| Color picker | `C` / `⇧` | Copy the color / cycle `HEX · RGB · HSL · OKLCH` |
+| Pin | Scroll / `⌥` + scroll | Zoom / adjust opacity |
+| Pin | `E` / `Space` / double-click | Edit the pin in place |
+| Pin | `O` / `P` / `S` | Live Text / click-through / toggle shadow |
+| Editing | `⌘Z` / `⇧⌘Z` / `⌫` | Undo / redo / delete the selected shape |
+
+## Configuration
+
+The config file lives at `~/Library/Application Support/Schim/config.toml`. After saving, click Reload Config File in the menu bar to apply it. That includes switching the language, so there's no need to restart.
+
+```toml
+# UI language: "auto" (follow the system), "zh-Hans" or "en"
+language = "auto"
+
+[shortcuts]
+global_capture = "Cmd+Shift+A"
+global_ocr = "Cmd+Shift+O"
+global_record = "Cmd+Shift+R"
+global_unlock_pins = "Cmd+Shift+U"
+local_pin = "T"
+local_edit_pin = "E"
+local_ocr = "O"
+local_passthrough = "P"
+local_copy_color = "C"
+```
+
+## Architecture
+
+```text
+schim-app ──► schim-pal::platform    System features (capture, OCR, recording, tray, hotkeys)
+    │           ├─ macos/            ScreenCaptureKit · Vision · VideoToolbox · AppKit
+    │           └─ windows/          WGC · Windows.Media.Ocr · Media Foundation (planned)
+    ├──────► schim-render            wgpu + vello + parley, GPU compositing and WGSL filters
+    ├──────► schim-gif               Streaming palette-quantized GIF encoder
+    └──────► schim-core              Document model, geometry, history, shortcuts, i18n
+```
+
+`schim-app` reaches the system only through `schim_pal::platform` and `schim_pal::paths`, which keeps each platform backend isolated. The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese).
+
+| Branch | Role |
+| :--- | :--- |
+| `main` | Cross-platform trunk and merged stable work |
+| `feat/macOS` | macOS-native enhancements, `.app` and DMG packaging |
+| `feat/Windows` | Native Windows 10/11 support |
+
+## Contributing
+
+```bash
+cargo test --workspace
+```
+
+The suite includes Metal GPU offscreen compositing and Vision OCR tests, so it needs to run on macOS.
+
+When you add UI text, put both the Chinese and English strings in the `catalog!` table in [`crates/schim-core/src/i18n.rs`](crates/schim-core/src/i18n.rs). A missing language fails the build.
+
+## License
+
+MIT or Apache-2.0, at your option.
