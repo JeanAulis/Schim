@@ -456,8 +456,12 @@ pub struct ResolvedFilters {
 }
 
 pub fn rgba_to_brush(rgba: Vec<u8>, width: u32, height: u32) -> ImageBrush {
+    blob_to_brush(Blob::new(Arc::new(rgba)), width, height)
+}
+
+pub(crate) fn blob_to_brush(pixels: Blob<u8>, width: u32, height: u32) -> ImageBrush {
     let data = ImageData {
-        data: Blob::new(Arc::new(rgba)),
+        data: pixels,
         format: ImageFormat::Rgba8,
         alpha_type: ImageAlphaType::Alpha,
         width,

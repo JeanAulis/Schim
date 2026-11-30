@@ -14,7 +14,7 @@ pub use vello::{kurbo, peniko, wgpu, Scene};
 
 pub use canvas::{
     draw_annotations, draw_capture_overlay, draw_pin_editing_toolbar, estimate_pin_toolbar_height,
-    frame_to_image_brush, CaptureOverlayView, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
+    frame_to_image_brush, shared_frame_to_image_brush, CaptureOverlayView, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
 };
 pub use context::{GpuContext, WindowSurface};
 pub use export::{encode_png, export_document_png, export_document_rgba, readback_rgba_texture};

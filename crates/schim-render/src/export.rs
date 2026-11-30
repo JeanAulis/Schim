@@ -22,18 +22,21 @@ pub fn export_document_rgba(
     let full_frame = doc
         .ensure_base_frame()
         .map_err(|e| RenderError::Export(e.to_string()))?;
-    let resolved_filters = filters.prepare_for_document(doc, &full_frame)?;
 
     let cropped = full_frame
         .crop(doc.crop_rect)
         .map_err(|e| RenderError::Export(e.to_string()))?;
+    if doc.annotations.is_empty() {
+        return Ok(cropped);
+    }
+    let resolved_filters = filters.prepare_for_document(doc, &full_frame)?;
     let out_w = cropped.width;
     let out_h = cropped.height;
     let scale = full_frame.scale_factor.max(0.1);
     let crop_logical = doc.crop_logical_rect();
 
     let mut scene = Scene::new();
-    let cropped_brush = rgba_to_brush(cropped.data.clone(), out_w, out_h);
+    let cropped_brush = rgba_to_brush(cropped.data, out_w, out_h);
     scene.draw_image(&cropped_brush, Affine::IDENTITY);
 
     let logical_to_export_phys = Affine::scale(f64::from(scale))

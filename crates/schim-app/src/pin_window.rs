@@ -13,7 +13,7 @@ use schim_core::{
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     draw_pin_window, estimate_pin_toolbar_height, export_document_png, export_document_rgba,
-    frame_to_image_brush, peniko, FilterPipelineCache, GpuContext, PinActionKind, PinOverlayLayout,
+    rgba_to_brush, peniko, FilterPipelineCache, GpuContext, PinActionKind, PinOverlayLayout,
     PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -26,7 +26,7 @@ use crate::editor_helpers::{
     commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
     update_drawing_node, ActiveImeEdit,
 };
-use crate::settings_window::key_event_to_binding;
+use crate::settings_window::{key_event_to_binding, primary_modifier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEventOutcome {
@@ -96,7 +96,7 @@ impl PinWindow {
         doc.selected_node = None;
         let full_frame = doc.ensure_base_frame().map_err(|e| e.to_string())?;
         let cropped = full_frame.crop(doc.crop_rect).map_err(|e| e.to_string())?;
-        let cropped_brush = frame_to_image_brush(&cropped);
+        let cropped_brush = rgba_to_brush(cropped.data, cropped.width, cropped.height);
         let scale_factor = full_frame.scale_factor.max(1.0);
         let crop_logical = doc.crop_logical_rect();
 
@@ -567,7 +567,7 @@ impl PinWindow {
             return PinEventOutcome::Redraw;
         }
 
-        let cmd = self.modifiers.super_key();
+        let cmd = primary_modifier(self.modifiers);
         let shift = self.modifiers.shift_key();
 
         match logical_key {

@@ -996,6 +996,12 @@ pub fn frame_to_image_brush(frame: &RgbaFrame) -> vello::peniko::ImageBrush {
     rgba_to_brush(frame.data.clone(), frame.width, frame.height)
 }
 
+/// Shares the capture buffer with the scene for the lifetime of the overlay.
+pub fn shared_frame_to_image_brush(frame: std::sync::Arc<RgbaFrame>) -> vello::peniko::ImageBrush {
+    let (width, height) = (frame.width, frame.height);
+    crate::filters::blob_to_brush(vello::peniko::Blob::new(frame), width, height)
+}
+
 pub(crate) fn to_kurbo_rect(r: RectF) -> Rect {
     let nr = r.normalized();
     Rect::new(

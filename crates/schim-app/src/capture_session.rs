@@ -15,7 +15,7 @@ use schim_core::{
 use schim_pal::platform::default_clipboard;
 use schim_pal::RecordingFormat;
 use schim_render::{
-    draw_capture_overlay, export_document_png, export_document_rgba, frame_to_image_brush,
+    draw_capture_overlay, export_document_png, export_document_rgba, shared_frame_to_image_brush,
     peniko, CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine,
     ToolbarButtonKind, ToolbarLayout, WindowSurface,
 };
@@ -27,7 +27,7 @@ use crate::editor_helpers::{
     commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
     update_drawing_node, ActiveImeEdit,
 };
-use crate::settings_window::key_event_to_binding;
+use crate::settings_window::{key_event_to_binding, primary_modifier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -126,7 +126,7 @@ impl CaptureSession {
 
         let full_crop = PhysicalRect::new(0, 0, frame.width, frame.height);
         let doc = SchimDocument::new(doc_id, Arc::clone(&frame), full_crop);
-        let base_brush = frame_to_image_brush(&frame);
+        let base_brush = shared_frame_to_image_brush(Arc::clone(&frame));
 
         let ox = monitor.logical_rect.x;
         let oy = monitor.logical_rect.y;
@@ -650,7 +650,7 @@ impl CaptureSession {
             return SessionAction::CloseAll;
         }
 
-        let cmd = self.modifiers.super_key();
+        let cmd = primary_modifier(self.modifiers);
         let shift = self.modifiers.shift_key();
 
         match logical_key {

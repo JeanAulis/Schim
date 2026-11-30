@@ -17,6 +17,10 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::Window;
 
+pub fn primary_modifier(modifiers: ModifiersState) -> bool {
+    if cfg!(windows) { modifiers.control_key() } else { modifiers.super_key() }
+}
+
 /// Maps physical ANSI keys (ignoring macOS `Option` dead-key layout transforms) to `ShortcutKey`.
 pub fn physical_key_to_shortcut_key(code: KeyCode) -> Option<ShortcutKey> {
     let ch = match code {
@@ -339,7 +343,7 @@ impl SettingsWindow {
                     self.recording_slot = None;
                     self.status_message = i18n::fill(
                         i18n::t().settings_status_updated,
-                        &[&slot.label(), &binding.display_macos()],
+                        &[&slot.label(), &binding.display_platform()],
                     );
                     self.status_is_error = false;
                     SettingsOutcome::ShortcutsUpdated(self.shortcuts.clone())
@@ -353,7 +357,7 @@ impl SettingsWindow {
         } else {
             match event.physical_key {
                 PhysicalKey::Code(KeyCode::Escape) => SettingsOutcome::CloseWindow,
-                PhysicalKey::Code(KeyCode::KeyW) if self.modifiers.super_key() => {
+                PhysicalKey::Code(KeyCode::KeyW) if primary_modifier(self.modifiers) => {
                     SettingsOutcome::CloseWindow
                 }
                 _ => SettingsOutcome::None,

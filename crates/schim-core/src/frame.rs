@@ -15,6 +15,12 @@ pub struct RgbaFrame {
     pub data: Vec<u8>,
 }
 
+impl AsRef<[u8]> for RgbaFrame {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
 impl RgbaFrame {
     pub fn new(
         width: u32,

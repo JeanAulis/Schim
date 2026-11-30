@@ -1,6 +1,6 @@
 //! Singleton wgpu device/queue, vello renderer, and multi-window Metal blit surfaces.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -9,7 +9,10 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene}
 
 use crate::RenderError;
 
-static GLOBAL_GPU: OnceLock<Result<Arc<GpuContext>, String>> = OnceLock::new();
+#[cfg(not(target_os = "windows"))]
+static GLOBAL_GPU: std::sync::OnceLock<Result<Arc<GpuContext>, String>> = std::sync::OnceLock::new();
+#[cfg(target_os = "windows")]
+static GLOBAL_GPU: Mutex<std::sync::Weak<GpuContext>> = Mutex::new(std::sync::Weak::new());
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -29,6 +32,17 @@ pub struct GpuContext {
 impl GpuContext {
     /// Returns (or lazily initializes) the application-wide singleton GPU context.
     pub fn global() -> Result<Arc<Self>, RenderError> {
+        #[cfg(target_os = "windows")]
+        {
+            let mut cache = GLOBAL_GPU.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(context) = cache.upgrade() {
+                return Ok(context);
+            }
+            let context = Self::init_inner()?;
+            *cache = Arc::downgrade(&context);
+            Ok(context)
+        }
+        #[cfg(not(target_os = "windows"))]
         match GLOBAL_GPU.get_or_init(|| Self::init_inner().map_err(|e| e.to_string())) {
             Ok(ctx) => Ok(Arc::clone(ctx)),
             Err(msg) => Err(RenderError::GpuInit(msg.clone())),
@@ -62,6 +76,8 @@ impl GpuContext {
             label: Some("schim-gpu-device"),
             required_features: features & maybe,
             required_limits: wgpu::Limits::default(),
+            #[cfg(target_os = "windows")]
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| RenderError::GpuInit(format!("request_device failed: {e}")))?;
