@@ -34,6 +34,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSScreenCaptureUsageDescription</key><string>Schim needs Screen Recording permission to capture screenshots and record video.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Schim uses the microphone optionally when recording screen audio.</string>
 </dict>
 </plist>
 PLIST
