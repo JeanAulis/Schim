@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # 手动试跑：只构建打包，不发布
+
+permissions:
+  contents: write # 创建 Release 需要
+
+jobs:
+  macos:
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve version
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name=="schim-app") | .version')
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $VERSION 不一致"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Setup Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Vision OCR 依赖真机推理环境，虚拟机上可能失败，先跳过
+      - name: Test
+        run: cargo test --workspace --locked -- --skip vision_ocr
+
+      - name: Build universal binary
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p schim-app --target "$t"
+          done
+          lipo -create -output "$RUNNER_TEMP/schim-app" \
+            target/aarch64-apple-darwin/release/schim-app \
+            target/x86_64-apple-darwin/release/schim-app
+
+      - name: Package
+        run: bash scripts/package-macos.sh "$VERSION" "$RUNNER_TEMP/schim-app" dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Schim-${{ env.VERSION }}
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS.txt
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/SHA256SUMS.txt \
+            --verify-tag --generate-notes
