@@ -208,7 +208,7 @@ impl FilterPipelineCache {
     }
 
     /// Drops every cached pass and unregisters every vello image override.
-    /// Must run before [`GpuContext::release_idle_memory`] swaps the renderer.
+    /// Run before releasing the GPU context so no texture outlives it in this cache.
     pub fn clear(&mut self) {
         self.release_where(|_| true);
     }

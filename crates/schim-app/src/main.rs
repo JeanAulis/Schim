@@ -297,27 +297,22 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
-    /// Once the last Schim window is gone, hands vello's grow-only GPU pools and caches,
-    /// and the allocator's cache of freed screenshots, back to the system so the menu-bar
-    /// daemon idles small. Keeps the device itself, so the next capture still starts instantly.
+    /// Once the last Schim window is gone, drops the whole GPU context (device, queue,
+    /// vello renderer, pipelines) and trims libmalloc's small-block caches, so the menu-bar
+    /// daemon idles small. Metal's per-queue command-buffer pools only grow, so keeping the
+    /// device alive pinned tens of MB after every capture. The next window rebuilds the
+    /// context (`ensure_gpu`) in ~10 ms, warm from the system shader cache.
     fn release_gpu_memory_if_idle(&mut self) {
         let idle = self.capture_sessions.is_empty()
             && self.pins.is_empty()
             && self.settings_win.is_none()
             && self.recording.is_none();
-        if !idle {
+        if !idle || self.gpu.is_none() {
             return;
         }
-        let Some(gpu) = self.gpu.clone() else {
-            return;
-        };
-        if let Some(filters) = &mut self.filters {
-            filters.clear();
-        }
-        match gpu.release_idle_memory() {
-            Ok(took) => tracing::debug!(ms = took.as_millis() as u64, "released idle GPU memory"),
-            Err(e) => tracing::warn!(error = %e, "failed to release idle GPU memory"),
-        }
+        self.filters = None;
+        self.gpu = None;
+        GpuContext::release_global();
         let heap = release_free_heap_memory();
         tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
     }

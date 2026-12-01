@@ -127,15 +127,19 @@ const FRAMES: usize = 20;
 pub fn run() {
     report("start");
     let mut te = TextEngine::new();
-    let t = Instant::now();
-    let gpu = GpuContext::global().expect("GPU");
-    let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));
-    println!("  (gpu init {} ms)", t.elapsed().as_millis());
-    report("gpu initialised");
 
     // External 2560x1440 @1x + built-in 2560x1600 @2x.
     let displays = [(2560u32, 1440u32, 1.0f32), (2560, 1600, 2.0)];
     for cycle in 1..=3u32 {
+        // The app builds the GPU context for the first window after an idle release.
+        let t = Instant::now();
+        let gpu = GpuContext::global().expect("GPU");
+        let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));
+        println!("  (gpu init {} ms)", t.elapsed().as_millis());
+        if cycle == 1 {
+            report("gpu initialised");
+        }
+
         // ── capture on every display ──
         let mut sessions: Vec<Session> = displays
             .iter()
@@ -268,19 +272,22 @@ pub fn run() {
         drop(pin_scene);
         drop(pin_layer);
         drop(doc);
-        filters.clear();
-        let took = gpu.release_idle_memory().unwrap();
-        settle(&gpu);
+        // Same as the app's release_gpu_memory_if_idle: drop the whole context.
+        drop(filters);
+        let weak = Arc::downgrade(&gpu);
+        drop(gpu);
+        GpuContext::release_global();
+        assert!(weak.upgrade().is_none(), "GPU context outlived its last user");
         // Same as schim_pal::platform::release_free_heap_memory, which the app calls here.
         unsafe extern "C" {
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
         }
         unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
-        // Metal and libmalloc return freed pages lazily; sample the settled idle state, which
-        // is what a menu-bar daemon sits in between captures.
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        // Metal and libmalloc return freed pages lazily (libmalloc's deferred reclaim takes
+        // ~10 s); sample the settled idle state, which is what a menu-bar daemon sits in
+        // between captures.
+        std::thread::sleep(std::time::Duration::from_secs(12));
         report(&format!("cycle {cycle}: all closed (idle)"));
-        println!("  (renderer recycled in {} ms)", took.as_millis());
     }
     if let Ok(secs) = std::env::var("SCHIM_BENCH_HOLD") {
         println!("holding for inspection, pid {}", std::process::id());

@@ -4,13 +4,14 @@
 //! Memory model: the captured screenshot lives in its own [`BaseLayer`] texture and is
 //! sampled directly by the composite pass. vello only renders the (small, mostly
 //! transparent) annotation/UI layer on top, so full-screen pixels never enter vello's image
-//! atlas or its CPU-side image cache. When the app goes idle, [`GpuContext::release_idle_memory`]
-//! swaps in a fresh `Renderer`, returning vello's buffer pool and atlas to the system.
+//! atlas or its CPU-side image cache. When the app goes idle, [`GpuContext::release_global`]
+//! lets the whole context go (device, queue, vello renderer, pipelines), so the menu-bar
+//! daemon holds no GPU state between captures.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -20,7 +21,7 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene}
 
 use crate::RenderError;
 
-static GLOBAL_GPU: OnceLock<Result<Arc<GpuContext>, String>> = OnceLock::new();
+static GLOBAL_GPU: Mutex<Option<Arc<GpuContext>>> = Mutex::new(None);
 static NEXT_LAYER_ID: AtomicU64 = AtomicU64::new(1);
 static PREFERRED_GPU_POWER: AtomicU8 = AtomicU8::new(0);
 
@@ -178,29 +179,50 @@ pub struct GpuContext {
     dummy_base: wgpu::TextureView,
 }
 
-fn renderer_options(parallel_init: bool) -> RendererOptions {
+fn renderer_options() -> RendererOptions {
     RendererOptions {
         use_cpu: false,
         antialiasing_support: AaSupport::area_only(),
-        num_init_threads: if parallel_init {
-            None
-        } else {
-            std::num::NonZeroUsize::new(1)
-        },
+        // Compile vello's pipelines on all cores: the context is rebuilt on the first
+        // capture after each idle release, so this sits on the capture path.
+        num_init_threads: None,
         pipeline_cache: None,
     }
 }
 
 impl GpuContext {
-    /// Returns (or lazily initializes) the application-wide singleton GPU context.
+    /// Returns the application-wide shared GPU context, creating it if none is alive.
+    ///
+    /// A failed initialization is not cached, so a later call retries.
     pub fn global() -> Result<Arc<Self>, RenderError> {
-        match GLOBAL_GPU.get_or_init(|| Self::init_inner().map_err(|e| e.to_string())) {
-            Ok(ctx) => Ok(Arc::clone(ctx)),
-            Err(msg) => Err(RenderError::GpuInit(msg.clone())),
+        let mut slot = GLOBAL_GPU
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(ctx) = slot.as_ref() {
+            return Ok(Arc::clone(ctx));
+        }
+        let ctx = Self::init_inner()?;
+        *slot = Some(Arc::clone(&ctx));
+        Ok(ctx)
+    }
+
+    /// Drops the shared handle kept by [`GpuContext::global`]. The context (Metal device,
+    /// queue and their command-buffer pools, vello's renderer, every pipeline) is freed once
+    /// the last other `Arc` goes too; the next [`GpuContext::global`] call builds a new one,
+    /// warm from the system shader cache.
+    pub fn release_global() {
+        let taken = GLOBAL_GPU
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(ctx) = taken {
+            // Let in-flight work retire so the dropped resources are actually returned.
+            let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
         }
     }
 
     fn init_inner() -> Result<Arc<Self>, RenderError> {
+        let started = Instant::now();
         let backends = wgpu::Backends::from_env().unwrap_or_default();
         let flags = wgpu::InstanceFlags::from_build_config().with_env();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -223,8 +245,6 @@ impl GpuContext {
         }))
         .map_err(|e| RenderError::GpuInit(format!("no compatible GPU adapter: {e}")))?;
 
-        tracing::info!(adapter = %adapter.get_info().name, "initialized singleton wgpu context");
-
         let features = adapter.features();
         let maybe = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -235,7 +255,7 @@ impl GpuContext {
         }))
         .map_err(|e| RenderError::GpuInit(format!("request_device failed: {e}")))?;
 
-        let renderer = Renderer::new(&device, renderer_options(false))
+        let renderer = Renderer::new(&device, renderer_options())
             .map_err(|e| RenderError::Vello(format!("vello Renderer::new failed: {e}")))?;
 
         let composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -311,6 +331,11 @@ impl GpuContext {
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
 
+        tracing::info!(
+            adapter = %adapter.get_info().name,
+            ms = started.elapsed().as_millis() as u64,
+            "initialized shared wgpu context"
+        );
         Ok(Arc::new(Self {
             instance,
             adapter,
@@ -328,25 +353,6 @@ impl GpuContext {
 
     pub fn adapter_name(&self) -> String {
         self.adapter.get_info().name
-    }
-
-    /// Returns vello's grow-only memory (buffer pool, image atlas, image/glyph caches) to the
-    /// system by replacing the `Renderer`, then waits for the GPU so dropped resources are
-    /// actually freed. Call only when no window is open and no vello image override is
-    /// registered (the filter cache must be cleared first). Takes ~5–30 ms when warm.
-    pub fn release_idle_memory(&self) -> Result<Duration, RenderError> {
-        let started = Instant::now();
-        let fresh = Renderer::new(&self.device, renderer_options(true))
-            .map_err(|e| RenderError::Vello(format!("vello Renderer::new failed: {e}")))?;
-        {
-            let mut guard = self
-                .renderer
-                .lock()
-                .map_err(|_| RenderError::Vello("renderer mutex poisoned".into()))?;
-            *guard = fresh;
-        }
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        Ok(started.elapsed())
     }
 
     /// Creates a window rendering surface from an owned `'static` target (e.g. `Arc<winit::window::Window>`).
