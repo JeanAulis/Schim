@@ -2,15 +2,15 @@
 
 use schim_core::i18n;
 use schim_core::{ColorRgba, NodeId, OcrDocument, PointF, RectF, SchimDocument, ToolKind};
+use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
-use vello::Scene;
 
 use crate::canvas::{draw_annotations, to_kurbo_rect};
 use crate::filters::ResolvedFilters;
 use crate::text::TextEngine;
 use crate::toolbar::{
-    draw_pin_action_bar, draw_pin_editing_toolbar, ToolbarButtonKind, ToolbarLayout, ToolbarState,
+    ToolbarButtonKind, ToolbarLayout, ToolbarState, draw_pin_action_bar, draw_pin_editing_toolbar,
 };
 
 /// Draws recognized OCR line bounding highlights, active drag-selection highlights, and hint pill.
@@ -95,10 +95,7 @@ impl PinOverlayLayout {
     }
 
     /// The button under `pt` in either bar; a change means the highlight moved.
-    pub fn hover_target(
-        &self,
-        pt: PointF,
-    ) -> (Option<PinActionKind>, Option<ToolbarButtonKind>) {
+    pub fn hover_target(&self, pt: PointF) -> (Option<PinActionKind>, Option<ToolbarButtonKind>) {
         (self.hit_test_action(pt), self.toolbar.hit_test(pt))
     }
 }
@@ -166,18 +163,18 @@ pub fn draw_pin_window(
         view.is_editing && !view.ocr_mode,
     );
 
-    if view.ocr_mode {
-        if let Some(ocr_doc) = &view.doc.ocr_cache {
-            draw_ocr_overlay(
-                scene,
-                ocr_doc,
-                view.ocr_selected_rects,
-                text_engine,
-                doc_to_pin_phys,
-                ui_to_phys,
-                view.image_logical,
-            );
-        }
+    if view.ocr_mode
+        && let Some(ocr_doc) = &view.doc.ocr_cache
+    {
+        draw_ocr_overlay(
+            scene,
+            ocr_doc,
+            view.ocr_selected_rects,
+            text_engine,
+            doc_to_pin_phys,
+            ui_to_phys,
+            view.image_logical,
+        );
     }
     scene.pop_layer();
 
@@ -308,7 +305,10 @@ pub fn draw_recording_hud(
     text_engine.draw_text(
         scene,
         stop_label,
-        PointF::new(stop_rect.x + (stop_rect.width - stop_tw) * 0.5, stop_rect.y + 6.0),
+        PointF::new(
+            stop_rect.x + (stop_rect.width - stop_tw) * 0.5,
+            stop_rect.y + 6.0,
+        ),
         11.0,
         ColorRgba::WHITE,
         None,
@@ -326,12 +326,19 @@ pub fn draw_recording_hud(
             None,
             &pause_rr,
         );
-        let plabel = if view.is_paused { i18n::t().hud_resume } else { i18n::t().hud_pause };
+        let plabel = if view.is_paused {
+            i18n::t().hud_resume
+        } else {
+            i18n::t().hud_pause
+        };
         let (ptw, _) = text_engine.measure_text(plabel, 11.0, None);
         text_engine.draw_text(
             scene,
             plabel,
-            PointF::new(pause_rect.x + (pause_rect.width - ptw) * 0.5, pause_rect.y + 6.0),
+            PointF::new(
+                pause_rect.x + (pause_rect.width - ptw) * 0.5,
+                pause_rect.y + 6.0,
+            ),
             11.0,
             ColorRgba::WHITE,
             None,

@@ -162,6 +162,9 @@ mod tests {
         assert_eq!(ColorFormat::Rgb.format(c), "rgb(255, 87, 51)");
         assert!(ColorFormat::Hsl.format(c).starts_with("hsl(11, 100%, 60%)"));
         assert!(ColorFormat::Oklch.format(c).starts_with("oklch("));
-        assert_eq!(ColorFormat::Hex.next().next().next().next(), ColorFormat::Hex);
+        assert_eq!(
+            ColorFormat::Hex.next().next().next().next(),
+            ColorFormat::Hex
+        );
     }
 }

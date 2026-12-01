@@ -4,14 +4,14 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{
     MainThreadMarker, NSData, NSLocale, NSObject, NSObjectProtocol, NSSize, NSString,
 };
-use schim_core::{i18n, HotkeyBinding, ShortcutConfig};
+use schim_core::{HotkeyBinding, ShortcutConfig, i18n};
 
 use crate::{PalError, SystemAction};
 
@@ -204,9 +204,15 @@ impl MacStatusBar {
             let tip = with_key(t.tray_tooltip, &shortcuts.global_capture);
             button.setToolTip(Some(&NSString::from_str(&tip)));
         }
-        set(&self.capture_item, &with_key(t.tray_capture, &shortcuts.global_capture));
+        set(
+            &self.capture_item,
+            &with_key(t.tray_capture, &shortcuts.global_capture),
+        );
         set(&self.ocr_item, &with_key(t.tray_ocr, &shortcuts.global_ocr));
-        set(&self.record_item, &with_key(t.tray_record, &shortcuts.global_record));
+        set(
+            &self.record_item,
+            &with_key(t.tray_record, &shortcuts.global_record),
+        );
         set(&self.stop_recording_item, t.tray_stop_recording);
         set(
             &self.unlock_pins_item,

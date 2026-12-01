@@ -11,9 +11,7 @@ pub mod macos;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use schim_core::{
-    DisplayId, LogicalRect, MonitorTopology, OcrDocument, RgbaFrame, WindowRectInfo,
-};
+use schim_core::{DisplayId, LogicalRect, MonitorTopology, OcrDocument, RgbaFrame, WindowRectInfo};
 use thiserror::Error;
 
 /// Unified error type returned by all platform abstraction providers.

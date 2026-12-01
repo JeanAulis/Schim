@@ -13,26 +13,26 @@ pub mod toolbar;
 
 use thiserror::Error;
 
-pub use vello::{kurbo, peniko, wgpu, Scene};
+pub use vello::{Scene, kurbo, peniko, wgpu};
 
-pub use canvas::{draw_annotations, draw_capture_overlay, CaptureOverlayView};
-pub use context::{set_preferred_gpu_power, BaseDraw, BaseLayer, GpuContext, WindowSurface};
+pub use canvas::{CaptureOverlayView, draw_annotations, draw_capture_overlay};
+pub use context::{BaseDraw, BaseLayer, GpuContext, WindowSurface, set_preferred_gpu_power};
 pub use export::{encode_png, export_document_png, export_document_rgba, readback_rgba_texture};
 pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
-pub use scratch::ScratchStats;
 pub use overlays::{
-    draw_ocr_overlay, draw_pin_window, draw_recording_hud, pin_base_dest_phys, HudButtonKind,
-    HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
+    HudButtonKind, HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
+    draw_ocr_overlay, draw_pin_window, draw_recording_hud, pin_base_dest_phys,
 };
+pub use scratch::ScratchStats;
 pub use settings_view::{
-    draw_settings_panel, DirectoryTarget, DropdownId, SettingsButtonKind, SettingsLayout,
-    SettingsPanelView, SettingsValuesView, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
-    SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH,
+    DirectoryTarget, DropdownId, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
+    SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH, SettingsButtonKind, SettingsLayout,
+    SettingsPanelView, SettingsValuesView, draw_settings_panel,
 };
 pub use text::TextEngine;
 pub use toolbar::{
-    estimate_pin_toolbar_height, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
-    PIN_TOOLBAR_MIN_WIDTH,
+    PIN_TOOLBAR_MIN_WIDTH, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
+    estimate_pin_toolbar_height,
 };
 
 #[derive(Debug, Error)]

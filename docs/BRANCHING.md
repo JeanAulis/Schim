@@ -74,6 +74,14 @@ main ──●──●──●──●──●──●──●──►   
 
 ## 6. GitHub 设置清单
 
-- [ ] `main`、`v*.x`：要求 PR、禁止 force push 和删除；`main` 要求至少 1 个 approve（一个人维护的话可以允许管理员绕过）。
-- [ ] 新增 PR 检查 workflow（`cargo test` + `cargo clippy`，跑在 `macos-15` 上），设为必需检查。目前只有发版 workflow。
+- [x] `main`：要求 PR、禁止 force push 和删除。
+- [ ] `v*.x`：同样的保护。
+- [x] CI（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）：PR 和推送到 `main` / `v*.x` 时，跑 `fmt`（`cargo fmt --check`）和 `clippy + test (macOS)`（`clippy -D warnings` + 测试）。
+- [ ] 把 `fmt` 和 `clippy + test (macOS)` 设为 `main` 的必需检查。
+
+本地提交前可以先跑一遍：
+
+```bash
+cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
 - [ ] 仓库设置里打开「合并后自动删除分支」，合并方式只允许 squash。

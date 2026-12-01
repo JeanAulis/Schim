@@ -136,9 +136,9 @@ impl OcrDocument {
     }
 
     pub fn hit_test_point(&self, pt: PointF) -> Option<usize> {
-        self.lines
-            .iter()
-            .position(|line| line.quad.contains(pt) || line.quad.bounding_rect().expanded(2.0).contains(pt))
+        self.lines.iter().position(|line| {
+            line.quad.contains(pt) || line.quad.bounding_rect().expanded(2.0).contains(pt)
+        })
     }
 
     /// Smartly merges recognized lines into natural paragraphs based on vertical gaps and left margins.
@@ -259,7 +259,8 @@ mod tests {
         };
         assert_eq!(doc.merged_text(), "第一行标题\n紧接第二行\n\n新段落内容");
 
-        let (sel_txt, rects) = doc.extract_selection(PointF::new(15.0, 12.0), PointF::new(60.0, 40.0));
+        let (sel_txt, rects) =
+            doc.extract_selection(PointF::new(15.0, 12.0), PointF::new(60.0, 40.0));
         assert_eq!(sel_txt, "第一行标题\n紧接第二行");
         assert_eq!(rects.len(), 2);
     }

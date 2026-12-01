@@ -4,18 +4,17 @@ use std::sync::Arc;
 
 use schim_core::i18n;
 use schim_core::{
-    GpuPowerPreference, HotkeyBinding, Language, LogEntry, LogLevel, OcrAccuracy, PointF,
-    RecordingFormatPref, SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutModifiers,
-    ShortcutSlot, COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, LOG_MAX_KB_PRESETS,
-    MP4_FPS_PRESETS, STROKE_WIDTH_PRESETS,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
+    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, PointF,
+    RecordingFormatPref, STROKE_WIDTH_PRESETS, SettingsCategory, ShortcutConfig, ShortcutKey,
+    ShortcutModifiers, ShortcutSlot,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::focus_regular_window;
 use schim_render::{
-    draw_settings_panel, peniko, DirectoryTarget, DropdownId, GpuContext, Scene,
-    SettingsButtonKind, SettingsLayout, SettingsPanelView, SettingsValuesView, TextEngine,
-    WindowSurface, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT, SETTINGS_WINDOW_MIN_WIDTH,
-    SETTINGS_WINDOW_WIDTH,
+    DirectoryTarget, DropdownId, GpuContext, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
+    SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH, Scene, SettingsButtonKind, SettingsLayout,
+    SettingsPanelView, SettingsValuesView, TextEngine, WindowSurface, draw_settings_panel, peniko,
 };
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -115,6 +114,7 @@ pub fn key_event_to_binding(
     })
 }
 
+#[allow(clippy::large_enum_variant)] // short-lived return value; boxing buys nothing
 pub enum SettingsOutcome {
     None,
     Redraw,
@@ -375,9 +375,7 @@ impl SettingsWindow {
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
         let dy = match delta {
             MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
-            MouseScrollDelta::PixelDelta(pos) => {
-                -(pos.y as f32) / self.scale_factor.max(0.1)
-            }
+            MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale_factor.max(0.1),
         };
         if dy.abs() < 0.01 {
             return SettingsOutcome::None;

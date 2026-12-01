@@ -8,3 +8,6 @@ license.workspace = true
 gif.workspace = true
 color_quant.workspace = true
 thiserror.workspace = true
+
+[lints]
+workspace = true

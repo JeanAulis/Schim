@@ -11,7 +11,7 @@
 //! [`crate::scratch`].
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -21,8 +21,8 @@ use schim_core::{GpuPowerPreference, PhysicalRect, RectF, RgbaFrame};
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
-use crate::scratch::{ScratchBudget, ScratchStats, Verdict};
 use crate::RenderError;
+use crate::scratch::{ScratchBudget, ScratchStats, Verdict};
 
 static GLOBAL_GPU: Mutex<Option<Arc<GpuContext>>> = Mutex::new(None);
 static NEXT_LAYER_ID: AtomicU64 = AtomicU64::new(1);
@@ -855,7 +855,7 @@ mod tests {
     use vello::peniko::Color;
 
     use super::*;
-    use crate::{readback_rgba_texture, TextEngine};
+    use crate::{TextEngine, readback_rgba_texture};
 
     #[test]
     fn overflowing_render_is_redone_with_larger_scratch_buffers() {
@@ -890,7 +890,11 @@ mod tests {
 
         let reference = render(&upstream);
         let fits = render(&gpu);
-        assert_eq!(gpu.scratch_stats().retries, 0, "the scene fits the base sizes");
+        assert_eq!(
+            gpu.scratch_stats().retries,
+            0,
+            "the scene fits the base sizes"
+        );
         gpu.force_scratch_sizes(vello::BumpBufferSizes::MIN);
         let redone = render(&gpu);
 
@@ -900,7 +904,12 @@ mod tests {
             stats.peak_used.lines > vello::BumpBufferSizes::MIN.lines,
             "{stats:?}"
         );
-        let lit = reference.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
+        let lit = reference
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count();
         assert!(lit > 2000, "reference render drew only {lit} pixels");
         for (name, img) in [("fitting", &fits), ("redone", &redone)] {
             let max_diff = reference
@@ -909,7 +918,10 @@ mod tests {
                 .map(|(a, b)| a.abs_diff(*b))
                 .max()
                 .unwrap_or(0);
-            assert!(max_diff <= 2, "{name} render differs from upstream by {max_diff}");
+            assert!(
+                max_diff <= 2,
+                "{name} render differs from upstream by {max_diff}"
+            );
         }
     }
 }

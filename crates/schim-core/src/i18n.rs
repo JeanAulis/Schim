@@ -331,9 +331,15 @@ mod tests {
 
     #[test]
     fn resolve_follows_first_supported_system_language() {
-        assert_eq!(Language::Auto.resolve(&["zh-Hans-CN", "en-US"]), Locale::ZhHans);
+        assert_eq!(
+            Language::Auto.resolve(&["zh-Hans-CN", "en-US"]),
+            Locale::ZhHans
+        );
         assert_eq!(Language::Auto.resolve(&["en-GB", "zh-Hans"]), Locale::En);
-        assert_eq!(Language::Auto.resolve(&["ja-JP", "zh-Hant-TW"]), Locale::ZhHans);
+        assert_eq!(
+            Language::Auto.resolve(&["ja-JP", "zh-Hant-TW"]),
+            Locale::ZhHans
+        );
         assert_eq!(Language::Auto.resolve(&["zh_CN.UTF-8"]), Locale::ZhHans);
         assert_eq!(Language::Auto.resolve(&["fr-FR", "de"]), Locale::En);
         assert_eq!(Language::Auto.resolve::<&str>(&[]), Locale::En);
@@ -347,7 +353,10 @@ mod tests {
 
     #[test]
     fn fill_substitutes_placeholders_in_order() {
-        assert_eq!(fill("“{}” set to {}", &[&"Capture", &"⇧⌘A"]), "“Capture” set to ⇧⌘A");
+        assert_eq!(
+            fill("“{}” set to {}", &[&"Capture", &"⇧⌘A"]),
+            "“Capture” set to ⇧⌘A"
+        );
         assert_eq!(fill("no args", &[]), "no args");
         assert_eq!(fill("{} and {}", &[&1]), "1 and ");
     }
@@ -358,7 +367,10 @@ mod tests {
         let en = Locale::En.strings().entries();
         assert_eq!(zh.len(), en.len());
         for ((key, zh_text), (_, en_text)) in zh.iter().zip(en.iter()) {
-            assert!(!zh_text.is_empty() && !en_text.is_empty(), "blank string for {key}");
+            assert!(
+                !zh_text.is_empty() && !en_text.is_empty(),
+                "blank string for {key}"
+            );
             assert_eq!(
                 zh_text.matches("{}").count(),
                 en_text.matches("{}").count(),
@@ -375,7 +387,10 @@ mod tests {
         }
         let parsed: Wrap = toml::from_str("language = \"zh-Hans\"").unwrap();
         assert_eq!(parsed.language, Language::ZhHans);
-        let out = toml::to_string(&Wrap { language: Language::Auto }).unwrap();
+        let out = toml::to_string(&Wrap {
+            language: Language::Auto,
+        })
+        .unwrap();
         assert_eq!(out.trim(), "language = \"auto\"");
     }
 }

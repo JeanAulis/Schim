@@ -4,14 +4,14 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, AnyThread, DefinedClass};
+use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL};
@@ -21,7 +21,9 @@ use objc2_screen_capture_kit::{
 };
 use schim_gif::{GifConfig, GifEncoder};
 
-use crate::macos::capture::{cg_image_to_rgba_frame, enumerate_cg_displays, fetch_shareable_content};
+use crate::macos::capture::{
+    cg_image_to_rgba_frame, enumerate_cg_displays, fetch_shareable_content,
+};
 use crate::macos::permissions;
 use crate::{MediaRecorder, PalError, RecordingConfig, RecordingFormat, RecordingSummary};
 
@@ -289,15 +291,14 @@ impl MacMediaRecorder {
             let args = args;
             while !stop_c.load(Ordering::SeqCst) {
                 let tick = Instant::now();
-                if !pause_c.load(Ordering::SeqCst) {
-                    if let Ok(cg_img) = capture_single_cg_image(&args.filter, &args.cfg) {
-                        if let Ok(frame) = cg_image_to_rgba_frame(&cg_img, 1.0) {
-                            if frame.width == u32::from(out_w) && frame.height == u32::from(out_h) {
-                                let _ = encoder.write_rgba_frame(&frame.data, Some(delay_cs));
-                                count_c.fetch_add(1, Ordering::SeqCst);
-                            }
-                        }
-                    }
+                if !pause_c.load(Ordering::SeqCst)
+                    && let Ok(cg_img) = capture_single_cg_image(&args.filter, &args.cfg)
+                    && let Ok(frame) = cg_image_to_rgba_frame(&cg_img, 1.0)
+                    && frame.width == u32::from(out_w)
+                    && frame.height == u32::from(out_h)
+                {
+                    let _ = encoder.write_rgba_frame(&frame.data, Some(delay_cs));
+                    count_c.fetch_add(1, Ordering::SeqCst);
                 }
                 let elapsed = tick.elapsed();
                 if elapsed < interval {
@@ -332,7 +333,10 @@ fn stop_mp4(mp4: SendMp4Handles) -> Result<RecordingSummary, PalError> {
             let _ = stop_tx.send(Ok(()));
         }
     });
-    unsafe { mp4.stream.stopCaptureWithCompletionHandler(Some(&stop_block)) };
+    unsafe {
+        mp4.stream
+            .stopCaptureWithCompletionHandler(Some(&stop_block))
+    };
 
     stop_rx
         .recv_timeout(Duration::from_secs(5))
@@ -359,7 +363,14 @@ fn stop_mp4(mp4: SendMp4Handles) -> Result<RecordingSummary, PalError> {
 fn build_filter_and_config(
     config: &RecordingConfig,
     cap_gif_width: bool,
-) -> Result<(Retained<SCDisplay>, Retained<SCContentFilter>, Retained<SCStreamConfiguration>), PalError> {
+) -> Result<
+    (
+        Retained<SCDisplay>,
+        Retained<SCContentFilter>,
+        Retained<SCStreamConfiguration>,
+    ),
+    PalError,
+> {
     let topology = enumerate_cg_displays()?;
     let monitor = topology
         .monitor_by_id(config.display_id)

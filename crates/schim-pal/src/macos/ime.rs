@@ -1,15 +1,15 @@
 //! Native transparent NSTextView overlay for seamless macOS CJK IME candidate positioning.
 
-use objc2::rc::Retained;
 use objc2::MainThreadOnly;
+use objc2::rc::Retained;
 use objc2_app_kit::{NSColor, NSFont, NSTextView, NSView, NSWindow};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSString};
 use raw_window_handle::HasWindowHandle;
 use schim_core::{RectF, TextStyle};
 
-use crate::macos::window::appkit_view_and_window;
 use crate::PalError;
+use crate::macos::window::appkit_view_and_window;
 
 /// Active native `NSTextView` IME session attached over a `wgpu`/AppKit window.
 pub struct NativeImeSession {

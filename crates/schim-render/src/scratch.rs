@@ -134,9 +134,13 @@ impl ScratchBudget {
             self.window_peak = zip(self.window_peak, used, u32::max);
             // Grow ahead of a scene that keeps getting busier (a stroke being drawn), so
             // the next frames do not have to be rendered twice.
-            let mut next = zip(caps, used, |cap, n| {
-                if n > cap - cap / 4 { fit(n) } else { cap }
-            });
+            let mut next = zip(
+                caps,
+                used,
+                |cap, n| {
+                    if n > cap - cap / 4 { fit(n) } else { cap }
+                },
+            );
             self.window_renders += 1;
             if self.window_renders >= SHRINK_WINDOW {
                 next = zip(next, self.window_peak, |cap, peak| {

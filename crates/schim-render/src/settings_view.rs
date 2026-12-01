@@ -2,17 +2,17 @@
 
 use schim_core::i18n;
 use schim_core::{
-    ColorFormat, ColorRgba, GpuPowerPreference, Language, LogEntry, LogLevel, OcrAccuracy, PointF,
-    RecordingFormatPref, RectF, SettingsCategory, ShortcutConfig, ShortcutSlot,
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, LOG_MAX_KB_PRESETS, MP4_FPS_PRESETS,
-    STROKE_WIDTH_PRESETS,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, GIF_FPS_PRESETS,
+    GpuPowerPreference, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS,
+    OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS, SettingsCategory,
+    ShortcutConfig, ShortcutSlot,
 };
+use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
-use vello::Scene;
 
 use crate::canvas::{to_kurbo_rect, to_peniko};
-use crate::icons::{draw_icon, Icon};
+use crate::icons::{Icon, draw_icon};
 use crate::text::TextEngine;
 
 pub const SETTINGS_WINDOW_WIDTH: f32 = 760.0;
@@ -188,7 +188,14 @@ pub fn draw_settings_panel(
     let mut body_top = HEADER_H + 12.0;
     if view.restart_needed {
         let banner_rect = RectF::new(main_x + 20.0, body_top, main_w - 40.0, BANNER_H);
-        draw_restart_banner(scene, text_engine, view, &mut layout, ui_to_phys, banner_rect);
+        draw_restart_banner(
+            scene,
+            text_engine,
+            view,
+            &mut layout,
+            ui_to_phys,
+            banner_rect,
+        );
         body_top += BANNER_H + 12.0;
     }
 
@@ -276,14 +283,28 @@ pub fn draw_settings_panel(
         draw_scrollbar_thumb(
             scene,
             ui_to_phys,
-            RectF::new(body_rect.right() - 7.0, body_rect.y + 4.0, 4.0, body_rect.height - 8.0),
+            RectF::new(
+                body_rect.right() - 7.0,
+                body_rect.y + 4.0,
+                4.0,
+                body_rect.height - 8.0,
+            ),
             scroll_y,
             layout.body_max_scroll,
             body_rect.height / total_content_h.max(1.0),
         );
     }
 
-    draw_footer(scene, text_engine, view, &mut layout, ui_to_phys, main_x, main_w, footer_y);
+    draw_footer(
+        scene,
+        text_engine,
+        view,
+        &mut layout,
+        ui_to_phys,
+        main_x,
+        main_w,
+        footer_y,
+    );
 
     // Floating dropdown menu painted last so it overlays cards, headers, and footer.
     if let Some(dd_id) = view.open_dropdown
@@ -422,7 +443,13 @@ fn draw_sidebar(
         );
 
         if cat == SettingsCategory::General && view.restart_needed {
-            let dot = Circle::new((f64::from(rect.right() - 12.0), f64::from(rect.y + item_h * 0.5)), 3.5);
+            let dot = Circle::new(
+                (
+                    f64::from(rect.right() - 12.0),
+                    f64::from(rect.y + item_h * 0.5),
+                ),
+                3.5,
+            );
             scene.fill(
                 Fill::NonZero,
                 ui_to_phys,
@@ -552,7 +579,12 @@ fn draw_restart_banner(
     let btn_label = t.btn_restart_now;
     let (tw, _) = text_engine.measure_text(btn_label, 11.5, None);
     let btn_w = (tw + 20.0).max(74.0);
-    let btn_rect = RectF::new(rect.right() - btn_w - 8.0, rect.y + 6.0, btn_w, rect.height - 12.0);
+    let btn_rect = RectF::new(
+        rect.right() - btn_w - 8.0,
+        rect.y + 6.0,
+        btn_w,
+        rect.height - 12.0,
+    );
 
     text_engine.draw_text(
         scene,
@@ -591,7 +623,17 @@ fn draw_general_tab(
     width: f32,
 ) -> f32 {
     let t = i18n::t();
-    let card_end = draw_card_frame(scene, text_engine, ui_to_phys, x, y, width, t.sec_appearance_system, 3, ROW_H);
+    let card_end = draw_card_frame(
+        scene,
+        text_engine,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_appearance_system,
+        3,
+        ROW_H,
+    );
     let card_y = y + 20.0;
 
     draw_dropdown_row(
@@ -658,7 +700,17 @@ fn draw_general_tab(
     );
 
     y = card_end + 16.0;
-    let card2_end = draw_card_frame(scene, text_engine, ui_to_phys, x, y, width, t.sec_config_file, 1, ROW_H);
+    let card2_end = draw_card_frame(
+        scene,
+        text_engine,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_config_file,
+        1,
+        ROW_H,
+    );
     let row_rect = RectF::new(x, y + 20.0, width, ROW_H);
 
     text_engine.draw_text(
@@ -681,9 +733,15 @@ fn draw_general_tab(
     );
 
     let specs = [
-        (SettingsButtonKind::OpenConfigFile, t.settings_btn_open_config),
+        (
+            SettingsButtonKind::OpenConfigFile,
+            t.settings_btn_open_config,
+        ),
         (SettingsButtonKind::ReloadFromDisk, t.settings_btn_reload),
-        (SettingsButtonKind::ResetAllDefaults, t.settings_btn_reset_all),
+        (
+            SettingsButtonKind::ResetAllDefaults,
+            t.settings_btn_reset_all,
+        ),
     ];
     let mut bx = row_rect.right() - 10.0;
     for (kind, label) in specs.into_iter().rev() {
@@ -775,7 +833,17 @@ fn draw_capture_tab(
     );
 
     y = card1_end + 16.0;
-    let card2_end = draw_card_frame(scene, text_engine, ui_to_phys, x, y, width, t.sec_picker_ocr, 2, ROW_H);
+    let card2_end = draw_card_frame(
+        scene,
+        text_engine,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_picker_ocr,
+        2,
+        ROW_H,
+    );
     let card2_y = y + 20.0;
 
     draw_dropdown_row(
@@ -833,7 +901,17 @@ fn draw_recording_tab(
     width: f32,
 ) -> f32 {
     let t = i18n::t();
-    let card1_end = draw_card_frame(scene, text_engine, ui_to_phys, x, y, width, t.sec_output_dirs, 2, ROW_H);
+    let card1_end = draw_card_frame(
+        scene,
+        text_engine,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_output_dirs,
+        2,
+        ROW_H,
+    );
     let card1_y = y + 20.0;
 
     draw_directory_row(
@@ -1052,7 +1130,17 @@ fn draw_logs_tab(
     body_bottom: f32,
 ) -> f32 {
     let t = i18n::t();
-    let card1_end = draw_card_frame(scene, text_engine, ui_to_phys, x, y, width, t.sec_log_config, 4, ROW_H);
+    let card1_end = draw_card_frame(
+        scene,
+        text_engine,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_log_config,
+        4,
+        ROW_H,
+    );
     let card1_y = y + 20.0;
 
     draw_dropdown_row(
@@ -1287,7 +1375,12 @@ fn draw_logs_tab(
         draw_scrollbar_thumb(
             scene,
             ui_to_phys,
-            RectF::new(box_rect.right() - 6.0, box_rect.y + 4.0, 3.5, box_rect.height - 8.0),
+            RectF::new(
+                box_rect.right() - 6.0,
+                box_rect.y + 4.0,
+                3.5,
+                box_rect.height - 8.0,
+            ),
             log_scroll,
             max_log_scroll,
             box_rect.height / total_log_h.max(1.0),
@@ -1457,7 +1550,10 @@ fn draw_dropdown_row(
     let mut label_x = trig_rect.x + 10.0;
     if let Some(c) = swatch {
         let dot = Circle::new(
-            (f64::from(label_x + 5.0), f64::from(trig_rect.y + trig_h * 0.5)),
+            (
+                f64::from(label_x + 5.0),
+                f64::from(trig_rect.y + trig_h * 0.5),
+            ),
             5.0,
         );
         scene.fill(Fill::NonZero, ui_to_phys, to_peniko(c), None, &dot);
@@ -1526,8 +1622,18 @@ fn draw_directory_row(
     let choose_w = (cw + 16.0).max(58.0);
     let open_w = (ow + 16.0).max(54.0);
 
-    let open_rect = RectF::new(row_rect.right() - open_w - 10.0, row_rect.y + 9.0, open_w, 26.0);
-    let choose_rect = RectF::new(open_rect.x - choose_w - 6.0, row_rect.y + 9.0, choose_w, 26.0);
+    let open_rect = RectF::new(
+        row_rect.right() - open_w - 10.0,
+        row_rect.y + 9.0,
+        open_w,
+        26.0,
+    );
+    let choose_rect = RectF::new(
+        open_rect.x - choose_w - 6.0,
+        row_rect.y + 9.0,
+        choose_w,
+        26.0,
+    );
 
     let path_max_w = (choose_rect.x - row_rect.x - 24.0).max(90.0);
     text_engine.draw_text(
@@ -1584,7 +1690,17 @@ fn draw_slot_section(
     slots: &[ShortcutSlot],
 ) -> f32 {
     let row_h = 36.0f32;
-    let card_end = draw_card_frame(scene, text_engine, ui_to_phys, x, y, width, title, slots.len(), row_h);
+    let card_end = draw_card_frame(
+        scene,
+        text_engine,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        title,
+        slots.len(),
+        row_h,
+    );
     let card_y = y + 20.0;
     let pill_w = 152.0f32;
     let pill_h = 26.0f32;
@@ -1695,7 +1811,12 @@ fn draw_footer(
     let done_label = i18n::t().settings_btn_done;
     let (tw, _) = text_engine.measure_text(done_label, 12.0, None);
     let done_w = (tw + 26.0).max(68.0);
-    let done_rect = RectF::new(main_x + main_w - 20.0 - done_w, footer_y + 8.0, done_w, 28.0);
+    let done_rect = RectF::new(
+        main_x + main_w - 20.0 - done_w,
+        footer_y + 8.0,
+        done_w,
+        28.0,
+    );
 
     if !view.status_message.is_empty() {
         let color = if view.status_is_error {
@@ -1826,7 +1947,10 @@ fn draw_open_dropdown_menu(
         let mut text_x = item_rect.x + 26.0;
         if let Some(c) = opt.swatch {
             let dot = Circle::new(
-                (f64::from(text_x + 5.0), f64::from(item_rect.y + DROPDOWN_ITEM_H * 0.5)),
+                (
+                    f64::from(text_x + 5.0),
+                    f64::from(item_rect.y + DROPDOWN_ITEM_H * 0.5),
+                ),
                 5.0,
             );
             scene.fill(Fill::NonZero, ui_to_phys, to_peniko(c), None, &dot);
@@ -1892,7 +2016,10 @@ fn draw_compact_button(
     text_engine.draw_text(
         scene,
         label,
-        PointF::new(rect.x + (rect.width - tw) * 0.5, rect.y + (rect.height - 14.0) * 0.5),
+        PointF::new(
+            rect.x + (rect.width - tw) * 0.5,
+            rect.y + (rect.height - 14.0) * 0.5,
+        ),
         11.5,
         ColorRgba::WHITE,
         None,
@@ -1951,7 +2078,10 @@ fn clip_rect_to_bounds(rect: RectF, bounds: RectF) -> Option<RectF> {
     }
 }
 
-fn build_dropdown_options(dd_id: DropdownId, values: &SettingsValuesView<'_>) -> Vec<DropdownOption> {
+fn build_dropdown_options(
+    dd_id: DropdownId,
+    values: &SettingsValuesView<'_>,
+) -> Vec<DropdownOption> {
     let t = i18n::t();
     match dd_id {
         DropdownId::Language => Language::ALL
@@ -2177,7 +2307,7 @@ fn log_level_label(level: LogLevel) -> &'static str {
 }
 
 fn log_size_label(kb: u32) -> String {
-    if kb >= 1024 && kb % 1024 == 0 {
+    if kb >= 1024 && kb.is_multiple_of(1024) {
         format!("{} MB", kb / 1024)
     } else {
         format!("{kb} KB")

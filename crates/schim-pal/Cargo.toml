@@ -116,3 +116,6 @@ objc2-vision = { workspace = true, features = [
     "objc2-core-foundation",
     "objc2-core-graphics",
 ] }
+
+[lints]
+workspace = true

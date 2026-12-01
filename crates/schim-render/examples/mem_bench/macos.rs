@@ -40,8 +40,18 @@ fn report_scratch(gpu: &GpuContext) {
     );
     println!(
         "    used/capacity  lines {}/{}  binning {}/{}  tiles {}/{}  seg_counts {}/{}  ptcl {}/{}  blend {}/{}",
-        u.lines, c.lines, u.binning, c.binning, u.tiles, c.tiles, u.seg_counts, c.seg_counts,
-        u.ptcl, c.ptcl, u.blend, c.blend,
+        u.lines,
+        c.lines,
+        u.binning,
+        c.binning,
+        u.tiles,
+        c.tiles,
+        u.seg_counts,
+        c.seg_counts,
+        u.ptcl,
+        c.ptcl,
+        u.blend,
+        c.blend,
     );
 }
 
@@ -306,7 +316,9 @@ pub fn run() {
         let render_ms = in_render.as_secs_f64() * 1000.0 / n;
         settle(&gpu);
         report(&format!("cycle {cycle}: capturing (2 displays)"));
-        println!("  per capture frame: {frame_ms:.2} ms in all, {render_ms:.2} ms in the render call");
+        println!(
+            "  per capture frame: {frame_ms:.2} ms in all, {render_ms:.2} ms in the render call"
+        );
         report_scratch(&gpu);
 
         // ── copy the selection, then pin it (closing the overlays) ──
@@ -391,7 +403,10 @@ pub fn run() {
         let weak = Arc::downgrade(&gpu);
         drop(gpu);
         GpuContext::release_global();
-        assert!(weak.upgrade().is_none(), "GPU context outlived its last user");
+        assert!(
+            weak.upgrade().is_none(),
+            "GPU context outlived its last user"
+        );
         // Same as schim_pal::platform::release_free_heap_memory, which the app calls here.
         unsafe extern "C" {
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;

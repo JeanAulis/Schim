@@ -93,17 +93,12 @@ impl<W: Write> GifEncoder<W> {
         let nq = color_quant::NeuQuant::new(self.quant_sample_factor, 256, rgba);
         let palette = nq.color_map_rgb();
         let mut indices = Vec::with_capacity((self.width as usize) * (self.height as usize));
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             indices.push(nq.index_of(px) as u8);
         }
 
-        let mut frame = gif::Frame::from_palette_pixels(
-            self.width,
-            self.height,
-            indices,
-            palette,
-            None,
-        );
+        let mut frame =
+            gif::Frame::from_palette_pixels(self.width, self.height, indices, palette, None);
         frame.delay = delay_cs.unwrap_or(self.default_delay_cs).max(2);
         self.encoder.write_frame(&frame)?;
         Ok(())
