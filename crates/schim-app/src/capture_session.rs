@@ -92,6 +92,7 @@ pub struct CaptureSession {
     active_color: ColorRgba,
     stroke_width: f32,
     color_format: ColorFormat,
+    ocr_accurate: bool,
     cursor_logical: PointF,
     toolbar_layout: ToolbarLayout,
     drag_mode: DragMode,
@@ -118,6 +119,7 @@ impl CaptureSession {
         default_color: ColorRgba,
         stroke_width: f32,
         color_format: ColorFormat,
+        ocr_accurate: bool,
         save_dir: PathBuf,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
@@ -166,6 +168,7 @@ impl CaptureSession {
             active_color: default_color,
             stroke_width,
             color_format,
+            ocr_accurate,
             cursor_logical: PointF::new(0.0, 0.0),
             toolbar_layout: ToolbarLayout::default(),
             drag_mode: DragMode::None,
@@ -180,7 +183,16 @@ impl CaptureSession {
         })
     }
 
-    pub fn set_shortcuts(&mut self, shortcuts: ShortcutConfig) {
+    pub fn set_runtime_prefs(
+        &mut self,
+        color_format: ColorFormat,
+        ocr_accurate: bool,
+        save_dir: PathBuf,
+        shortcuts: ShortcutConfig,
+    ) {
+        self.color_format = color_format;
+        self.ocr_accurate = ocr_accurate;
+        self.save_dir = save_dir;
         self.shortcuts = shortcuts;
     }
 
@@ -810,7 +822,7 @@ impl CaptureSession {
 
     fn run_ocr_and_copy(&mut self) -> bool {
         if self.doc.ocr_cache.is_none() {
-            match recognize_doc_crop_ocr(&mut self.doc) {
+            match recognize_doc_crop_ocr(&mut self.doc, self.ocr_accurate) {
                 Ok(ocr_doc) => {
                     self.doc.ocr_cache = Some(Arc::new(ocr_doc));
                 }

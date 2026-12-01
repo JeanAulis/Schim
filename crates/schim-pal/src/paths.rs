@@ -1,6 +1,6 @@
 //! Cross-platform standard configuration, screenshot, and recording directory resolution.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -44,4 +44,32 @@ pub fn default_recording_dir() -> PathBuf {
     {
         home_dir().join("Videos").join("Schim")
     }
+}
+
+/// Default log output directory (`~/Library/Logs/Schim` on macOS).
+pub fn default_log_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home_dir().join("Library").join("Logs").join("Schim")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".local").join("state"))
+            .join("schim")
+            .join("logs")
+    }
+}
+
+/// Replaces a leading `$HOME` prefix with `~` for compact UI display.
+pub fn pretty_display_path(path: &Path) -> String {
+    let home = home_dir();
+    if let Ok(rel) = path.strip_prefix(&home) {
+        if rel.as_os_str().is_empty() {
+            return "~".to_string();
+        }
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
 }

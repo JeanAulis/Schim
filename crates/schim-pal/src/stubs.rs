@@ -1,6 +1,6 @@
 //! Clean platform stubs for Linux / fallback platforms (`#[cfg(not(target_os = "macos"))]`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use raw_window_handle::HasWindowHandle;
 use schim_core::{
@@ -146,6 +146,10 @@ pub fn focus_regular_window(_window: &impl HasWindowHandle) -> Result<(), PalErr
 }
 
 pub fn open_file_in_default_app(_path: &Path) {}
+
+pub fn choose_directory_dialog(_initial_dir: Option<&Path>) -> Option<PathBuf> {
+    None
+}
 
 pub fn has_screen_capture_permission() -> bool {
     true

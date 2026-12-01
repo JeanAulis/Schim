@@ -25,6 +25,14 @@ pub enum RecordingHudOutcome {
     StopRecording,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct RecordingPrefs {
+    pub mp4_fps: u32,
+    pub gif_fps: u32,
+    pub capture_system_audio: bool,
+    pub capture_microphone: bool,
+}
+
 /// Active screen recording controller + floating HUD excluded from OS capture.
 pub struct RecordingSession {
     pub window: Arc<Window>,
@@ -50,6 +58,7 @@ impl RecordingSession {
         region_local: Option<LogicalRect>,
         format: RecordingFormat,
         save_dir: PathBuf,
+        prefs: RecordingPrefs,
         on_tick: impl Fn() + Send + 'static,
     ) -> Result<Self, String> {
         let ts = SystemTime::now()
@@ -117,9 +126,13 @@ impl RecordingSession {
             region_logical: region_local,
             format,
             output_path: output_path.clone(),
-            fps: if format == RecordingFormat::Gif { 10 } else { 60 },
-            capture_system_audio: format == RecordingFormat::Mp4,
-            capture_microphone: false,
+            fps: if format == RecordingFormat::Gif {
+                prefs.gif_fps
+            } else {
+                prefs.mp4_fps
+            },
+            capture_system_audio: format == RecordingFormat::Mp4 && prefs.capture_system_audio,
+            capture_microphone: format == RecordingFormat::Mp4 && prefs.capture_microphone,
             excluded_window_ids: Vec::new(),
         };
         recorder.start(cfg).map_err(|e| e.to_string())?;

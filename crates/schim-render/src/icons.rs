@@ -40,6 +40,11 @@ pub(crate) enum Icon {
     Check,
     Close,
     Passthrough,
+    Sliders,
+    Keyboard,
+    LogDoc,
+    Folder,
+    ChevronDown,
 }
 
 /// One painted layer of an icon: SVG path data plus how to paint it.
@@ -246,6 +251,47 @@ impl Icon {
                     ]
                 }
             }
+            Self::Sliders => {
+                const {
+                    &[
+                        line("M4 7 H11 M15 7 H20 M4 12 H7 M11 12 H20 M4 17 H14 M18 17 H20"),
+                        line("M13 5 A2 2 0 1 0 13 9 A2 2 0 1 0 13 5 Z"),
+                        line("M9 10 A2 2 0 1 0 9 14 A2 2 0 1 0 9 10 Z"),
+                        line("M16 15 A2 2 0 1 0 16 19 A2 2 0 1 0 16 15 Z"),
+                    ]
+                }
+            }
+            Self::Keyboard => {
+                const {
+                    &[
+                        line(
+                            "M4.5 6.5 H19.5 A2 2 0 0 1 21.5 8.5 V15.5 A2 2 0 0 1 19.5 17.5 H4.5 \
+                             A2 2 0 0 1 2.5 15.5 V8.5 A2 2 0 0 1 4.5 6.5 Z",
+                        ),
+                        ghost_line("M6 10.5 H8 M10.5 10.5 H13.5 M16 10.5 H18 M7.5 14 H16.5"),
+                    ]
+                }
+            }
+            Self::LogDoc => {
+                const {
+                    &[
+                        line(
+                            "M6 3.5 H14.5 L18.5 7.5 V18.5 A2 2 0 0 1 16.5 20.5 H6 \
+                             A2 2 0 0 1 4 18.5 V5.5 A2 2 0 0 1 6 3.5 Z",
+                        ),
+                        ghost_line("M8 11 H15 M8 14.2 H15 M8 17.4 H12"),
+                    ]
+                }
+            }
+            Self::Folder => {
+                const {
+                    &[line(
+                        "M3.5 6.5 A2 2 0 0 1 5.5 4.5 H9.5 L11.5 6.8 H18.5 A2 2 0 0 1 20.5 8.8 \
+                         V17.5 A2 2 0 0 1 18.5 19.5 H5.5 A2 2 0 0 1 3.5 17.5 Z",
+                    )]
+                }
+            }
+            Self::ChevronDown => const { &[line("M6.5 9.5 L12 15 L17.5 9.5")] },
         }
     }
 }
@@ -290,7 +336,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 21] = [
+    const ALL: [Icon; 26] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -312,6 +358,11 @@ mod tests {
         Icon::Check,
         Icon::Close,
         Icon::Passthrough,
+        Icon::Sliders,
+        Icon::Keyboard,
+        Icon::LogDoc,
+        Icon::Folder,
+        Icon::ChevronDown,
     ];
 
     #[test]

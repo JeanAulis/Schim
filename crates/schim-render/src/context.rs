@@ -8,13 +8,13 @@
 //! swaps in a fresh `Renderer`, returning vello's buffer pool and atlas to the system.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use schim_core::{PhysicalRect, RectF, RgbaFrame};
+use schim_core::{GpuPowerPreference, PhysicalRect, RectF, RgbaFrame};
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
@@ -22,6 +22,16 @@ use crate::RenderError;
 
 static GLOBAL_GPU: OnceLock<Result<Arc<GpuContext>, String>> = OnceLock::new();
 static NEXT_LAYER_ID: AtomicU64 = AtomicU64::new(1);
+static PREFERRED_GPU_POWER: AtomicU8 = AtomicU8::new(0);
+
+/// Sets the GPU adapter power preference used when [`GpuContext::global`] lazily initializes.
+pub fn set_preferred_gpu_power(pref: GpuPowerPreference) {
+    let code = match pref {
+        GpuPowerPreference::HighPerformance => 0,
+        GpuPowerPreference::LowPower => 1,
+    };
+    PREFERRED_GPU_POWER.store(code, Ordering::Relaxed);
+}
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -201,8 +211,12 @@ impl GpuContext {
             backend_options: wgpu::BackendOptions::from_env_or_default(),
         });
 
+        let power_preference = match PREFERRED_GPU_POWER.load(Ordering::Relaxed) {
+            1 => wgpu::PowerPreference::LowPower,
+            _ => wgpu::PowerPreference::HighPerformance,
+        };
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference,
             compatible_surface: None,
             force_fallback_adapter: false,
             ..Default::default()

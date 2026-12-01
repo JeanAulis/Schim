@@ -79,11 +79,18 @@ pub fn commit_ime_edit(ime: ActiveImeEdit, doc: &mut SchimDocument) {
 }
 
 /// Runs platform OCR on `doc`'s cropped region and maps quads into base-frame logical space.
-pub fn recognize_doc_crop_ocr(doc: &mut SchimDocument) -> Result<OcrDocument, String> {
+pub fn recognize_doc_crop_ocr(
+    doc: &mut SchimDocument,
+    accurate: bool,
+) -> Result<OcrDocument, String> {
     let frame = doc.ensure_base_frame().map_err(|e| e.to_string())?;
     let cropped = frame.crop(doc.crop_rect).map_err(|e| e.to_string())?;
+    let hints = OcrHints {
+        accurate,
+        ..Default::default()
+    };
     let mut ocr_doc = default_ocr()
-        .recognize(&cropped, &OcrHints::default())
+        .recognize(&cropped, &hints)
         .map_err(|e| e.to_string())?;
 
     let crop_logical = doc.crop_logical_rect();

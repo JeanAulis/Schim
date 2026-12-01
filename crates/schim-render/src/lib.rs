@@ -15,7 +15,7 @@ use thiserror::Error;
 pub use vello::{kurbo, peniko, wgpu, Scene};
 
 pub use canvas::{draw_annotations, draw_capture_overlay, CaptureOverlayView};
-pub use context::{BaseDraw, BaseLayer, GpuContext, WindowSurface};
+pub use context::{set_preferred_gpu_power, BaseDraw, BaseLayer, GpuContext, WindowSurface};
 pub use export::{encode_png, export_document_png, export_document_rgba, readback_rgba_texture};
 pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{
@@ -23,8 +23,9 @@ pub use overlays::{
     HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
 };
 pub use settings_view::{
-    draw_settings_panel, SettingsButtonKind, SettingsLayout, SettingsPanelView,
-    SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_WIDTH,
+    draw_settings_panel, DirectoryTarget, DropdownId, SettingsButtonKind, SettingsLayout,
+    SettingsPanelView, SettingsValuesView, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
+    SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH,
 };
 pub use text::TextEngine;
 pub use toolbar::{

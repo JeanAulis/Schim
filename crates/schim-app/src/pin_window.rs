@@ -72,6 +72,7 @@ pub struct PinWindow {
     active_tool: ToolKind,
     active_color: ColorRgba,
     stroke_width: f32,
+    ocr_accurate: bool,
     cursor_view: PointF,
     layout: PinOverlayLayout,
     drag_mode: PinDragMode,
@@ -92,6 +93,7 @@ impl PinWindow {
         mut doc: SchimDocument,
         default_color: ColorRgba,
         stroke_width: f32,
+        ocr_accurate: bool,
         save_dir: PathBuf,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
@@ -159,6 +161,7 @@ impl PinWindow {
             active_tool: ToolKind::Select,
             active_color: default_color,
             stroke_width,
+            ocr_accurate,
             cursor_view: PointF::new(0.0, 0.0),
             layout: PinOverlayLayout::default(),
             drag_mode: PinDragMode::None,
@@ -171,7 +174,14 @@ impl PinWindow {
         })
     }
 
-    pub fn set_shortcuts(&mut self, shortcuts: ShortcutConfig) {
+    pub fn set_runtime_prefs(
+        &mut self,
+        ocr_accurate: bool,
+        save_dir: PathBuf,
+        shortcuts: ShortcutConfig,
+    ) {
+        self.ocr_accurate = ocr_accurate;
+        self.save_dir = save_dir;
         self.shortcuts = shortcuts;
     }
 
@@ -725,7 +735,7 @@ impl PinWindow {
             return;
         }
         if self.doc.ocr_cache.is_none() {
-            match recognize_doc_crop_ocr(&mut self.doc) {
+            match recognize_doc_crop_ocr(&mut self.doc, self.ocr_accurate) {
                 Ok(ocr_doc) => {
                     let full_text = ocr_doc.merged_text();
                     if !full_text.trim().is_empty() {

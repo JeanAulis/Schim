@@ -1,21 +1,30 @@
-//! GPU-rendered Shortcut Settings window controller and macOS PhysicalKey recorder.
+//! GPU-rendered macOS Settings window controller, dropdown state, and PhysicalKey recorder.
 
 use std::sync::Arc;
 
 use schim_core::i18n;
 use schim_core::{
-    HotkeyBinding, PointF, ShortcutConfig, ShortcutKey, ShortcutModifiers, ShortcutSlot,
+    GpuPowerPreference, HotkeyBinding, Language, LogEntry, LogLevel, OcrAccuracy, PointF,
+    RecordingFormatPref, SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutModifiers,
+    ShortcutSlot, COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, LOG_MAX_KB_PRESETS,
+    MP4_FPS_PRESETS, STROKE_WIDTH_PRESETS,
 };
+use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::focus_regular_window;
 use schim_render::{
-    draw_settings_panel, peniko, GpuContext, Scene, SettingsButtonKind, SettingsLayout,
-    SettingsPanelView, TextEngine, WindowSurface, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_WIDTH,
+    draw_settings_panel, peniko, DirectoryTarget, DropdownId, GpuContext, Scene,
+    SettingsButtonKind, SettingsLayout, SettingsPanelView, SettingsValuesView, TextEngine,
+    WindowSurface, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT, SETTINGS_WINDOW_MIN_WIDTH,
+    SETTINGS_WINDOW_WIDTH,
 };
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, MouseButton};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::Window;
+
+use crate::config::{AppConfig, BootSnapshot};
+use crate::logging;
 
 /// Maps physical ANSI keys (ignoring macOS `Option` dead-key layout transforms) to `ShortcutKey`.
 pub fn physical_key_to_shortcut_key(code: KeyCode) -> Option<ShortcutKey> {
@@ -109,21 +118,34 @@ pub fn key_event_to_binding(
 pub enum SettingsOutcome {
     None,
     Redraw,
-    ShortcutsUpdated(ShortcutConfig),
+    ConfigUpdated(AppConfig),
+    ChooseDirectoryRequested(DirectoryTarget),
+    OpenDirectoryRequested(DirectoryTarget),
+    OpenLogFileRequested,
+    CopyLogsRequested,
+    ClearLogsRequested,
     ReloadRequested,
     OpenConfigRequested,
+    RestartAppRequested,
     CloseWindow,
 }
 
-/// Interactive GPU-rendered window for customizing global and local keyboard shortcuts.
+/// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     scale_factor: f32,
-    shortcuts: ShortcutConfig,
+    config: AppConfig,
+    boot: BootSnapshot,
+    active_category: SettingsCategory,
+    open_dropdown: Option<DropdownId>,
     recording_slot: Option<ShortcutSlot>,
     hovered_button: Option<SettingsButtonKind>,
     os_conflict_slots: Vec<ShortcutSlot>,
+    body_scroll_y: f32,
+    log_scroll_y: f32,
+    cached_logs: Vec<LogEntry>,
+    cached_log_gen: u64,
     status_message: String,
     status_is_error: bool,
     cursor_logical: PointF,
@@ -136,16 +158,21 @@ impl SettingsWindow {
     pub fn create(
         event_loop: &ActiveEventLoop,
         gpu: &GpuContext,
-        shortcuts: ShortcutConfig,
+        config: AppConfig,
+        boot: BootSnapshot,
         os_conflict_slots: Vec<ShortcutSlot>,
     ) -> Result<Self, String> {
         let attrs = Window::default_attributes()
             .with_title(i18n::t().settings_window_title)
-            .with_resizable(false)
+            .with_resizable(true)
             .with_visible(true)
             .with_inner_size(LogicalSize::new(
                 f64::from(SETTINGS_WINDOW_WIDTH),
                 f64::from(SETTINGS_WINDOW_HEIGHT),
+            ))
+            .with_min_inner_size(LogicalSize::new(
+                f64::from(SETTINGS_WINDOW_MIN_WIDTH),
+                f64::from(SETTINGS_WINDOW_MIN_HEIGHT),
             ));
 
         let window = Arc::new(
@@ -164,10 +191,7 @@ impl SettingsWindow {
         let (status_message, status_is_error) = if os_conflict_slots.is_empty() {
             (i18n::t().settings_status_ready.to_string(), false)
         } else {
-            (
-                i18n::t().settings_status_some_taken.to_string(),
-                true,
-            )
+            (i18n::t().settings_status_some_taken.to_string(), true)
         };
 
         window.request_redraw();
@@ -176,10 +200,17 @@ impl SettingsWindow {
             window,
             win_surface,
             scale_factor,
-            shortcuts,
+            config,
+            boot,
+            active_category: SettingsCategory::General,
+            open_dropdown: None,
             recording_slot: None,
             hovered_button: None,
             os_conflict_slots,
+            body_scroll_y: 0.0,
+            log_scroll_y: 0.0,
+            cached_logs: Vec::new(),
+            cached_log_gen: 0,
             status_message,
             status_is_error,
             cursor_logical: PointF::new(0.0, 0.0),
@@ -194,18 +225,44 @@ impl SettingsWindow {
         self.window.request_redraw();
     }
 
+    pub fn refresh_logs_if_needed(&mut self) {
+        if self.active_category == SettingsCategory::Logs {
+            let log_gen = logging::generation();
+            if log_gen != self.cached_log_gen {
+                self.cached_logs = logging::snapshot_entries();
+                self.cached_log_gen = log_gen;
+                self.window.request_redraw();
+            }
+        }
+    }
+
+    pub fn current_logs(&self) -> &[LogEntry] {
+        &self.cached_logs
+    }
+
+    pub fn set_status(&mut self, msg: String, is_error: bool) {
+        self.status_message = msg;
+        self.status_is_error = is_error;
+        self.window.request_redraw();
+    }
+
     pub fn sync_from_app(
         &mut self,
-        shortcuts: ShortcutConfig,
+        config: AppConfig,
         os_conflict_slots: Vec<ShortcutSlot>,
         status_message: String,
         status_is_error: bool,
     ) {
-        self.shortcuts = shortcuts;
+        self.config = config;
         self.os_conflict_slots = os_conflict_slots;
         self.recording_slot = None;
+        self.open_dropdown = None;
         self.status_message = status_message;
         self.status_is_error = status_is_error;
+        if self.active_category == SettingsCategory::Logs {
+            self.cached_logs = logging::snapshot_entries();
+            self.cached_log_gen = logging::generation();
+        }
         self.window.request_redraw();
     }
 
@@ -233,22 +290,65 @@ impl SettingsWindow {
     }
 
     pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+        if self.active_category == SettingsCategory::Logs {
+            let log_gen = logging::generation();
+            if log_gen != self.cached_log_gen {
+                self.cached_logs = logging::snapshot_entries();
+                self.cached_log_gen = log_gen;
+            }
+        }
+
         let phys = self.window.inner_size();
         let s = self.scale_factor.max(0.1);
-        let vw = (phys.width as f32 / s).max(SETTINGS_WINDOW_WIDTH);
-        let vh = (phys.height as f32 / s).max(SETTINGS_WINDOW_HEIGHT);
+        let vw = (phys.width as f32 / s).max(SETTINGS_WINDOW_MIN_WIDTH);
+        let vh = (phys.height as f32 / s).max(SETTINGS_WINDOW_MIN_HEIGHT);
+
+        let save_dir_display = pretty_display_path(&self.config.save_directory);
+        let recording_dir_display = pretty_display_path(&self.config.recording_directory);
+        let log_dir_display = pretty_display_path(&self.config.logging.directory);
 
         let view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
-            shortcuts: &self.shortcuts,
+            active_category: self.active_category,
+            values: SettingsValuesView {
+                language: self.config.language,
+                show_in_dock: self.config.show_in_dock,
+                gpu_power_preference: self.config.gpu_power_preference,
+                default_color: self.config.default_color,
+                stroke_width: self.config.stroke_width,
+                color_format: self.config.color_format,
+                ocr_accuracy: self.config.ocr_accuracy,
+                save_dir_display: &save_dir_display,
+                recording_dir_display: &recording_dir_display,
+                default_recording_format: self.config.default_recording_format,
+                mp4_fps: self.config.mp4_fps,
+                gif_fps: self.config.gif_fps,
+                capture_system_audio: self.config.capture_system_audio,
+                capture_microphone: self.config.capture_microphone,
+                shortcuts: &self.config.shortcuts,
+                log_level: self.config.logging.level,
+                log_file_enabled: self.config.logging.file_enabled,
+                log_max_file_size_kb: self.config.logging.max_file_size_kb,
+                log_dir_display: &log_dir_display,
+            },
+            restart_needed: self.config.needs_restart_since(&self.boot),
+            dock_restart_pending: self.config.show_in_dock != self.boot.show_in_dock,
+            gpu_restart_pending: self.config.gpu_power_preference != self.boot.gpu_power_preference,
+            open_dropdown: self.open_dropdown,
             recording_slot: self.recording_slot,
             hovered_button: self.hovered_button,
             os_conflict_slots: &self.os_conflict_slots,
+            logs: &self.cached_logs,
+            body_scroll_y: self.body_scroll_y,
+            log_scroll_y: self.log_scroll_y,
             status_message: &self.status_message,
             status_is_error: self.status_is_error,
         };
         self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
+        self.body_scroll_y = self.body_scroll_y.clamp(0.0, self.layout.body_max_scroll);
+        self.log_scroll_y = self.log_scroll_y.clamp(0.0, self.layout.log_max_scroll);
+
         if let Err(e) = gpu.render_scene_to_surface(
             &mut self.win_surface,
             &self.scene,
@@ -272,11 +372,79 @@ impl SettingsWindow {
         }
     }
 
+    pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
+        let dy = match delta {
+            MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
+            MouseScrollDelta::PixelDelta(pos) => {
+                -(pos.y as f32) / self.scale_factor.max(0.1)
+            }
+        };
+        if dy.abs() < 0.01 {
+            return SettingsOutcome::None;
+        }
+
+        let mut changed = self.open_dropdown.take().is_some();
+        if self
+            .layout
+            .log_box_rect
+            .is_some_and(|r| r.contains(self.cursor_logical))
+            && self.layout.log_max_scroll > 0.5
+        {
+            let next = (self.log_scroll_y + dy).clamp(0.0, self.layout.log_max_scroll);
+            if (next - self.log_scroll_y).abs() > 0.1 {
+                self.log_scroll_y = next;
+                changed = true;
+            }
+        } else if self.layout.body_max_scroll > 0.5 {
+            let next = (self.body_scroll_y + dy).clamp(0.0, self.layout.body_max_scroll);
+            if (next - self.body_scroll_y).abs() > 0.1 {
+                self.body_scroll_y = next;
+                changed = true;
+            }
+        }
+
+        if changed {
+            SettingsOutcome::Redraw
+        } else {
+            SettingsOutcome::None
+        }
+    }
+
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
         if button != MouseButton::Left || state != ElementState::Pressed {
             return SettingsOutcome::None;
         }
-        let Some(btn) = self.layout.hit_test(self.cursor_logical) else {
+
+        let hit = self.layout.hit_test(self.cursor_logical);
+
+        // Dismiss open dropdown if clicking outside it unless clicking an option or its trigger.
+        if let Some(open_id) = self.open_dropdown {
+            match hit {
+                Some(SettingsButtonKind::DropdownOption(dd_id, idx)) if dd_id == open_id => {
+                    self.open_dropdown = None;
+                    return self.apply_dropdown_option(dd_id, idx);
+                }
+                Some(SettingsButtonKind::DropdownTrigger(dd_id)) if dd_id == open_id => {
+                    self.open_dropdown = None;
+                    return SettingsOutcome::Redraw;
+                }
+                Some(SettingsButtonKind::DropdownTrigger(other_id)) => {
+                    self.open_dropdown = Some(other_id);
+                    return SettingsOutcome::Redraw;
+                }
+                Some(SettingsButtonKind::SidebarCategory(cat)) => {
+                    self.open_dropdown = None;
+                    self.switch_category(cat);
+                    return SettingsOutcome::Redraw;
+                }
+                _ => {
+                    self.open_dropdown = None;
+                    return SettingsOutcome::Redraw;
+                }
+            }
+        }
+
+        let Some(btn) = hit else {
             if self.recording_slot.take().is_some() {
                 self.status_message = i18n::t().settings_status_cancelled.to_string();
                 self.status_is_error = false;
@@ -286,6 +454,27 @@ impl SettingsWindow {
         };
 
         match btn {
+            SettingsButtonKind::SidebarCategory(cat) => {
+                self.switch_category(cat);
+                SettingsOutcome::Redraw
+            }
+            SettingsButtonKind::DropdownTrigger(dd_id) => {
+                self.recording_slot = None;
+                self.open_dropdown = Some(dd_id);
+                SettingsOutcome::Redraw
+            }
+            SettingsButtonKind::DropdownOption(dd_id, idx) => {
+                self.open_dropdown = None;
+                self.apply_dropdown_option(dd_id, idx)
+            }
+            SettingsButtonKind::ChooseDirectory(target) => {
+                self.recording_slot = None;
+                SettingsOutcome::ChooseDirectoryRequested(target)
+            }
+            SettingsButtonKind::OpenDirectory(target) => {
+                self.recording_slot = None;
+                SettingsOutcome::OpenDirectoryRequested(target)
+            }
             SettingsButtonKind::SlotPill(slot) => {
                 if self.recording_slot == Some(slot) {
                     self.recording_slot = None;
@@ -299,12 +488,23 @@ impl SettingsWindow {
                 }
                 SettingsOutcome::Redraw
             }
-            SettingsButtonKind::ResetDefaults => {
+            SettingsButtonKind::ResetShortcuts => {
                 self.recording_slot = None;
-                self.shortcuts = ShortcutConfig::default();
+                self.config.shortcuts = ShortcutConfig::default();
                 self.status_message = i18n::t().settings_status_reset.to_string();
                 self.status_is_error = false;
-                SettingsOutcome::ShortcutsUpdated(self.shortcuts.clone())
+                SettingsOutcome::ConfigUpdated(self.config.clone())
+            }
+            SettingsButtonKind::ResetAllDefaults => {
+                self.recording_slot = None;
+                self.config = AppConfig::default();
+                self.status_message = if self.config.needs_restart_since(&self.boot) {
+                    i18n::t().settings_status_pref_restart.to_string()
+                } else {
+                    i18n::t().settings_status_reset_all.to_string()
+                };
+                self.status_is_error = false;
+                SettingsOutcome::ConfigUpdated(self.config.clone())
             }
             SettingsButtonKind::OpenConfigFile => {
                 self.recording_slot = None;
@@ -316,6 +516,10 @@ impl SettingsWindow {
                 self.recording_slot = None;
                 SettingsOutcome::ReloadRequested
             }
+            SettingsButtonKind::OpenLogFile => SettingsOutcome::OpenLogFileRequested,
+            SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,
+            SettingsButtonKind::ClearLogs => SettingsOutcome::ClearLogsRequested,
+            SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
             SettingsButtonKind::Close => SettingsOutcome::CloseWindow,
         }
     }
@@ -335,7 +539,7 @@ impl SettingsWindow {
             let Some(binding) = key_event_to_binding(event.physical_key, self.modifiers) else {
                 return SettingsOutcome::None;
             };
-            match self.shortcuts.try_set(slot, binding) {
+            match self.config.shortcuts.try_set(slot, binding) {
                 Ok(()) => {
                     self.recording_slot = None;
                     self.status_message = i18n::fill(
@@ -343,7 +547,7 @@ impl SettingsWindow {
                         &[&slot.label(), &binding.display_macos()],
                     );
                     self.status_is_error = false;
-                    SettingsOutcome::ShortcutsUpdated(self.shortcuts.clone())
+                    SettingsOutcome::ConfigUpdated(self.config.clone())
                 }
                 Err(err) => {
                     self.status_message = err.to_string();
@@ -351,14 +555,180 @@ impl SettingsWindow {
                     SettingsOutcome::Redraw
                 }
             }
+        } else if self.open_dropdown.is_some()
+            && matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape))
+        {
+            self.open_dropdown = None;
+            SettingsOutcome::Redraw
         } else {
             match event.physical_key {
                 PhysicalKey::Code(KeyCode::Escape) => SettingsOutcome::CloseWindow,
                 PhysicalKey::Code(KeyCode::KeyW) if self.modifiers.super_key() => {
                     SettingsOutcome::CloseWindow
                 }
+                PhysicalKey::Code(KeyCode::Digit1) if self.modifiers.super_key() => {
+                    self.switch_category(SettingsCategory::General);
+                    SettingsOutcome::Redraw
+                }
+                PhysicalKey::Code(KeyCode::Digit2) if self.modifiers.super_key() => {
+                    self.switch_category(SettingsCategory::Capture);
+                    SettingsOutcome::Redraw
+                }
+                PhysicalKey::Code(KeyCode::Digit3) if self.modifiers.super_key() => {
+                    self.switch_category(SettingsCategory::Recording);
+                    SettingsOutcome::Redraw
+                }
+                PhysicalKey::Code(KeyCode::Digit4) if self.modifiers.super_key() => {
+                    self.switch_category(SettingsCategory::Shortcuts);
+                    SettingsOutcome::Redraw
+                }
+                PhysicalKey::Code(KeyCode::Digit5) if self.modifiers.super_key() => {
+                    self.switch_category(SettingsCategory::Logs);
+                    SettingsOutcome::Redraw
+                }
                 _ => SettingsOutcome::None,
             }
         }
+    }
+
+    fn switch_category(&mut self, cat: SettingsCategory) {
+        if self.active_category != cat {
+            self.active_category = cat;
+            self.body_scroll_y = 0.0;
+            self.log_scroll_y = 0.0;
+        }
+        self.recording_slot = None;
+        self.open_dropdown = None;
+        if cat == SettingsCategory::Logs {
+            self.cached_logs = logging::snapshot_entries();
+            self.cached_log_gen = logging::generation();
+        }
+    }
+
+    fn apply_dropdown_option(&mut self, dd_id: DropdownId, idx: usize) -> SettingsOutcome {
+        let mut changed = true;
+        let mut restart_item = false;
+
+        match dd_id {
+            DropdownId::Language => {
+                if let Some(&lang) = Language::ALL.get(idx) {
+                    self.config.language = lang;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::DockVisibility => {
+                if let Some(&show) = [false, true].get(idx) {
+                    self.config.show_in_dock = show;
+                    restart_item = true;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::GpuPower => {
+                if let Some(&pref) = GpuPowerPreference::ALL.get(idx) {
+                    self.config.gpu_power_preference = pref;
+                    restart_item = true;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::DefaultColor => {
+                if let Some(&c) = COLOR_PRESETS.get(idx) {
+                    self.config.default_color = c;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::StrokeWidth => {
+                if let Some(&w) = STROKE_WIDTH_PRESETS.get(idx) {
+                    self.config.stroke_width = w;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::ColorFormat => {
+                if let Some(&fmt) = COLOR_FORMAT_PRESETS.get(idx) {
+                    self.config.color_format = fmt;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::OcrAccuracy => {
+                if let Some(&acc) = OcrAccuracy::ALL.get(idx) {
+                    self.config.ocr_accuracy = acc;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::DefaultRecordingFormat => {
+                if let Some(&fmt) = RecordingFormatPref::ALL.get(idx) {
+                    self.config.default_recording_format = fmt;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::Mp4Fps => {
+                if let Some(&fps) = MP4_FPS_PRESETS.get(idx) {
+                    self.config.mp4_fps = fps;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::GifFps => {
+                if let Some(&fps) = GIF_FPS_PRESETS.get(idx) {
+                    self.config.gif_fps = fps;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::SystemAudio => {
+                if let Some(&val) = [true, false].get(idx) {
+                    self.config.capture_system_audio = val;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::Microphone => {
+                if let Some(&val) = [true, false].get(idx) {
+                    self.config.capture_microphone = val;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::LogLevel => {
+                if let Some(&lvl) = LogLevel::ALL.get(idx) {
+                    self.config.logging.level = lvl;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::LogToFile => {
+                if let Some(&enabled) = [true, false].get(idx) {
+                    self.config.logging.file_enabled = enabled;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::LogMaxFileSize => {
+                if let Some(&kb) = LOG_MAX_KB_PRESETS.get(idx) {
+                    self.config.logging.max_file_size_kb = kb;
+                } else {
+                    changed = false;
+                }
+            }
+        }
+
+        if !changed {
+            return SettingsOutcome::Redraw;
+        }
+
+        self.status_message = if restart_item && self.config.needs_restart_since(&self.boot) {
+            i18n::t().settings_status_pref_restart.to_string()
+        } else {
+            i18n::t().settings_status_pref_saved.to_string()
+        };
+        self.status_is_error = false;
+        SettingsOutcome::ConfigUpdated(self.config.clone())
     }
 }

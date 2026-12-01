@@ -1,0 +1,156 @@
+//! Platform-independent settings categories, enum preferences, preset tables, and log entries.
+
+use serde::{Deserialize, Serialize};
+
+use crate::color::{ColorFormat, ColorRgba};
+
+/// Sidebar navigation categories in the Settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum SettingsCategory {
+    #[default]
+    General,
+    Capture,
+    Recording,
+    Shortcuts,
+    Logs,
+}
+
+impl SettingsCategory {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Capture,
+        Self::Recording,
+        Self::Shortcuts,
+        Self::Logs,
+    ];
+}
+
+/// GPU adapter power preference for `wgpu` initialization (requires restart).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum GpuPowerPreference {
+    #[default]
+    #[serde(rename = "high-performance")]
+    HighPerformance,
+    #[serde(rename = "low-power")]
+    LowPower,
+}
+
+impl GpuPowerPreference {
+    pub const ALL: [Self; 2] = [Self::HighPerformance, Self::LowPower];
+}
+
+/// macOS Vision OCR recognition accuracy mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum OcrAccuracy {
+    #[default]
+    #[serde(rename = "accurate")]
+    Accurate,
+    #[serde(rename = "fast")]
+    Fast,
+}
+
+impl OcrAccuracy {
+    pub const ALL: [Self; 2] = [Self::Accurate, Self::Fast];
+
+    pub const fn is_accurate(self) -> bool {
+        matches!(self, Self::Accurate)
+    }
+}
+
+/// Default recording format preference persisted in `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum RecordingFormatPref {
+    #[default]
+    #[serde(rename = "mp4")]
+    Mp4,
+    #[serde(rename = "gif")]
+    Gif,
+}
+
+impl RecordingFormatPref {
+    pub const ALL: [Self; 2] = [Self::Mp4, Self::Gif];
+}
+
+/// Runtime logging verbosity level.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash, Serialize, Deserialize,
+)]
+#[repr(u8)]
+pub enum LogLevel {
+    #[serde(rename = "off")]
+    Off = 0,
+    #[serde(rename = "error")]
+    Error = 1,
+    #[serde(rename = "warn")]
+    Warn = 2,
+    #[default]
+    #[serde(rename = "info")]
+    Info = 3,
+    #[serde(rename = "debug")]
+    Debug = 4,
+}
+
+impl LogLevel {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Error,
+        Self::Warn,
+        Self::Info,
+        Self::Debug,
+    ];
+
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Off,
+            1 => Self::Error,
+            2 => Self::Warn,
+            4 => Self::Debug,
+            _ => Self::Info,
+        }
+    }
+
+    pub const fn short_badge(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Error => "ERR",
+            Self::Warn => "WARN",
+            Self::Info => "INFO",
+            Self::Debug => "DBG",
+        }
+    }
+}
+
+/// Bounded in-memory log entry displayed in the Settings Logs viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    pub timestamp: String,
+    pub level: LogLevel,
+    pub target: String,
+    pub message: String,
+}
+
+pub const COLOR_PRESETS: [ColorRgba; 8] = [
+    ColorRgba::RED,
+    ColorRgba::ORANGE,
+    ColorRgba::YELLOW,
+    ColorRgba::GREEN,
+    ColorRgba::BLUE,
+    ColorRgba::PURPLE,
+    ColorRgba::WHITE,
+    ColorRgba::BLACK,
+];
+
+pub const STROKE_WIDTH_PRESETS: [f32; 4] = [1.5, 3.0, 5.0, 8.0];
+
+pub const COLOR_FORMAT_PRESETS: [ColorFormat; 4] = [
+    ColorFormat::Hex,
+    ColorFormat::Rgb,
+    ColorFormat::Hsl,
+    ColorFormat::Oklch,
+];
+
+pub const MP4_FPS_PRESETS: [u32; 3] = [60, 30, 24];
+
+pub const GIF_FPS_PRESETS: [u32; 3] = [10, 15, 20];
+
+pub const LOG_MAX_KB_PRESETS: [u32; 4] = [256, 512, 1024, 2048];

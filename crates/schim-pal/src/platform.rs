@@ -8,32 +8,32 @@ use crate::{ClipboardProvider, MediaRecorder, OcrProvider, ScreenCapturer};
 #[cfg(target_os = "macos")]
 mod imp {
     pub use crate::macos::{
-        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
-        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
-        MacClipboard as PlatformClipboard, MacGlobalHotkeys as PlatformGlobalHotkeys,
-        MacMediaRecorder as PlatformRecorder, MacScreenCapturer as PlatformCapturer,
-        MacStatusBar as PlatformStatusBar, MacVisionOcr as PlatformOcr,
-        NativeImeSession as PlatformImeSession,
+        choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
+        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+        place_and_configure_pin_window, MacClipboard as PlatformClipboard,
+        MacGlobalHotkeys as PlatformGlobalHotkeys, MacMediaRecorder as PlatformRecorder,
+        MacScreenCapturer as PlatformCapturer, MacStatusBar as PlatformStatusBar,
+        MacVisionOcr as PlatformOcr, NativeImeSession as PlatformImeSession,
     };
 }
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
     pub use crate::stubs::{
-        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
-        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
-        StubGlobalHotkeys as PlatformGlobalHotkeys, StubImeSession as PlatformImeSession,
-        StubPlatform as PlatformCapturer, StubPlatform as PlatformClipboard,
-        StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
-        StubStatusBar as PlatformStatusBar,
+        choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
+        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+        place_and_configure_pin_window, StubGlobalHotkeys as PlatformGlobalHotkeys,
+        StubImeSession as PlatformImeSession, StubPlatform as PlatformCapturer,
+        StubPlatform as PlatformClipboard, StubPlatform as PlatformOcr,
+        StubPlatform as PlatformRecorder, StubStatusBar as PlatformStatusBar,
     };
 }
 
 pub use imp::{
-    configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
-    open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
-    PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
-    PlatformRecorder, PlatformStatusBar,
+    choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
+    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+    place_and_configure_pin_window, PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys,
+    PlatformImeSession, PlatformOcr, PlatformRecorder, PlatformStatusBar,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX
@@ -86,4 +86,54 @@ pub fn default_ocr() -> Box<dyn OcrProvider> {
 
 pub fn default_recorder() -> Box<dyn MediaRecorder> {
     Box::new(PlatformRecorder::new())
+}
+
+/// Formats the current local wall-clock time as `"YYYY-MM-DD HH:MM:SS"` without extra crates.
+pub fn local_timestamp_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Tm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+            tm_gmtoff: isize,
+            tm_zone: *const std::ffi::c_char,
+        }
+        unsafe extern "C" {
+            fn localtime_r(timep: *const isize, result: *mut Tm) -> *mut Tm;
+        }
+        let time_val = secs as isize;
+        let mut tm = Tm::default();
+        // SAFETY: `time_val` and `tm` are valid stack locals for `localtime_r`.
+        let ptr = unsafe { localtime_r(&time_val, &mut tm) };
+        if !ptr.is_null() {
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec
+            );
+        }
+    }
+
+    let hh = (secs / 3600) % 24;
+    let mm = (secs / 60) % 60;
+    let ss = secs % 60;
+    format!("{hh:02}:{mm:02}:{ss:02}")
 }

@@ -3,31 +3,37 @@
 mod capture_session;
 mod config;
 mod editor_helpers;
+mod logging;
 mod pin_window;
 mod recording_session;
 mod settings_window;
 
 use std::collections::HashMap;
+use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use capture_session::{CaptureIntent, CaptureSession, SessionAction};
-use config::AppConfig;
+use config::{AppConfig, BootSnapshot};
 use pin_window::{PinEventOutcome, PinWindow};
-use recording_session::{RecordingHudOutcome, RecordingSession};
+use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
-    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF, RectF, RgbaFrame,
-    SchimDocument, ShortcutConfig, ShortcutError, ShortcutSlot, StrokeFillStyle, TextStyle,
+    i18n, AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF,
+    RecordingFormatPref, RectF, RgbaFrame, SchimDocument, ShortcutError,
+    ShortcutSlot, StrokeFillStyle, TextStyle,
 };
 use schim_gif::{GifConfig, GifEncoder};
+use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
-    configure_capture_overlay_window, default_capturer, default_ocr,
-    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    release_free_heap_memory, PlatformGlobalHotkeys, PlatformStatusBar,
+    choose_directory_dialog, configure_capture_overlay_window, default_capturer,
+    default_clipboard, default_ocr, has_screen_capture_permission, open_file_in_default_app,
+    open_screen_recording_settings, release_free_heap_memory, PlatformGlobalHotkeys,
+    PlatformStatusBar,
 };
 use schim_pal::{OcrHints, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
-    export_document_png, export_document_rgba, FilterPipelineCache, GpuContext, TextEngine,
+    export_document_png, export_document_rgba, set_preferred_gpu_power, DirectoryTarget,
+    FilterPipelineCache, GpuContext, TextEngine,
 };
 use settings_window::{SettingsOutcome, SettingsWindow};
 use winit::application::ApplicationHandler;
@@ -37,10 +43,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Window, WindowId};
 
 #[cfg(target_os = "macos")]
-fn build_event_loop() -> EventLoop<AppUserEvent> {
+fn build_event_loop(show_in_dock: bool) -> EventLoop<AppUserEvent> {
     use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    let policy = if show_in_dock {
+        ActivationPolicy::Regular
+    } else {
+        ActivationPolicy::Accessory
+    };
     EventLoop::<AppUserEvent>::with_user_event()
-        .with_activation_policy(ActivationPolicy::Accessory)
+        .with_activation_policy(policy)
         .with_default_menu(false)
         .with_activate_ignoring_other_apps(true)
         .build()
@@ -48,7 +59,7 @@ fn build_event_loop() -> EventLoop<AppUserEvent> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn build_event_loop() -> EventLoop<AppUserEvent> {
+fn build_event_loop(_show_in_dock: bool) -> EventLoop<AppUserEvent> {
     EventLoop::<AppUserEvent>::with_user_event()
         .build()
         .expect("failed to build winit event loop")
@@ -61,15 +72,9 @@ enum AppUserEvent {
 }
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--self-test") {
+        logging::init(&config::LogConfig::default());
         return match run_self_test() {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -82,10 +87,17 @@ fn main() -> ExitCode {
     let immediate_capture = args.iter().any(|a| a == "--capture");
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
+    logging::init(&config.logging);
+    set_preferred_gpu_power(config.gpu_power_preference);
     config.apply_language();
     config.ensure_exists_on_disk();
+    tracing::info!(
+        dock = config.show_in_dock,
+        gpu = ?config.gpu_power_preference,
+        "Schim started"
+    );
 
-    let event_loop = build_event_loop();
+    let event_loop = build_event_loop(config.show_in_dock);
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
@@ -99,6 +111,7 @@ fn main() -> ExitCode {
 
 struct SchimApp {
     config: AppConfig,
+    boot_config: BootSnapshot,
     proxy: EventLoopProxy<AppUserEvent>,
     immediate_capture: bool,
     open_settings_on_start: bool,
@@ -123,8 +136,10 @@ impl SchimApp {
         immediate_capture: bool,
         open_settings_on_start: bool,
     ) -> Self {
+        let boot_config = config.boot_snapshot();
         Self {
             config,
+            boot_config,
             proxy,
             immediate_capture,
             open_settings_on_start,
@@ -232,6 +247,7 @@ impl SchimApp {
                 self.config.default_color,
                 self.config.stroke_width,
                 self.config.color_format,
+                self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
                 self.config.shortcuts.clone(),
             ) {
@@ -320,6 +336,7 @@ impl SchimApp {
             doc,
             self.config.default_color,
             self.config.stroke_width,
+            self.config.ocr_accuracy.is_accurate(),
             self.config.save_directory.clone(),
             self.config.shortcuts.clone(),
         ) {
@@ -350,6 +367,12 @@ impl SchimApp {
             }
         };
         let proxy = self.proxy.clone();
+        let prefs = RecordingPrefs {
+            mp4_fps: self.config.mp4_fps,
+            gif_fps: self.config.gif_fps,
+            capture_system_audio: self.config.capture_system_audio,
+            capture_microphone: self.config.capture_microphone,
+        };
         match RecordingSession::start(
             event_loop,
             &gpu,
@@ -357,6 +380,7 @@ impl SchimApp {
             Some(region_local),
             format,
             self.config.recording_directory.clone(),
+            prefs,
             move || {
                 let _ = proxy.send_event(AppUserEvent::TickRecordingHud);
             },
@@ -373,29 +397,47 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
-    fn apply_updated_shortcuts(
-        &mut self,
-        shortcuts: ShortcutConfig,
-        persist: bool,
-    ) -> Vec<ShortcutSlot> {
-        self.config.shortcuts = shortcuts.clone();
+    fn apply_config(&mut self, mut new_cfg: AppConfig, persist: bool) -> Vec<ShortcutSlot> {
+        new_cfg.sanitize();
+        let old_lang = self.config.language;
+        let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts;
+        self.config = new_cfg;
+        self.config.apply_language();
+        logging::apply_config(&self.config.logging);
         if persist {
             self.config.save_best_effort();
         }
-        let conflicts = if let Some(hk) = &mut self.hotkeys {
-            hk.reload(&shortcuts)
+
+        let conflicts = if shortcuts_changed {
+            if let Some(hk) = &mut self.hotkeys {
+                hk.reload(&self.config.shortcuts)
+            } else {
+                Vec::new()
+            }
         } else {
-            Vec::new()
+            self.hotkey_conflicts.clone()
         };
         self.hotkey_conflicts = conflicts.clone();
-        if let Some(tray) = &self.tray {
-            tray.update_shortcuts(&shortcuts);
+
+        if shortcuts_changed || old_lang != self.config.language {
+            if let Some(tray) = &self.tray {
+                tray.update_shortcuts(&self.config.shortcuts);
+            }
         }
         for session in self.capture_sessions.values_mut() {
-            session.set_shortcuts(shortcuts.clone());
+            session.set_runtime_prefs(
+                self.config.color_format,
+                self.config.ocr_accuracy.is_accurate(),
+                self.config.save_directory.clone(),
+                self.config.shortcuts.clone(),
+            );
         }
         for pin in self.pins.values_mut() {
-            pin.set_shortcuts(shortcuts.clone());
+            pin.set_runtime_prefs(
+                self.config.ocr_accuracy.is_accurate(),
+                self.config.save_directory.clone(),
+                self.config.shortcuts.clone(),
+            );
         }
         conflicts
     }
@@ -408,17 +450,21 @@ impl SchimApp {
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
             Err(e) => {
-                tracing::error!(error = %e, "GPU missing for shortcut settings window");
+                tracing::error!(error = %e, "GPU missing for settings window");
                 return;
             }
         };
         match SettingsWindow::create(
             event_loop,
             &gpu,
-            self.config.shortcuts.clone(),
+            self.config.clone(),
+            self.boot_config,
             self.hotkey_conflicts.clone(),
         ) {
-            Ok(win) => self.settings_win = Some(win),
+            Ok(win) => {
+                self.settings_win = Some(win);
+                tracing::info!("opened settings window");
+            }
             Err(e) => tracing::error!(error = %e, "failed to create SettingsWindow"),
         }
     }
@@ -426,12 +472,8 @@ impl SchimApp {
     fn reload_config_from_disk(&mut self) {
         match AppConfig::load_strict() {
             Ok(new_cfg) => {
-                let new_shortcuts = new_cfg.shortcuts.clone();
-                self.config = new_cfg;
-                // Switch language first so the tray relabel below uses the new catalog.
-                self.config.apply_language();
-                let conflicts = self.apply_updated_shortcuts(new_shortcuts.clone(), false);
-                let t = schim_core::i18n::t();
+                let conflicts = self.apply_config(new_cfg, false);
+                let t = i18n::t();
                 let (msg, is_err) = if conflicts.is_empty() {
                     (t.config_reloaded.to_string(), false)
                 } else {
@@ -439,7 +481,7 @@ impl SchimApp {
                 };
                 if let Some(sw) = &mut self.settings_win {
                     sw.refresh_title();
-                    sw.sync_from_app(new_shortcuts, conflicts, msg, is_err);
+                    sw.sync_from_app(self.config.clone(), conflicts, msg, is_err);
                 }
                 tracing::info!("reloaded Schim config.toml cleanly");
             }
@@ -447,13 +489,45 @@ impl SchimApp {
                 tracing::warn!(error = %err, "failed to reload config.toml");
                 if let Some(sw) = &mut self.settings_win {
                     sw.sync_from_app(
-                        self.config.shortcuts.clone(),
+                        self.config.clone(),
                         self.hotkey_conflicts.clone(),
                         err,
                         true,
                     );
                 }
             }
+        }
+    }
+
+    fn restart_app(&mut self, event_loop: &ActiveEventLoop) {
+        self.config.save_best_effort();
+        if let Ok(exe) = std::env::current_exe() {
+            tracing::info!("restarting Schim to apply startup preferences");
+            if let Err(e) = std::process::Command::new(exe).arg("--settings").spawn() {
+                tracing::error!(error = %e, "failed to spawn restarted Schim process");
+                return;
+            }
+        }
+        self.stop_recording_session();
+        self.close_all_capture_sessions();
+        self.pins.clear();
+        self.settings_win = None;
+        event_loop.exit();
+    }
+
+    fn target_dir_ref(&self, target: DirectoryTarget) -> &std::path::Path {
+        match target {
+            DirectoryTarget::SaveScreenshot => &self.config.save_directory,
+            DirectoryTarget::SaveRecording => &self.config.recording_directory,
+            DirectoryTarget::LogDir => &self.config.logging.directory,
+        }
+    }
+
+    fn set_target_dir(&mut self, target: DirectoryTarget, path: std::path::PathBuf) {
+        match target {
+            DirectoryTarget::SaveScreenshot => self.config.save_directory = path,
+            DirectoryTarget::SaveRecording => self.config.recording_directory = path,
+            DirectoryTarget::LogDir => self.config.logging.directory = path,
         }
     }
 }
@@ -502,19 +576,23 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
             }
             AppUserEvent::Action(SystemAction::StartCapture) => {
+                tracing::info!("starting area capture");
                 self.start_capture_session(event_loop, CaptureIntent::Standard);
             }
             AppUserEvent::Action(SystemAction::StartOcrCapture) => {
+                tracing::info!("starting quick OCR capture");
                 self.start_capture_session(event_loop, CaptureIntent::QuickOcr);
             }
             AppUserEvent::Action(SystemAction::StartRecording) => {
                 if self.recording.is_some() {
                     self.stop_recording_session();
                 } else {
-                    self.start_capture_session(
-                        event_loop,
-                        CaptureIntent::StartRecording(RecordingFormat::Mp4),
-                    );
+                    let format = match self.config.default_recording_format {
+                        RecordingFormatPref::Mp4 => RecordingFormat::Mp4,
+                        RecordingFormatPref::Gif => RecordingFormat::Gif,
+                    };
+                    tracing::info!(?format, "starting area screen recording");
+                    self.start_capture_session(event_loop, CaptureIntent::StartRecording(format));
                 }
             }
             AppUserEvent::Action(SystemAction::StopRecording) => {
@@ -609,7 +687,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             return;
         }
 
-        // 1b. Shortcut Settings window events
+        // 1b. Settings window events
         if self
             .settings_win
             .as_ref()
@@ -626,6 +704,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.window.request_redraw();
                         SettingsOutcome::None
                     }
+                    WindowEvent::Focused(true) => {
+                        sw.refresh_logs_if_needed();
+                        SettingsOutcome::None
+                    }
                     WindowEvent::ModifiersChanged(mods) => {
                         sw.set_modifiers(mods.state());
                         SettingsOutcome::None
@@ -633,6 +715,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     WindowEvent::CursorMoved { position, .. } => {
                         sw.on_cursor_moved(position.x, position.y)
                     }
+                    WindowEvent::MouseWheel { delta, .. } => sw.on_mouse_wheel(delta),
                     WindowEvent::MouseInput { state, button, .. } => {
                         sw.on_mouse_input(state, button)
                     }
@@ -650,10 +733,67 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.window.request_redraw();
                     }
                 }
-                SettingsOutcome::ShortcutsUpdated(new_shortcuts) => {
-                    let conflicts = self.apply_updated_shortcuts(new_shortcuts, true);
+                SettingsOutcome::ConfigUpdated(new_cfg) => {
+                    let lang_changed = new_cfg.language != self.config.language;
+                    let conflicts = self.apply_config(new_cfg, true);
+                    tracing::info!("settings updated and saved to config.toml");
                     if let Some(sw) = &mut self.settings_win {
+                        if lang_changed {
+                            sw.refresh_title();
+                            sw.set_status(i18n::t().settings_status_pref_saved.to_string(), false);
+                        }
                         sw.set_os_conflicts(conflicts);
+                        sw.refresh_logs_if_needed();
+                        sw.window.request_redraw();
+                    }
+                }
+                SettingsOutcome::ChooseDirectoryRequested(target) => {
+                    let initial = self.target_dir_ref(target).to_path_buf();
+                    if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
+                        self.set_target_dir(target, chosen.clone());
+                        let conflicts = self.apply_config(self.config.clone(), true);
+                        let msg = i18n::fill(
+                            i18n::t().settings_status_dir_updated,
+                            &[&pretty_display_path(&chosen)],
+                        );
+                        tracing::info!(dir = %chosen.display(), "updated directory setting");
+                        if let Some(sw) = &mut self.settings_win {
+                            sw.sync_from_app(self.config.clone(), conflicts, msg, false);
+                        }
+                    }
+                }
+                SettingsOutcome::OpenDirectoryRequested(target) => {
+                    let dir = self.target_dir_ref(target).to_path_buf();
+                    let _ = fs::create_dir_all(&dir);
+                    open_file_in_default_app(&dir);
+                }
+                SettingsOutcome::OpenLogFileRequested => {
+                    let log_path = logging::log_file_path();
+                    if let Some(parent) = log_path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if log_path.exists() {
+                        open_file_in_default_app(&log_path);
+                    } else if let Some(parent) = log_path.parent() {
+                        open_file_in_default_app(parent);
+                    }
+                }
+                SettingsOutcome::CopyLogsRequested => {
+                    let text = if let Some(sw) = &self.settings_win {
+                        logging::format_entries_plain(sw.current_logs())
+                    } else {
+                        logging::format_entries_plain(&logging::snapshot_entries())
+                    };
+                    let _ = default_clipboard().copy_text(&text);
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.set_status(i18n::t().settings_status_logs_copied.to_string(), false);
+                    }
+                }
+                SettingsOutcome::ClearLogsRequested => {
+                    logging::clear();
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.refresh_logs_if_needed();
+                        sw.set_status(i18n::t().settings_status_logs_cleared.to_string(), false);
                     }
                 }
                 SettingsOutcome::ReloadRequested => {
@@ -665,6 +805,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     if let Some(sw) = &self.settings_win {
                         sw.window.request_redraw();
                     }
+                }
+                SettingsOutcome::RestartAppRequested => {
+                    self.restart_app(event_loop);
                 }
                 SettingsOutcome::CloseWindow => {
                     self.settings_win = None;

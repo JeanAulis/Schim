@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod history;
 pub mod i18n;
 pub mod ocr;
+pub mod settings;
 pub mod shortcut;
 
 use thiserror::Error;
@@ -26,6 +27,11 @@ pub use geometry::{
 pub use history::{DocOp, HistoryStack};
 pub use i18n::{Language, Locale};
 pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
+pub use settings::{
+    GpuPowerPreference, LogEntry, LogLevel, OcrAccuracy, RecordingFormatPref, SettingsCategory,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, LOG_MAX_KB_PRESETS, MP4_FPS_PRESETS,
+    STROKE_WIDTH_PRESETS,
+};
 pub use shortcut::{
     HotkeyBinding, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers, ShortcutSlot,
 };

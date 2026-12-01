@@ -1,14 +1,13 @@
 //! Native AppKit window/panel configuration for capture overlays and floating pin windows.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
-use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
-    NSWorkspace,
+    NSApplication, NSColor, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowSharingType, NSWorkspace,
 };
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{MainThreadMarker, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use schim_core::LogicalRect;
 
@@ -142,4 +141,34 @@ pub fn open_file_in_default_app(path: &Path) {
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     let ws = NSWorkspace::sharedWorkspace();
     let _ = ws.openURL(&url);
+}
+
+/// Displays a native macOS folder selection dialog and returns the chosen path.
+pub fn choose_directory_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(false);
+    panel.setCanChooseDirectories(true);
+    panel.setAllowsMultipleSelection(false);
+    panel.setCanCreateDirectories(true);
+    // Above NSFloatingWindowLevel (3) used by the Settings window.
+    panel.setLevel(8);
+    if let Some(dir) = initial_dir
+        && dir.exists()
+    {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+        panel.setDirectoryURL(Some(&url));
+    }
+
+    if panel.runModal() == NSModalResponseOK {
+        panel
+            .URL()
+            .and_then(|url| url.path().map(|p| PathBuf::from(p.to_string())))
+    } else {
+        None
+    }
 }

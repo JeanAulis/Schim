@@ -27,6 +27,8 @@ pub enum Language {
 }
 
 impl Language {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::ZhHans, Self::En];
+
     /// Resolves the preference against the OS language list (most preferred first),
     /// e.g. `["zh-Hans-CN", "en-US"]`. The first tag Schim has a catalog for wins;
     /// unsupported tags are skipped and English is the final fallback.
@@ -141,7 +143,7 @@ catalog! {
     tray_stop_recording => { zh: "停止当前录屏", en: "Stop Recording" },
     tray_unlock_pins => { zh: "解除所有贴图鼠标穿透  {}", en: "Turn Off Click-Through for All Pins  {}" },
     tray_close_pins => { zh: "关闭所有贴图", en: "Close All Pins" },
-    tray_shortcut_settings => { zh: "快捷键设置…", en: "Keyboard Shortcuts…" },
+    tray_shortcut_settings => { zh: "偏好设置…", en: "Settings…" },
     tray_reload_config => { zh: "重新加载配置文件", en: "Reload Config File" },
     tray_check_permission => { zh: "检查屏幕录制权限", en: "Check Screen Recording Permission" },
     tray_quit => { zh: "退出 Schim", en: "Quit Schim" },
@@ -169,25 +171,146 @@ catalog! {
     config_reloaded => { zh: "已从 config.toml 重载并实时生效", en: "Reloaded from config.toml and applied" },
     config_reloaded_with_conflicts => { zh: "配置已重载，但部分全局快捷键被系统或其他应用占用", en: "Config reloaded, but some global shortcuts are taken by the system or another app" },
 
-    // ── Shortcut settings window ────────────────────────────────────────────
-    settings_window_title => { zh: "Schim — 快捷键设置", en: "Schim — Keyboard Shortcuts" },
-    settings_heading => { zh: "快捷键设置", en: "Keyboard Shortcuts" },
+    // ── Settings window & categories ────────────────────────────────────────
+    settings_window_title => { zh: "Schim — 设置", en: "Schim — Settings" },
+    settings_heading => { zh: "设置", en: "Settings" },
     settings_subtitle => { zh: "点击右侧按键胶囊直接按下新快捷键 · 实时热生效并保存至 config.toml", en: "Click a key pill and press the new shortcut · applies instantly and saves to config.toml" },
     settings_global_section => { zh: "全局快捷键 (需包含 ⌘ / ⌃ / ⌥ 或 F1~F12)", en: "Global shortcuts (need ⌘ / ⌃ / ⌥, or F1–F12)" },
     settings_local_section => { zh: "截屏与贴图快捷键 (支持单键或组合键)", en: "Capture and pin shortcuts (single keys or combos)" },
     settings_btn_reset => { zh: "恢复默认", en: "Restore Defaults" },
+    settings_btn_reset_shortcuts => { zh: "恢复默认快捷键", en: "Reset Shortcuts" },
+    settings_btn_reset_all => { zh: "恢复全部默认", en: "Reset All Defaults" },
     settings_btn_open_config => { zh: "打开 config.toml", en: "Open config.toml" },
     settings_btn_reload => { zh: "重载文件", en: "Reload File" },
     settings_btn_done => { zh: "完成", en: "Done" },
     settings_pill_recording => { zh: "请按键… (Esc 取消)", en: "Press keys… (Esc)" },
-    settings_status_ready => { zh: "就绪：点击右侧胶囊录制快捷键，修改后立即热生效", en: "Ready: click a pill to record a shortcut; changes apply instantly" },
+    settings_status_ready => { zh: "就绪：修改设置将自动保存至 config.toml", en: "Ready: changes save automatically to config.toml" },
     settings_status_some_taken => { zh: "部分全局快捷键被系统或其他应用占用（见 [!] 标记）", en: "Some global shortcuts are taken by the system or another app (marked [!])" },
     settings_status_register_failed => { zh: "[冲突] 系统热键注册失败（可能与系统或其它软件冲突）", en: "[Conflict] Couldn't register the hotkey (likely taken by the system or another app)" },
     settings_status_cancelled => { zh: "已取消快捷键录制", en: "Shortcut recording cancelled" },
     settings_status_recording => { zh: "正在录制「{}」：请按下组合键或功能键…", en: "Recording “{}”: press a key combination or function key…" },
     settings_status_reset => { zh: "已恢复全部默认快捷键并实时生效", en: "All shortcuts restored to defaults and applied" },
+    settings_status_reset_all => { zh: "已恢复全部默认配置并保存至 config.toml", en: "All settings restored to defaults and saved to config.toml" },
     settings_status_opened_config => { zh: "已打开 config.toml（编辑后点击「重载文件」生效）", en: "Opened config.toml (click “Reload File” after editing)" },
     settings_status_updated => { zh: "已更新「{}」为 {}（已写入 config.toml）", en: "“{}” set to {} (saved to config.toml)" },
+    settings_status_pref_saved => { zh: "已更新设置并保存至 config.toml", en: "Setting updated and saved to config.toml" },
+    settings_status_pref_restart => { zh: "已保存至 config.toml，重启 Schim 后生效", en: "Saved to config.toml — restart Schim to apply" },
+    settings_status_dir_updated => { zh: "已更新目录为 {}（已写入 config.toml）", en: "Directory set to {} (saved to config.toml)" },
+    settings_status_logs_copied => { zh: "已复制最近日志到剪贴板", en: "Recent logs copied to clipboard" },
+    settings_status_logs_cleared => { zh: "已清空当前日志缓冲与日志文件", en: "Cleared log buffer and log file" },
+
+    cat_general => { zh: "通用", en: "General" },
+    cat_general_sub => { zh: "语言、菜单栏外观、GPU 功耗与配置文件", en: "Language, app appearance, GPU power, and config file" },
+    cat_capture => { zh: "截图与标注", en: "Capture & OCR" },
+    cat_capture_sub => { zh: "默认画笔样式、取色器格式与离线识字精度", en: "Default annotation style, color format, and OCR accuracy" },
+    cat_recording => { zh: "录屏与路径", en: "Recording & Paths" },
+    cat_recording_sub => { zh: "截图/录屏保存目录、默认格式、帧率与音频采集", en: "Output directories, default format, frame rate, and audio" },
+    cat_shortcuts => { zh: "快捷键", en: "Shortcuts" },
+    cat_shortcuts_sub => { zh: "点击右侧胶囊录制新快捷键 · 修改后立即热生效", en: "Click a pill to record a shortcut · applies immediately" },
+    cat_logs => { zh: "日志", en: "Logs" },
+    cat_logs_sub => { zh: "日志级别、滚动文件大小限制与实时日志查看", en: "Log verbosity, rotating file limit, and live log viewer" },
+
+    sec_appearance_system => { zh: "界面与系统行为", en: "Appearance & System" },
+    sec_config_file => { zh: "配置文件管理", en: "Configuration File" },
+    sec_annotation_defaults => { zh: "标注默认样式", en: "Annotation Defaults" },
+    sec_picker_ocr => { zh: "取色器与 Vision OCR", en: "Color Picker & Vision OCR" },
+    sec_output_dirs => { zh: "文件保存目录", en: "Output Directories" },
+    sec_recording_params => { zh: "屏幕录制参数", en: "Recording Parameters" },
+    sec_log_config => { zh: "日志策略", en: "Logging Policy" },
+    sec_log_viewer => { zh: "最近运行日志 ({} 条)", en: "Recent Logs ({})" },
+
+    pref_language => { zh: "界面语言", en: "UI Language" },
+    pref_language_desc => { zh: "切换后立即生效，无需重启", en: "Applies immediately without restart" },
+    opt_lang_auto => { zh: "跟随系统 (Auto)", en: "Follow System (Auto)" },
+    opt_lang_zh => { zh: "简体中文", en: "Simplified Chinese" },
+    opt_lang_en => { zh: "English", en: "English" },
+
+    pref_dock => { zh: "程序坞图标", en: "Dock Icon" },
+    pref_dock_desc => { zh: "仅菜单栏常驻或同时在程序坞显示图标", en: "Keep menu bar only or also show in macOS Dock" },
+    opt_dock_menubar_only => { zh: "仅菜单栏常驻", en: "Menu Bar Only" },
+    opt_dock_show => { zh: "菜单栏 + 程序坞图标", en: "Menu Bar + Dock Icon" },
+
+    pref_gpu => { zh: "GPU 功耗策略", en: "GPU Power Mode" },
+    pref_gpu_desc => { zh: "控制 wgpu / Metal 适配器选择偏好", en: "Adapter selection preference for wgpu / Metal" },
+    opt_gpu_high => { zh: "高性能优先", en: "High Performance" },
+    opt_gpu_low => { zh: "低功耗节能", en: "Low Power" },
+
+    pref_config_actions => { zh: "config.toml 操作", en: "config.toml Actions" },
+    pref_config_actions_desc => { zh: "编辑外部配置文件或重置全部偏好设置", en: "Edit raw config file or reset all preferences" },
+
+    pref_default_color => { zh: "默认标注颜色", en: "Default Annotation Color" },
+    pref_default_color_desc => { zh: "新截屏与贴图编辑时的初始画笔颜色", en: "Initial stroke color for new captures and pins" },
+    color_red => { zh: "红色", en: "Red" },
+    color_orange => { zh: "橙色", en: "Orange" },
+    color_yellow => { zh: "黄色", en: "Yellow" },
+    color_green => { zh: "绿色", en: "Green" },
+    color_blue => { zh: "蓝色", en: "Blue" },
+    color_purple => { zh: "紫色", en: "Purple" },
+    color_white => { zh: "白色", en: "White" },
+    color_black => { zh: "黑色", en: "Black" },
+
+    pref_stroke_width => { zh: "默认线条粗细", en: "Default Stroke Width" },
+    pref_stroke_width_desc => { zh: "矩形、椭圆、箭头与画笔的默认线宽", en: "Default width for shapes, arrows, and pen" },
+    opt_stroke_1_5 => { zh: "1.5 px · 细", en: "1.5 px · Thin" },
+    opt_stroke_3_0 => { zh: "3.0 px · 标准", en: "3.0 px · Medium" },
+    opt_stroke_5_0 => { zh: "5.0 px · 粗", en: "5.0 px · Thick" },
+    opt_stroke_8_0 => { zh: "8.0 px · 特粗", en: "8.0 px · Bold" },
+
+    pref_color_format => { zh: "取色器复制格式", en: "Color Picker Format" },
+    pref_color_format_desc => { zh: "截屏放大镜取色时默认复制的色值格式", en: "Default format copied by the pixel loupe picker" },
+
+    pref_ocr_accuracy => { zh: "OCR 识别精度", en: "OCR Recognition Mode" },
+    pref_ocr_accuracy_desc => { zh: "Apple Vision 离线识字的精度与速度权衡", en: "Accuracy vs. speed tradeoff for Vision OCR" },
+    opt_ocr_accurate => { zh: "高精度 (Accurate)", en: "Accurate (Best quality)" },
+    opt_ocr_fast => { zh: "极速 (Fast)", en: "Fast (Lower latency)" },
+
+    pref_save_dir => { zh: "截图保存目录", en: "Screenshot Save Folder" },
+    pref_recording_dir => { zh: "录屏保存目录", en: "Recording Save Folder" },
+    btn_choose => { zh: "选择…", en: "Choose…" },
+    btn_open => { zh: "打开", en: "Open" },
+
+    pref_rec_format => { zh: "默认录屏格式", en: "Default Recording Format" },
+    pref_rec_format_desc => { zh: "菜单栏或全局快捷键直接触发录屏时使用", en: "Used when starting recording from menu bar or hotkey" },
+    opt_rec_mp4 => { zh: "MP4 (H.264 硬件编码)", en: "MP4 (H.264 Hardware)" },
+    opt_rec_gif => { zh: "GIF (动态图)", en: "GIF (Animated)" },
+
+    pref_mp4_fps => { zh: "MP4 帧率", en: "MP4 Frame Rate" },
+    pref_mp4_fps_desc => { zh: "ScreenCaptureKit 硬件录制帧率", en: "Target FPS for ScreenCaptureKit MP4 capture" },
+    pref_gif_fps => { zh: "GIF 帧率", en: "GIF Frame Rate" },
+    pref_gif_fps_desc => { zh: "流式调色板量化 GIF 采样帧率", en: "Target FPS for streaming quantized GIF export" },
+
+    pref_sys_audio => { zh: "录制系统声音", en: "Capture System Audio" },
+    pref_sys_audio_desc => { zh: "录制 MP4 时同时采集系统音频输出", en: "Include system audio output in MP4 recordings" },
+    pref_mic_audio => { zh: "录制麦克风", en: "Capture Microphone" },
+    pref_mic_audio_desc => { zh: "录制 MP4 时同时采集默认麦克风输入", en: "Include default microphone input in MP4 recordings" },
+    opt_enabled => { zh: "开启", en: "Enabled" },
+    opt_disabled => { zh: "关闭", en: "Disabled" },
+
+    pref_log_level => { zh: "日志级别", en: "Log Level" },
+    pref_log_level_desc => { zh: "仅记录所选级别及以上的 Schim 运行日志", en: "Record Schim diagnostics at or above this level" },
+    opt_log_off => { zh: "关闭 (Off)", en: "Off" },
+    opt_log_error => { zh: "仅错误 (Error)", en: "Error" },
+    opt_log_warn => { zh: "警告及以上 (Warn)", en: "Warn" },
+    opt_log_info => { zh: "常规信息 (Info)", en: "Info" },
+    opt_log_debug => { zh: "调试详情 (Debug)", en: "Debug" },
+
+    pref_log_file => { zh: "写入日志文件", en: "Write Log File" },
+    pref_log_file_desc => { zh: "自动轮转保存至本地磁盘，便于排查问题", en: "Persist rotating schim.log on disk for diagnostics" },
+    opt_log_file_on => { zh: "开启文件日志", en: "File + Memory" },
+    opt_log_file_off => { zh: "仅内存缓冲", en: "Memory Only" },
+
+    pref_log_max_kb => { zh: "单日志文件上限", en: "Max Log File Size" },
+    pref_log_max_kb_desc => { zh: "超出上限后自动轮转为 schim.log.1 防止膨胀", en: "Rotates to schim.log.1 once exceeded" },
+    pref_log_dir => { zh: "日志目录", en: "Log Directory" },
+
+    btn_open_log => { zh: "打开日志", en: "Open Log" },
+    btn_copy_logs => { zh: "复制", en: "Copy" },
+    btn_clear_logs => { zh: "清空", en: "Clear" },
+    logs_empty => { zh: "当前暂无日志记录", en: "No log entries recorded yet" },
+
+    badge_restart_needed => { zh: "需重启", en: "Restart" },
+    banner_restart_prompt => { zh: "部分启动项配置已更改并保存，重启 Schim 后生效", en: "Startup settings saved — restart Schim to apply" },
+    btn_restart_now => { zh: "立即重启", en: "Restart Now" },
 
     // ── Capture overlay ─────────────────────────────────────────────────────
     picker_hint => { zh: "[C] 复制  [Shift] {}", en: "[C] Copy  [Shift] {}" },
