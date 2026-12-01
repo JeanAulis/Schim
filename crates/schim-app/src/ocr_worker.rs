@@ -27,9 +27,11 @@ use schim_pal::{OcrHints, OcrProvider, PalError};
 pub const WORKER_FLAG: &str = "--ocr-worker";
 /// How long an idle worker waits for the next request before exiting.
 const WORKER_IDLE_EXIT: Duration = Duration::from_secs(60);
-/// Upper bound for one recognition. Normally 0.1-0.4 s, but the first accurate run of a
-/// newly built executable compiles Vision's models for it, which took ~30 s on an M1.
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Guard against a hung worker only. A reply normally takes 0.1-0.4 s, but the first
+/// accurate run from a new executable path has `aned` compile the ANE text model: 31-68 s
+/// on an M1, longer under load. Killing the worker mid-compile discards that work and the
+/// next request starts over, so this must stay far above the compile time.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Sanity cap on a frame dimension so a corrupt header cannot ask for gigabytes.
 const MAX_DIM: u32 = 16_384;
 
