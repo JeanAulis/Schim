@@ -14,7 +14,7 @@ use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     draw_pin_window, estimate_pin_toolbar_height, export_document_png, export_document_rgba,
     frame_to_image_brush, peniko, FilterPipelineCache, GpuContext, PinActionKind, PinOverlayLayout,
-    PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface,
+    PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface, PIN_TOOLBAR_MIN_WIDTH,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -223,6 +223,7 @@ impl PinWindow {
             filters: &resolved_filters,
             is_editing: self.is_editing,
             is_hovered: self.is_hovered,
+            hover_point: self.is_hovered.then_some(self.cursor_view),
             ocr_mode: self.ocr_mode,
             ocr_selected_rects: &self.ocr_selected_rects,
             active_tool: self.active_tool,
@@ -256,10 +257,14 @@ impl PinWindow {
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> PinEventOutcome {
         let s = f64::from(self.scale_factor.max(0.1));
         let pt_view = PointF::new((phys_x / s) as f32, (phys_y / s) as f32);
+        let hover_changed = self.layout.hover_target(self.cursor_view)
+            != self.layout.hover_target(pt_view);
         self.cursor_view = pt_view;
         let pt_doc = self.view_to_doc(pt_view);
 
         match &mut self.drag_mode {
+            // Idle moves only repaint when the button highlight has to change.
+            PinDragMode::None if hover_changed => PinEventOutcome::Redraw,
             PinDragMode::None => PinEventOutcome::None,
             PinDragMode::OcrSelecting { anchor_doc } => {
                 if let Some(ocr_doc) = &self.doc.ocr_cache {
@@ -770,7 +775,7 @@ impl PinWindow {
     fn viewport_logical_size(&self) -> (f32, f32) {
         let (img_w, img_h) = self.image_logical_size();
         if self.is_editing {
-            let w = img_w.max(320.0);
+            let w = img_w.max(PIN_TOOLBAR_MIN_WIDTH);
             let h = img_h + estimate_pin_toolbar_height(w) + 12.0;
             (w, h)
         } else {

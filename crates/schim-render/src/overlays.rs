@@ -6,11 +6,12 @@ use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill, ImageBrush};
 use vello::Scene;
 
-use crate::canvas::{
-    draw_annotations, draw_pin_editing_toolbar, to_kurbo_rect, ToolbarLayout,
-};
+use crate::canvas::{draw_annotations, to_kurbo_rect};
 use crate::filters::ResolvedFilters;
 use crate::text::TextEngine;
+use crate::toolbar::{
+    draw_pin_action_bar, draw_pin_editing_toolbar, ToolbarButtonKind, ToolbarLayout, ToolbarState,
+};
 
 /// Draws recognized OCR line bounding highlights, active drag-selection highlights, and hint pill.
 pub fn draw_ocr_overlay(
@@ -92,6 +93,14 @@ impl PinOverlayLayout {
             .find(|(_, r)| r.contains(pt))
             .map(|(k, _)| *k)
     }
+
+    /// The button under `pt` in either bar; a change means the highlight moved.
+    pub fn hover_target(
+        &self,
+        pt: PointF,
+    ) -> (Option<PinActionKind>, Option<ToolbarButtonKind>) {
+        (self.hit_test_action(pt), self.toolbar.hit_test(pt))
+    }
 }
 
 pub struct PinWindowView<'a> {
@@ -104,6 +113,8 @@ pub struct PinWindowView<'a> {
     pub filters: &'a ResolvedFilters,
     pub is_editing: bool,
     pub is_hovered: bool,
+    /// Cursor position in window coordinates while the cursor is over the Pin.
+    pub hover_point: Option<PointF>,
     pub ocr_mode: bool,
     pub ocr_selected_rects: &'a [RectF],
     pub active_tool: ToolKind,
@@ -171,64 +182,22 @@ pub fn draw_pin_window(
     let mut layout = PinOverlayLayout::default();
 
     if view.is_hovered && !view.is_editing && !view.ocr_mode {
-        let t = i18n::t();
-        let pills = [
-            (PinActionKind::EditToggle, t.pin_edit, 34.0f32),
-            (PinActionKind::OcrToggle, t.pin_ocr, 34.0),
-            (PinActionKind::PassthroughToggle, t.pin_passthrough, 34.0),
-            (PinActionKind::Copy, t.pin_copy, 34.0),
-            (PinActionKind::Close, "✕", 22.0),
-        ]
-        .map(|(kind, label, min_w)| {
-            let (tw, _) = text_engine.measure_text(label, 11.0, None);
-            (kind, label, min_w.max(tw + 12.0))
-        });
-        let pills = pills.as_slice();
-        let total_w: f32 = pills.iter().map(|(_, _, w)| *w + 4.0).sum::<f32>() + 8.0;
-        let px = (img_w - total_w - 6.0).max(6.0);
-        let py = 6.0f32;
-        let bg = RoundedRect::new(
-            f64::from(px),
-            f64::from(py),
-            f64::from(px + total_w),
-            f64::from(py + 26.0),
-            7.0,
-        );
-        scene.fill(
-            Fill::NonZero,
-            ui_to_phys,
-            Color::from_rgba8(24, 24, 27, 225),
-            None,
-            &bg,
-        );
-
-        let mut bx = px + 6.0;
-        for (kind, label, bw) in pills {
-            let r = RectF::new(bx, py + 3.0, *bw, 20.0);
-            let (tw, _) = text_engine.measure_text(label, 11.0, None);
-            text_engine.draw_text(
-                scene,
-                label,
-                PointF::new(r.x + (r.width - tw) * 0.5, r.y + 3.0),
-                11.0,
-                ColorRgba::WHITE,
-                None,
-                ui_to_phys,
-            );
-            layout.action_buttons.push((*kind, r));
-            bx += *bw + 4.0;
-        }
+        layout.action_buttons = draw_pin_action_bar(scene, img_w, view.hover_point, ui_to_phys);
     }
 
     if view.is_editing {
-        layout.toolbar = draw_pin_editing_toolbar(
-            scene,
-            text_engine,
-            PointF::new(0.0, img_h + 6.0),
-            view.viewport_logical.0,
+        let state = ToolbarState::new(
+            view.doc,
             view.active_tool,
             view.active_color,
             view.ocr_mode,
+            view.hover_point,
+        );
+        layout.toolbar = draw_pin_editing_toolbar(
+            scene,
+            PointF::new(0.0, img_h + 6.0),
+            view.viewport_logical.0,
+            &state,
             ui_to_phys,
         );
     }

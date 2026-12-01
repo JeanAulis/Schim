@@ -189,32 +189,10 @@ catalog! {
     settings_status_opened_config => { zh: "已打开 config.toml（编辑后点击「重载文件」生效）", en: "Opened config.toml (click “Reload File” after editing)" },
     settings_status_updated => { zh: "已更新「{}」为 {}（已写入 config.toml）", en: "“{}” set to {} (saved to config.toml)" },
 
-    // ── Capture / pin editing toolbar ───────────────────────────────────────
-    tool_select => { zh: "选", en: "Select" },
-    tool_rect => { zh: "框", en: "Rect" },
-    tool_ellipse => { zh: "圆", en: "Oval" },
-    tool_arrow => { zh: "箭", en: "Arrow" },
-    tool_pen => { zh: "笔", en: "Pen" },
-    tool_highlighter => { zh: "光", en: "Marker" },
-    tool_step => { zh: "序", en: "Step" },
-    tool_mosaic => { zh: "码", en: "Mosaic" },
-    tool_blur => { zh: "糊", en: "Blur" },
-    tool_text => { zh: "文", en: "Text" },
-    tool_undo => { zh: "撤", en: "Undo" },
-    tool_redo => { zh: "重", en: "Redo" },
-    tool_pin => { zh: "贴图", en: "Pin" },
-    tool_ocr => { zh: "识字", en: "OCR" },
-    tool_record => { zh: "录屏", en: "Record" },
-    tool_save => { zh: "存", en: "Save" },
-    tool_copy => { zh: "复制", en: "Copy" },
-    tool_done => { zh: "完成", en: "Done" },
+    // ── Capture overlay ─────────────────────────────────────────────────────
     picker_hint => { zh: "[C] 复制  [Shift] {}", en: "[C] Copy  [Shift] {}" },
 
     // ── Pin window ──────────────────────────────────────────────────────────
-    pin_edit => { zh: "编辑", en: "Edit" },
-    pin_ocr => { zh: "识字", en: "OCR" },
-    pin_passthrough => { zh: "穿透", en: "Click-thru" },
-    pin_copy => { zh: "复制", en: "Copy" },
     ocr_hint_empty => { zh: "未识别到文字 · Esc 退出识字", en: "No text found · Esc to exit" },
     ocr_hint_live => { zh: "实况选词：拖拽框选局部文字自动复制 · Esc 退出识字", en: "Live Text: drag over text to copy it · Esc to exit" },
 

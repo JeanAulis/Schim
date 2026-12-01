@@ -4,18 +4,17 @@ pub mod canvas;
 pub mod context;
 pub mod export;
 pub mod filters;
+mod icons;
 pub mod overlays;
 pub mod settings_view;
 pub mod text;
+pub mod toolbar;
 
 use thiserror::Error;
 
 pub use vello::{kurbo, peniko, wgpu, Scene};
 
-pub use canvas::{
-    draw_annotations, draw_capture_overlay, draw_pin_editing_toolbar, estimate_pin_toolbar_height,
-    frame_to_image_brush, CaptureOverlayView, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
-};
+pub use canvas::{draw_annotations, draw_capture_overlay, frame_to_image_brush, CaptureOverlayView};
 pub use context::{GpuContext, WindowSurface};
 pub use export::{encode_png, export_document_png, export_document_rgba, readback_rgba_texture};
 pub use filters::{rgba_to_brush, FilterPipelineCache, ResolvedFilters};
@@ -28,6 +27,10 @@ pub use settings_view::{
     SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_WIDTH,
 };
 pub use text::TextEngine;
+pub use toolbar::{
+    estimate_pin_toolbar_height, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
+    PIN_TOOLBAR_MIN_WIDTH,
+};
 
 #[derive(Debug, Error)]
 pub enum RenderError {
