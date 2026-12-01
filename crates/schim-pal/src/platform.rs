@@ -17,19 +17,7 @@ mod imp {
     };
 }
 
-#[cfg(target_os = "windows")]
-mod imp {
-    pub use crate::windows::{
-        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
-        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
-        WindowsClipboard as PlatformClipboard, WindowsGlobalHotkeys as PlatformGlobalHotkeys,
-        WindowsImeSession as PlatformImeSession, WindowsMediaRecorder as PlatformRecorder,
-        WindowsOcrProvider as PlatformOcr, WindowsScreenCapturer as PlatformCapturer,
-        WindowsStatusBar as PlatformStatusBar,
-    };
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "macos"))]
 mod imp {
     pub use crate::stubs::{
         configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
@@ -58,7 +46,7 @@ pub fn preferred_languages() -> Vec<String> {
             return langs;
         }
     }
-    // POSIX precedence; Windows backends can replace this with GetUserPreferredUILanguages.
+    // POSIX precedence.
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .filter_map(|key| std::env::var(key).ok())

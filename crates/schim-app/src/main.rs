@@ -292,15 +292,10 @@ impl SchimApp {
         if let Some(filters) = &mut self.filters {
             filters.clear();
         }
-        // Windows drops the whole device in `about_to_wait` instead, so rebuilding the
-        // renderer here would be wasted work.
-        #[cfg(not(target_os = "windows"))]
         match gpu.release_idle_memory() {
             Ok(took) => tracing::debug!(ms = took.as_millis() as u64, "released idle GPU memory"),
             Err(e) => tracing::warn!(error = %e, "failed to release idle GPU memory"),
         }
-        #[cfg(target_os = "windows")]
-        let _ = gpu;
         let heap = release_free_heap_memory();
         tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
     }
@@ -544,9 +539,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     open_screen_recording_settings();
                 } else {
                     tracing::info!(
-                        capture = %self.config.shortcuts.global_capture.display_platform(),
-                        ocr = %self.config.shortcuts.global_ocr.display_platform(),
-                        record = %self.config.shortcuts.global_record.display_platform(),
+                        capture = %self.config.shortcuts.global_capture.display_macos(),
+                        ocr = %self.config.shortcuts.global_ocr.display_macos(),
+                        record = %self.config.shortcuts.global_record.display_macos(),
                         "Screen Recording permission granted"
                     );
                 }
@@ -559,20 +554,6 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.config.save_best_effort();
                 event_loop.exit();
             }
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if self.gpu.is_some()
-            && self.capture_sessions.is_empty()
-            && self.pins.is_empty()
-            && self.settings_win.is_none()
-            && self.recording.is_none()
-        {
-            self.filters = None;
-            self.gpu = None;
-            self.text_engine = std::cell::LazyCell::new(TextEngine::new);
         }
     }
 

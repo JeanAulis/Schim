@@ -8,9 +8,9 @@ use vello::kurbo::Affine;
 use vello::peniko::{Color, Fill};
 use vello::{Glyph, Scene};
 
-/// Ordered cross-platform fallback stack ensuring CJK, Latin, UI geometric symbols (`✕`, `■`),
-/// and Apple/Windows shortcut symbols (`⌘`, `⇧`, `⌥`, `⌃`) resolve to outline vector glyphs.
-const UI_FONT_STACK: &str = "PingFang SC, Hiragino Sans GB, STHeiti, Helvetica Neue, Lucida Grande, Menlo, Apple Symbols, Segoe UI, Microsoft YaHei, Segoe UI Symbol, Noto Sans CJK SC, sans-serif";
+/// Ordered fallback stack ensuring CJK, Latin, UI geometric symbols (`✕`, `■`),
+/// and Apple shortcut symbols (`⌘`, `⇧`, `⌥`, `⌃`) resolve to outline vector glyphs.
+const UI_FONT_STACK: &str = "PingFang SC, Hiragino Sans GB, STHeiti, Helvetica Neue, Lucida Grande, Menlo, Apple Symbols, Noto Sans CJK SC, sans-serif";
 
 /// Reusable text shaper supporting macOS CJK + Latin + shortcut symbol font fallback.
 pub struct TextEngine {

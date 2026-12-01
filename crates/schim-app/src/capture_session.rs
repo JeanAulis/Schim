@@ -27,7 +27,7 @@ use crate::editor_helpers::{
     commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
     update_drawing_node, ActiveImeEdit,
 };
-use crate::settings_window::{key_event_to_binding, primary_modifier};
+use crate::settings_window::key_event_to_binding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -663,7 +663,7 @@ impl CaptureSession {
             return SessionAction::CloseAll;
         }
 
-        let cmd = primary_modifier(self.modifiers);
+        let cmd = self.modifiers.super_key();
         let shift = self.modifiers.shift_key();
 
         match logical_key {

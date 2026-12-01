@@ -124,14 +124,6 @@ impl HotkeyBinding {
         out
     }
 
-    pub fn display_platform(&self) -> String {
-        if cfg!(windows) {
-            self.to_string().replace("Cmd", "Win")
-        } else {
-            self.display_macos()
-        }
-    }
-
     /// Global OS hotkeys must carry `Cmd`/`Ctrl`/`Alt` or be a function key (`F1..=F12`)
     /// so normal typing isn't hijacked system-wide.
     pub fn is_valid_global(&self) -> bool {
@@ -139,17 +131,15 @@ impl HotkeyBinding {
     }
 
     fn is_reserved_local(&self) -> bool {
-        let m = self.modifiers;
-        let reserved_modifier = (m.cmd && !m.ctrl) || (cfg!(windows) && m.ctrl && !m.cmd);
-        if m.alt || !reserved_modifier {
+        if self.modifiers.ctrl || self.modifiers.alt {
             return false;
         }
         matches!(
-            (m.shift, self.key),
-            (false, ShortcutKey::Char('C'))
-                | (false, ShortcutKey::Char('S'))
-                | (false, ShortcutKey::Char('Z'))
-                | (true, ShortcutKey::Char('Z'))
+            (self.modifiers.cmd, self.modifiers.shift, self.key),
+            (true, false, ShortcutKey::Char('C'))
+                | (true, false, ShortcutKey::Char('S'))
+                | (true, false, ShortcutKey::Char('Z'))
+                | (true, true, ShortcutKey::Char('Z'))
         )
     }
 }
@@ -216,7 +206,7 @@ impl FromStr for HotkeyBinding {
             }
             let lower = token.to_ascii_lowercase();
             match lower.as_str() {
-                "cmd" | "command" | "win" | "super" | "meta" | "⌘" => mods.cmd = true,
+                "cmd" | "command" | "super" | "meta" | "⌘" => mods.cmd = true,
                 "ctrl" | "control" | "⌃" => mods.ctrl = true,
                 "alt" | "opt" | "option" | "⌥" => mods.alt = true,
                 "shift" | "⇧" => mods.shift = true,
@@ -409,26 +399,21 @@ pub struct ShortcutConfig {
 
 impl Default for ShortcutConfig {
     fn default() -> Self {
-        let modifiers = if cfg!(windows) {
-            ShortcutModifiers { ctrl: true, shift: true, ..ShortcutModifiers::NONE }
-        } else {
-            ShortcutModifiers::CMD_SHIFT
-        };
         Self {
             global_capture: HotkeyBinding::new(
-                modifiers,
+                ShortcutModifiers::CMD_SHIFT,
                 ShortcutKey::Char('A'),
             ),
             global_ocr: HotkeyBinding::new(
-                modifiers,
+                ShortcutModifiers::CMD_SHIFT,
                 ShortcutKey::Char('O'),
             ),
             global_record: HotkeyBinding::new(
-                modifiers,
+                ShortcutModifiers::CMD_SHIFT,
                 ShortcutKey::Char('R'),
             ),
             global_unlock_pins: HotkeyBinding::new(
-                modifiers,
+                ShortcutModifiers::CMD_SHIFT,
                 ShortcutKey::Char('U'),
             ),
             local_pin: HotkeyBinding::key_only(ShortcutKey::Char('T')),

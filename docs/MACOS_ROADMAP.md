@@ -17,10 +17,13 @@
 3. **零拷贝 `IOSurface` / Metal 纹理直通**：优化多 5K 显示器截屏显存峰值，绕过中间 RGBA CPU 拷贝直接绑定 `CVPixelBuffer`/`IOSurface`。
 4. **拖放导出**：为贴图添加 `NSDraggingSession` 原生文件拖拽导出（直接把无损合成 PNG 拖入微信/Figma/Finder）。
 
-## 同步规范
+## 同步与发布规范
+
+本分支只保留 macOS 实现，与 `main` 之间不要整体合并或变基；需要共享的改动逐个挑选：
 
 ```sh
-# 从公共干线同步最新的核心 / 渲染 / UI 改动
 git fetch origin
-git rebase origin/main
+git cherry-pick <commit>
 ```
+
+发布时将 `feat/macOS` 合入 `release/macOS`，在该分支上打与 `Cargo.toml` 版本一致的 `v<version>` 标签，触发打包与发布流水线。

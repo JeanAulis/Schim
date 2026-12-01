@@ -103,20 +103,19 @@ local_copy_color = "C"
 
 ```text
 schim-app ──► schim-pal::platform    系统能力（截屏、OCR、录屏、托盘、热键）
-    │           ├─ macos/            ScreenCaptureKit · Vision · VideoToolbox · AppKit
-    │           └─ windows/          WGC · Windows.Media.Ocr · Media Foundation（规划中）
+    │           └─ macos/            ScreenCaptureKit · Vision · VideoToolbox · AppKit
     ├──────► schim-render            wgpu + vello + parley，GPU 合成与 WGSL 滤镜
     ├──────► schim-gif               流式调色板量化 GIF 编码
     └──────► schim-core              文档模型、几何、历史栈、快捷键、i18n
 ```
 
-`schim-app` 只通过 `schim_pal::platform` 和 `schim_pal::paths` 调用系统能力，各平台实现互相隔离。详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+`schim-app` 只通过 `schim_pal::platform` 和 `schim_pal::paths` 调用系统能力，原生实现与上层逻辑互相隔离。详细设计见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 | 分支 | 职责 |
 | :--- | :--- |
-| `main` | 跨平台公共主干与已合入的稳定版本 |
+| `main` | 公共主干与已合入的稳定版本 |
 | `feat/macOS` | macOS 原生增强，`.app` 与 DMG 打包 |
-| `feat/Windows` | Windows 10/11 原生接入 |
+| `release/macOS` | macOS 发布分支，版本标签打在这里 |
 
 ## 参与贡献
 

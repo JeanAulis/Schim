@@ -103,20 +103,19 @@ local_copy_color = "C"
 
 ```text
 schim-app ──► schim-pal::platform    System features (capture, OCR, recording, tray, hotkeys)
-    │           ├─ macos/            ScreenCaptureKit · Vision · VideoToolbox · AppKit
-    │           └─ windows/          WGC · Windows.Media.Ocr · Media Foundation (planned)
+    │           └─ macos/            ScreenCaptureKit · Vision · VideoToolbox · AppKit
     ├──────► schim-render            wgpu + vello + parley, GPU compositing and WGSL filters
     ├──────► schim-gif               Streaming palette-quantized GIF encoder
     └──────► schim-core              Document model, geometry, history, shortcuts, i18n
 ```
 
-`schim-app` reaches the system only through `schim_pal::platform` and `schim_pal::paths`, which keeps each platform backend isolated. The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese).
+`schim-app` reaches the system only through `schim_pal::platform` and `schim_pal::paths`, which keeps the native backend isolated from the rest. The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (Chinese).
 
 | Branch | Role |
 | :--- | :--- |
-| `main` | Cross-platform trunk and merged stable work |
+| `main` | Shared trunk and merged stable work |
 | `feat/macOS` | macOS-native enhancements, `.app` and DMG packaging |
-| `feat/Windows` | Native Windows 10/11 support |
+| `release/macOS` | macOS release branch; version tags go here |
 
 ## Contributing
 
