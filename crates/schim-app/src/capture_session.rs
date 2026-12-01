@@ -24,9 +24,9 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
 use crate::editor_helpers::{
-    commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
-    update_drawing_node, ActiveImeEdit,
+    commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node, ActiveImeEdit,
 };
+use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
 use crate::settings_window::key_event_to_binding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +99,10 @@ pub struct CaptureSession {
     ime_edit: Option<ActiveImeEdit>,
     ocr_mode: bool,
     ocr_selected_rects: Vec<RectF>,
+    /// Recognition running in the background for this window's OCR mode.
+    ocr_pending: OcrPending,
+    /// Recognition to start; the app takes it after each event (see `take_ocr_request`).
+    ocr_request: Option<OcrRequest>,
     modifiers: ModifiersState,
     last_click: Option<(Instant, PointF)>,
     save_dir: PathBuf,
@@ -175,6 +179,8 @@ impl CaptureSession {
             ime_edit: None,
             ocr_mode: false,
             ocr_selected_rects: Vec::new(),
+            ocr_pending: OcrPending::default(),
+            ocr_request: None,
             modifiers: ModifiersState::empty(),
             last_click: None,
             save_dir,
@@ -370,9 +376,8 @@ impl CaptureSession {
                 commit_ime_edit(ime, &mut self.doc);
                 return SessionAction::Redraw;
             }
-            if self.ocr_mode {
-                self.ocr_mode = false;
-                self.ocr_selected_rects.clear();
+            if self.ocr_mode || self.ocr_pending.is_waiting() {
+                self.exit_ocr_mode();
                 return SessionAction::Redraw;
             }
             if self.selection_confirmed {
@@ -544,7 +549,9 @@ impl CaptureSession {
 
                             match self.intent {
                                 CaptureIntent::QuickOcr => {
-                                    self.run_ocr_and_copy();
+                                    // Recognized in the background and copied once done,
+                                    // so the overlay can close right away.
+                                    self.request_ocr(OcrTarget::Clipboard);
                                     return SessionAction::CloseAll;
                                 }
                                 CaptureIntent::StartRecording(fmt) => {
@@ -680,9 +687,8 @@ impl CaptureSession {
 
         match logical_key {
             Key::Named(NamedKey::Escape) => {
-                if self.ocr_mode {
-                    self.ocr_mode = false;
-                    self.ocr_selected_rects.clear();
+                if self.ocr_mode || self.ocr_pending.is_waiting() {
+                    self.exit_ocr_mode();
                     SessionAction::Redraw
                 } else if self.doc.selected_node.is_some() {
                     self.doc.selected_node = None;
@@ -744,7 +750,7 @@ impl CaptureSession {
     ) -> SessionAction {
         match btn {
             ToolbarButtonKind::Tool(t) => {
-                self.ocr_mode = false;
+                self.exit_ocr_mode();
                 self.active_tool = t;
                 SessionAction::Redraw
             }
@@ -809,29 +815,28 @@ impl CaptureSession {
         }
     }
 
+    /// Enters OCR mode, recognizing the selection first unless it is cached. Pressing
+    /// again while recognition runs cancels the wait.
     fn toggle_ocr_mode(&mut self) {
-        if self.ocr_mode {
-            self.ocr_mode = false;
-            self.ocr_selected_rects.clear();
+        if self.ocr_mode || self.ocr_pending.is_waiting() {
+            self.exit_ocr_mode();
             return;
         }
-        if self.run_ocr_and_copy() {
-            self.ocr_mode = true;
+        if self.doc.ocr_cache.is_some() {
+            self.enter_ocr_mode();
+        } else {
+            self.request_ocr(OcrTarget::Window(self.window.id()));
         }
     }
 
-    fn run_ocr_and_copy(&mut self) -> bool {
-        if self.doc.ocr_cache.is_none() {
-            match recognize_doc_crop_ocr(&mut self.doc, self.ocr_accurate) {
-                Ok(ocr_doc) => {
-                    self.doc.ocr_cache = Some(Arc::new(ocr_doc));
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "Vision OCR failed");
-                    return false;
-                }
-            }
-        }
+    fn exit_ocr_mode(&mut self) {
+        self.ocr_mode = false;
+        self.ocr_selected_rects.clear();
+        self.ocr_pending.cancel();
+    }
+
+    /// Copies the cached recognition and switches to Live-Text selection.
+    fn enter_ocr_mode(&mut self) {
         if let Some(ocr_doc) = &self.doc.ocr_cache {
             let merged = ocr_doc.merged_text();
             if !merged.trim().is_empty() {
@@ -841,8 +846,42 @@ impl CaptureSession {
                     "Vision OCR recognized and copied text to clipboard"
                 );
             }
+            self.ocr_mode = true;
         }
-        true
+    }
+
+    fn request_ocr(&mut self, target: OcrTarget) {
+        let ticket = self.ocr_pending.begin();
+        match OcrRequest::from_doc(&mut self.doc, self.ocr_accurate, target, ticket) {
+            Ok(request) => self.ocr_request = Some(request),
+            Err(e) => {
+                self.ocr_pending.cancel();
+                tracing::error!(error = %e, "failed to prepare OCR frame");
+            }
+        }
+    }
+
+    /// The recognition this session asked for during the last event, if any.
+    pub fn take_ocr_request(&mut self) -> Option<OcrRequest> {
+        self.ocr_request.take()
+    }
+
+    /// Applies a background recognition, unless the user moved on since asking for it.
+    pub fn on_ocr_done(&mut self, done: OcrDone) -> SessionAction {
+        if !self.ocr_pending.finish(done.ticket) || done.crop != self.doc.crop_rect {
+            return SessionAction::None;
+        }
+        match done.result {
+            Ok(ocr_doc) => {
+                self.doc.ocr_cache = Some(Arc::new(ocr_doc));
+                self.enter_ocr_mode();
+                SessionAction::Redraw
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "Vision OCR failed");
+                SessionAction::None
+            }
+        }
     }
 
     fn open_ime_at(

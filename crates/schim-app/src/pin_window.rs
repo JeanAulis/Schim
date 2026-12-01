@@ -24,9 +24,9 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
 use crate::editor_helpers::{
-    commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
-    update_drawing_node, ActiveImeEdit,
+    commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node, ActiveImeEdit,
 };
+use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
 use crate::settings_window::key_event_to_binding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,10 @@ pub struct PinWindow {
     is_hovered: bool,
     ocr_mode: bool,
     ocr_selected_rects: Vec<RectF>,
+    /// Recognition running in the background for this pin's OCR mode.
+    ocr_pending: OcrPending,
+    /// Recognition to start; the app takes it after each event (see `take_ocr_request`).
+    ocr_request: Option<OcrRequest>,
     active_tool: ToolKind,
     active_color: ColorRgba,
     stroke_width: f32,
@@ -158,6 +162,8 @@ impl PinWindow {
             is_hovered: false,
             ocr_mode: false,
             ocr_selected_rects: Vec::new(),
+            ocr_pending: OcrPending::default(),
+            ocr_request: None,
             active_tool: ToolKind::Select,
             active_color: default_color,
             stroke_width,
@@ -600,9 +606,8 @@ impl PinWindow {
 
         match logical_key {
             Key::Named(NamedKey::Escape) => {
-                if self.ocr_mode {
-                    self.ocr_mode = false;
-                    self.ocr_selected_rects.clear();
+                if self.ocr_mode || self.ocr_pending.is_waiting() {
+                    self.exit_ocr_mode();
                     PinEventOutcome::Redraw
                 } else if self.is_editing {
                     if self.doc.selected_node.is_some() {
@@ -671,7 +676,7 @@ impl PinWindow {
     ) -> PinEventOutcome {
         match btn {
             ToolbarButtonKind::Tool(t) => {
-                self.ocr_mode = false;
+                self.exit_ocr_mode();
                 self.active_tool = t;
                 PinEventOutcome::Redraw
             }
@@ -714,7 +719,7 @@ impl PinWindow {
         }
         let _ = self.doc.ensure_base_frame();
         self.is_editing = true;
-        self.ocr_mode = false;
+        self.exit_ocr_mode();
         self.sync_window_size();
     }
 
@@ -728,40 +733,74 @@ impl PinWindow {
         self.sync_window_size();
     }
 
+    /// Enters OCR mode, recognizing the pin first unless it is cached. Pressing again
+    /// while recognition runs cancels the wait.
     fn toggle_ocr_mode(&mut self) {
-        if self.ocr_mode {
-            self.ocr_mode = false;
-            self.ocr_selected_rects.clear();
+        if self.ocr_mode || self.ocr_pending.is_waiting() {
+            self.exit_ocr_mode();
             return;
         }
-        if self.doc.ocr_cache.is_none() {
-            match recognize_doc_crop_ocr(&mut self.doc, self.ocr_accurate) {
-                Ok(ocr_doc) => {
-                    let full_text = ocr_doc.merged_text();
-                    if !full_text.trim().is_empty() {
-                        let _ = default_clipboard().copy_text(&full_text);
-                        tracing::info!(
-                            lines = ocr_doc.lines.len(),
-                            "Pin OCR recognized and copied text to clipboard"
-                        );
-                    }
-                    self.doc.ocr_cache = Some(Arc::new(ocr_doc));
-                    if !self.is_editing {
-                        let _ = self.doc.compress_base_frame();
-                    }
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "Pin Vision OCR failed");
-                    return;
-                }
+        if self.doc.ocr_cache.is_some() {
+            self.enter_ocr_mode();
+            return;
+        }
+        let ticket = self.ocr_pending.begin();
+        let target = OcrTarget::Window(self.window.id());
+        match OcrRequest::from_doc(&mut self.doc, self.ocr_accurate, target, ticket) {
+            Ok(request) => self.ocr_request = Some(request),
+            Err(e) => {
+                self.ocr_pending.cancel();
+                tracing::error!(error = %e, "failed to prepare pin OCR frame");
             }
-        } else if let Some(ocr_doc) = &self.doc.ocr_cache {
+        }
+        // The request owns a copy of the pixels, so the pin can go back to compressed.
+        if !self.is_editing {
+            let _ = self.doc.compress_base_frame();
+        }
+    }
+
+    fn exit_ocr_mode(&mut self) {
+        self.ocr_mode = false;
+        self.ocr_selected_rects.clear();
+        self.ocr_pending.cancel();
+    }
+
+    /// Copies the cached recognition and switches to Live-Text selection.
+    fn enter_ocr_mode(&mut self) {
+        if let Some(ocr_doc) = &self.doc.ocr_cache {
             let full_text = ocr_doc.merged_text();
             if !full_text.trim().is_empty() {
                 let _ = default_clipboard().copy_text(&full_text);
+                tracing::info!(
+                    lines = ocr_doc.lines.len(),
+                    "Pin OCR recognized and copied text to clipboard"
+                );
+            }
+            self.ocr_mode = true;
+        }
+    }
+
+    /// The recognition this pin asked for during the last event, if any.
+    pub fn take_ocr_request(&mut self) -> Option<OcrRequest> {
+        self.ocr_request.take()
+    }
+
+    /// Applies a background recognition, unless the user moved on since asking for it.
+    pub fn on_ocr_done(&mut self, done: OcrDone) -> PinEventOutcome {
+        if !self.ocr_pending.finish(done.ticket) || done.crop != self.doc.crop_rect {
+            return PinEventOutcome::None;
+        }
+        match done.result {
+            Ok(ocr_doc) => {
+                self.doc.ocr_cache = Some(Arc::new(ocr_doc));
+                self.enter_ocr_mode();
+                PinEventOutcome::Redraw
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "Pin Vision OCR failed");
+                PinEventOutcome::None
             }
         }
-        self.ocr_mode = true;
     }
 
     fn open_ime_at(

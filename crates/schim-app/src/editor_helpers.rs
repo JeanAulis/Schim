@@ -1,11 +1,9 @@
-//! Shared vector annotation construction, drag updating, OCR recognition, and native IME helpers.
+//! Shared vector annotation construction, drag updating, and native IME helpers.
 
 use schim_core::{
-    AnnotationNode, ColorRgba, NodeId, OcrDocument, PointF, RectF, SchimDocument, TextStyle,
-    ToolKind,
+    AnnotationNode, ColorRgba, NodeId, PointF, RectF, SchimDocument, TextStyle, ToolKind,
 };
 use schim_pal::platform::PlatformImeSession;
-use schim_pal::{OcrHints, OcrProvider};
 use winit::window::Window;
 
 pub struct ActiveImeEdit {
@@ -76,25 +74,4 @@ pub fn commit_ime_edit(ime: ActiveImeEdit, doc: &mut SchimDocument) {
             box_width: None,
         });
     }
-}
-
-/// Runs OCR (in the `--ocr-worker` child process) on `doc`'s cropped region and maps quads
-/// into base-frame logical space.
-pub fn recognize_doc_crop_ocr(
-    doc: &mut SchimDocument,
-    accurate: bool,
-) -> Result<OcrDocument, String> {
-    let frame = doc.ensure_base_frame().map_err(|e| e.to_string())?;
-    let cropped = frame.crop(doc.crop_rect).map_err(|e| e.to_string())?;
-    let hints = OcrHints {
-        accurate,
-        ..Default::default()
-    };
-    let mut ocr_doc = crate::ocr_worker::provider()
-        .recognize(&cropped, &hints)
-        .map_err(|e| e.to_string())?;
-
-    let crop_logical = doc.crop_logical_rect();
-    ocr_doc.translate(crop_logical.x, crop_logical.y);
-    Ok(ocr_doc)
 }
