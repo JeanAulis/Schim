@@ -117,6 +117,8 @@ schim-app ──► schim-pal::platform    System features (capture, OCR, record
 | `feat/macOS` | macOS-native enhancements, `.app` and DMG packaging |
 | `release/macOS` | macOS release branch; version tags go here |
 
+See [docs/BRANCHING.md](docs/BRANCHING.md) for the full branching rules (Chinese).
+
 ## Contributing
 
 ```bash

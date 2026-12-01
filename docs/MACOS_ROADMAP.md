@@ -19,11 +19,4 @@
 
 ## 同步与发布规范
 
-本分支只保留 macOS 实现，与 `main` 之间不要整体合并或变基；需要共享的改动逐个挑选：
-
-```sh
-git fetch origin
-git cherry-pick <commit>
-```
-
-发布时将 `feat/macOS` 合入 `release/macOS`，在该分支上打与 `Cargo.toml` 版本一致的 `v<version>` 标签，触发打包与发布流水线。
+见 [BRANCHING.md](BRANCHING.md)。

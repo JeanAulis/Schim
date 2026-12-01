@@ -117,6 +117,8 @@ schim-app ──► schim-pal::platform    系统能力（截屏、OCR、录屏�
 | `feat/macOS` | macOS 原生增强，`.app` 与 DMG 打包 |
 | `release/macOS` | macOS 发布分支，版本标签打在这里 |
 
+完整的分支管理规范见 [docs/BRANCHING.md](docs/BRANCHING.md)。
+
 ## 参与贡献
 
 ```bash

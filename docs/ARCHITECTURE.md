@@ -367,7 +367,4 @@ pub trait MediaRecorder: Send {
 
 ### 7.2 多系统 Git 分支流转规范
 
-- **`main`（公共基线干线）**：托管跨平台公共核心（`schim-core`、`schim-render`、`schim-gif`、`schim-app`、`schim-pal` 公共 Trait/Facade）及已验收合入的稳定平台实现。
-- **`feat/macOS`（macOS 专项开发线）**：负责 `crates/schim-pal/src/macos/*` 及 macOS 打包/上架能力（详见 `docs/MACOS_ROADMAP.md`）。
-- **`release/macOS`（macOS 发布分支）**：只接收来自 `feat/macOS` 的合入，版本标签打在这里。
-- **日常同步规则**：`feat/macOS` 只保留 macOS 实现，与 `main` 之间不要整体合并或变基；需要共享的改动用 `git cherry-pick`。
+分支命名、平台隔离、公共改动同步、修复和发版流程见 [BRANCHING.md](BRANCHING.md)。
