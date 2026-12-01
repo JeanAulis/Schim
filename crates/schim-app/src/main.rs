@@ -4,6 +4,7 @@ mod capture_session;
 mod config;
 mod editor_helpers;
 mod logging;
+mod ocr_job;
 mod pin_window;
 mod recording_session;
 mod settings_window;
@@ -69,6 +70,8 @@ fn build_event_loop(_show_in_dock: bool) -> EventLoop<AppUserEvent> {
 enum AppUserEvent {
     Action(SystemAction),
     TickRecordingHud,
+    /// A background OCR run finished (see `ocr_job`).
+    OcrDone(Box<ocr_job::OcrDone>),
 }
 
 fn main() -> ExitCode {
@@ -314,6 +317,50 @@ impl SchimApp {
         }
         let heap = release_free_heap_memory();
         tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
+    }
+
+    /// Runs OCR off the main thread; the result comes back as [`AppUserEvent::OcrDone`].
+    fn spawn_ocr(&self, request: ocr_job::OcrRequest) {
+        let proxy = self.proxy.clone();
+        let spawned = ocr_job::spawn(request, default_ocr(), move |done| {
+            let _ = proxy.send_event(AppUserEvent::OcrDone(Box::new(done)));
+        });
+        if let Err(e) = spawned {
+            tracing::error!(error = %e, "failed to start OCR thread");
+        }
+    }
+
+    fn on_ocr_done(&mut self, done: ocr_job::OcrDone) {
+        let window_id = match done.target {
+            ocr_job::OcrTarget::Clipboard => {
+                match done.result {
+                    Ok(ocr_doc) => {
+                        let merged = ocr_doc.merged_text();
+                        if !merged.trim().is_empty() {
+                            let _ = default_clipboard().copy_text(&merged);
+                        }
+                        tracing::info!(
+                            lines = ocr_doc.lines.len(),
+                            "quick OCR recognized and copied text to clipboard"
+                        );
+                    }
+                    Err(e) => tracing::error!(error = %e, "quick OCR failed"),
+                }
+                return;
+            }
+            ocr_job::OcrTarget::Window(id) => id,
+        };
+        if let Some(session) = self.capture_sessions.get_mut(&window_id) {
+            if let SessionAction::Redraw = session.on_ocr_done(done) {
+                session.window.request_redraw();
+            }
+        } else if let Some(pin) = self.pins.get_mut(&window_id) {
+            if pin.on_ocr_done(done) == PinEventOutcome::Redraw {
+                pin.window.request_redraw();
+            }
+        } else {
+            tracing::debug!("dropped OCR result for a closed window");
+        }
     }
 
     fn spawn_pin_window(
@@ -570,6 +617,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
+            AppUserEvent::OcrDone(done) => self.on_ocr_done(*done),
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
                     rec.window.request_redraw();
@@ -861,6 +909,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     _ => {}
                 }
+                if let Some(request) = session.take_ocr_request() {
+                    self.spawn_ocr(request);
+                }
             }
 
             match action {
@@ -938,6 +989,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         outcome = PinEventOutcome::CloseSelf;
                     }
                     _ => {}
+                }
+                if let Some(request) = pin.take_ocr_request() {
+                    self.spawn_ocr(request);
                 }
             }
 
