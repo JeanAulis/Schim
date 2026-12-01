@@ -13,8 +13,9 @@ use schim_core::{
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     draw_pin_window, estimate_pin_toolbar_height, export_document_png, export_document_rgba,
-    frame_to_image_brush, peniko, FilterPipelineCache, GpuContext, PinActionKind, PinOverlayLayout,
-    PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface,
+    peniko, pin_base_dest_phys, BaseDraw, BaseLayer, FilterPipelineCache, GpuContext,
+    PinActionKind, PinOverlayLayout, PinWindowView, Scene, TextEngine, ToolbarButtonKind,
+    WindowSurface, PIN_TOOLBAR_MIN_WIDTH,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -26,7 +27,7 @@ use crate::editor_helpers::{
     commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
     update_drawing_node, ActiveImeEdit,
 };
-use crate::settings_window::key_event_to_binding;
+use crate::settings_window::{key_event_to_binding, primary_modifier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEventOutcome {
@@ -57,7 +58,8 @@ pub struct PinWindow {
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     pub doc: SchimDocument,
-    cropped_brush: peniko::ImageBrush,
+    /// GPU copy of just the pinned region, composited under the vello layer.
+    base_layer: BaseLayer,
     scale_factor: f32,
     zoom: f32,
     opacity: f64,
@@ -95,10 +97,13 @@ impl PinWindow {
     ) -> Result<Self, String> {
         doc.selected_node = None;
         let full_frame = doc.ensure_base_frame().map_err(|e| e.to_string())?;
-        let cropped = full_frame.crop(doc.crop_rect).map_err(|e| e.to_string())?;
-        let cropped_brush = frame_to_image_brush(&cropped);
+        // Only the pinned region goes to the GPU; it is what the window shows and what
+        // filters and exports read, so the full screenshot is never needed on the GPU.
+        let base_layer = BaseLayer::from_frame_region(gpu, &full_frame, doc.crop_rect)
+            .map_err(|e| e.to_string())?;
         let scale_factor = full_frame.scale_factor.max(1.0);
         let crop_logical = doc.crop_logical_rect();
+        drop(full_frame);
 
         // Compress raw frame immediately while idle in Viewing mode (~70% RAM savings).
         let _ = doc.compress_base_frame();
@@ -141,7 +146,7 @@ impl PinWindow {
             window,
             win_surface,
             doc,
-            cropped_brush,
+            base_layer,
             scale_factor,
             zoom: 1.0,
             opacity: 1.0,
@@ -192,20 +197,16 @@ impl PinWindow {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) {
+        // Filters run on the pin's GPU layer, so the compressed CPU frame stays compressed.
         let resolved_filters = if self.has_filter_nodes() {
-            match self.doc.ensure_base_frame() {
-                Ok(frame) => {
-                    let f = filters
-                        .prepare_for_document(&self.doc, &frame)
-                        .unwrap_or_default();
-                    if !self.is_editing {
-                        let _ = self.doc.compress_base_frame();
-                    }
-                    f
-                }
-                Err(_) => Default::default(),
-            }
+            filters
+                .prepare_for_document(&self.doc, &self.base_layer)
+                .unwrap_or_else(|e| {
+                    tracing::error!(error = %e, "failed to prepare pin GPU filters");
+                    Default::default()
+                })
         } else {
+            filters.release_layer(self.base_layer.id());
             Default::default()
         };
 
@@ -219,10 +220,10 @@ impl PinWindow {
             zoom: self.zoom,
             scale_factor: self.scale_factor,
             doc: &self.doc,
-            cropped_brush: &self.cropped_brush,
             filters: &resolved_filters,
             is_editing: self.is_editing,
             is_hovered: self.is_hovered,
+            hover_point: self.is_hovered.then_some(self.cursor_view),
             ocr_mode: self.ocr_mode,
             ocr_selected_rects: &self.ocr_selected_rects,
             active_tool: self.active_tool,
@@ -231,13 +232,26 @@ impl PinWindow {
         };
 
         self.layout = draw_pin_window(&mut self.scene, &view, text_engine);
+        let (dest, src) =
+            pin_base_dest_phys(&view, self.base_layer.width(), self.base_layer.height());
+        let base = BaseDraw {
+            layer: &self.base_layer,
+            dest,
+            src,
+        };
         if let Err(e) = gpu.render_scene_to_surface(
             &mut self.win_surface,
             &self.scene,
             peniko::Color::TRANSPARENT,
+            Some(base),
         ) {
             tracing::error!(error = %e, "pin render failed");
         }
+    }
+
+    /// Identity of this pin's GPU base layer, for releasing its filter passes on close.
+    pub fn base_layer_id(&self) -> u64 {
+        self.base_layer.id()
     }
 
     pub fn set_modifiers(&mut self, mods: ModifiersState) {
@@ -256,10 +270,14 @@ impl PinWindow {
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> PinEventOutcome {
         let s = f64::from(self.scale_factor.max(0.1));
         let pt_view = PointF::new((phys_x / s) as f32, (phys_y / s) as f32);
+        let hover_changed = self.layout.hover_target(self.cursor_view)
+            != self.layout.hover_target(pt_view);
         self.cursor_view = pt_view;
         let pt_doc = self.view_to_doc(pt_view);
 
         match &mut self.drag_mode {
+            // Idle moves only repaint when the button highlight has to change.
+            PinDragMode::None if hover_changed => PinEventOutcome::Redraw,
             PinDragMode::None => PinEventOutcome::None,
             PinDragMode::OcrSelecting { anchor_doc } => {
                 if let Some(ocr_doc) = &self.doc.ocr_cache {
@@ -567,7 +585,7 @@ impl PinWindow {
             return PinEventOutcome::Redraw;
         }
 
-        let cmd = self.modifiers.super_key();
+        let cmd = primary_modifier(self.modifiers);
         let shift = self.modifiers.shift_key();
 
         match logical_key {
@@ -770,7 +788,7 @@ impl PinWindow {
     fn viewport_logical_size(&self) -> (f32, f32) {
         let (img_w, img_h) = self.image_logical_size();
         if self.is_editing {
-            let w = img_w.max(320.0);
+            let w = img_w.max(PIN_TOOLBAR_MIN_WIDTH);
             let h = img_h + estimate_pin_toolbar_height(w) + 12.0;
             (w, h)
         } else {
@@ -809,7 +827,7 @@ impl PinWindow {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        match export_document_rgba(gpu, filters, text_engine, &mut self.doc) {
+        match export_document_rgba(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer)) {
             Ok(frame) => {
                 let _ = default_clipboard().copy_rgba_frame(&frame);
                 tracing::info!(
@@ -834,7 +852,9 @@ impl PinWindow {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        if let Ok(png_bytes) = export_document_png(gpu, filters, text_engine, &mut self.doc) {
+        if let Ok(png_bytes) =
+            export_document_png(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer))
+        {
             if fs::create_dir_all(&self.save_dir).is_ok() {
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)

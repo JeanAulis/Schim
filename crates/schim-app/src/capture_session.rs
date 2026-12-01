@@ -15,9 +15,9 @@ use schim_core::{
 use schim_pal::platform::default_clipboard;
 use schim_pal::RecordingFormat;
 use schim_render::{
-    draw_capture_overlay, export_document_png, export_document_rgba, frame_to_image_brush,
-    peniko, CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine,
-    ToolbarButtonKind, ToolbarLayout, WindowSurface,
+    draw_capture_overlay, export_document_png, export_document_rgba, peniko, BaseLayer,
+    CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine, ToolbarButtonKind,
+    ToolbarLayout, WindowSurface,
 };
 use winit::event::{ElementState, KeyEvent, MouseButton};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -27,7 +27,7 @@ use crate::editor_helpers::{
     commit_ime_edit, create_initial_node, open_ime_overlay, recognize_doc_crop_ocr,
     update_drawing_node, ActiveImeEdit,
 };
-use crate::settings_window::key_event_to_binding;
+use crate::settings_window::{key_event_to_binding, primary_modifier};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -78,8 +78,10 @@ pub struct CaptureSession {
     win_surface: WindowSurface<'static>,
     intent: CaptureIntent,
     doc: SchimDocument,
+    /// CPU pixels, shared with `doc` (no copy): read by the loupe, colour picker and OCR.
     base_frame: Arc<RgbaFrame>,
-    base_brush: peniko::ImageBrush,
+    /// The same screenshot on the GPU, composited under the vello overlay every frame.
+    base_layer: BaseLayer,
     windows_local: Vec<WindowRectInfo>,
 
     selection_rect: Option<RectF>,
@@ -126,7 +128,7 @@ impl CaptureSession {
 
         let full_crop = PhysicalRect::new(0, 0, frame.width, frame.height);
         let doc = SchimDocument::new(doc_id, Arc::clone(&frame), full_crop);
-        let base_brush = frame_to_image_brush(&frame);
+        let base_layer = BaseLayer::from_frame(gpu, &frame);
 
         let ox = monitor.logical_rect.x;
         let oy = monitor.logical_rect.y;
@@ -155,7 +157,7 @@ impl CaptureSession {
             intent,
             doc,
             base_frame: frame,
-            base_brush,
+            base_layer,
             windows_local,
             selection_rect: None,
             selection_confirmed: false,
@@ -192,7 +194,7 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) {
-        let resolved_filters = match filters.prepare_for_document(&self.doc, &self.base_frame) {
+        let resolved_filters = match filters.prepare_for_document(&self.doc, &self.base_layer) {
             Ok(f) => f,
             Err(e) => {
                 tracing::error!(error = %e, "failed to prepare GPU filter brushes");
@@ -215,7 +217,6 @@ impl CaptureSession {
             scale_factor: self.monitor.scale_factor,
             doc: &self.doc,
             base_frame: &self.base_frame,
-            base_brush: &self.base_brush,
             filters: &resolved_filters,
             selection_rect: self.selection_rect,
             selection_confirmed: self.selection_confirmed,
@@ -231,13 +232,25 @@ impl CaptureSession {
         };
 
         self.toolbar_layout = draw_capture_overlay(&mut self.scene, &view, text_engine);
+        let full = schim_core::RectF::new(
+            0.0,
+            0.0,
+            self.base_layer.width() as f32,
+            self.base_layer.height() as f32,
+        );
         if let Err(e) = gpu.render_scene_to_surface(
             &mut self.win_surface,
             &self.scene,
             peniko::Color::TRANSPARENT,
+            Some(self.base_layer.placement(full)),
         ) {
             tracing::error!(error = %e, "overlay render_scene_to_surface failed");
         }
+    }
+
+    /// Identity of this overlay's GPU base layer, for releasing its filter passes on close.
+    pub fn base_layer_id(&self) -> u64 {
+        self.base_layer.id()
     }
 
     pub fn set_modifiers(&mut self, mods: ModifiersState) {
@@ -650,7 +663,7 @@ impl CaptureSession {
             return SessionAction::CloseAll;
         }
 
-        let cmd = self.modifiers.super_key();
+        let cmd = primary_modifier(self.modifiers);
         let shift = self.modifiers.shift_key();
 
         match logical_key {
@@ -859,7 +872,7 @@ impl CaptureSession {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        match export_document_rgba(gpu, filters, text_engine, &mut self.doc) {
+        match export_document_rgba(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer)) {
             Ok(frame) => {
                 if let Err(e) = default_clipboard().copy_rgba_frame(&frame) {
                     tracing::error!(error = %e, "failed to copy screenshot to clipboard");
@@ -884,7 +897,7 @@ impl CaptureSession {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        match export_document_png(gpu, filters, text_engine, &mut self.doc) {
+        match export_document_png(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer)) {
             Ok(png_bytes) => {
                 if let Err(e) = fs::create_dir_all(&self.save_dir) {
                     tracing::error!(error = %e, dir = %self.save_dir.display(), "mkdir failed");

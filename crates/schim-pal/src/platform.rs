@@ -66,6 +66,24 @@ pub fn preferred_languages() -> Vec<String> {
         .collect()
 }
 
+/// Hands memory the allocator is still caching after large frees (released screenshots,
+/// staging copies) back to the OS. Returns the number of bytes released. Cheap; call when the
+/// app goes idle.
+pub fn release_free_heap_memory() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: libmalloc API; a null zone means "every zone", goal 0 means "all you can".
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        0
+    }
+}
+
 pub fn default_capturer() -> Box<dyn ScreenCapturer> {
     Box::new(PlatformCapturer::new())
 }

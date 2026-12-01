@@ -173,6 +173,7 @@ impl RecordingSession {
             &mut self.win_surface,
             &self.scene,
             peniko::Color::TRANSPARENT,
+            None,
         ) {
             tracing::error!(error = %e, "HUD render failed");
         }

@@ -23,7 +23,7 @@ use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::platform::{
     configure_capture_overlay_window, default_capturer, default_ocr,
     has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    PlatformGlobalHotkeys, PlatformStatusBar,
+    release_free_heap_memory, PlatformGlobalHotkeys, PlatformStatusBar,
 };
 use schim_pal::{OcrHints, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
@@ -104,7 +104,7 @@ struct SchimApp {
     open_settings_on_start: bool,
     gpu: Option<Arc<GpuContext>>,
     filters: Option<FilterPipelineCache>,
-    text_engine: TextEngine,
+    text_engine: std::cell::LazyCell<TextEngine>,
     tray: Option<PlatformStatusBar>,
     hotkeys: Option<PlatformGlobalHotkeys>,
     hotkey_conflicts: Vec<ShortcutSlot>,
@@ -130,7 +130,7 @@ impl SchimApp {
             open_settings_on_start,
             gpu: None,
             filters: None,
-            text_engine: TextEngine::new(),
+            text_engine: std::cell::LazyCell::new(TextEngine::new),
             tray: None,
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
@@ -160,7 +160,7 @@ impl SchimApp {
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
             Err(e) => {
-                tracing::error!(error = %e, "failed to initialize Metal GPU context");
+                tracing::error!(error = %e, "failed to initialize GPU context");
                 return;
             }
         };
@@ -182,7 +182,7 @@ impl SchimApp {
                 return;
             }
             Err(e) => {
-                tracing::error!(error = %e, "ScreenCaptureKit capture failed");
+                tracing::error!(error = %e, "display capture failed");
                 return;
             }
         };
@@ -215,7 +215,7 @@ impl SchimApp {
             };
 
             if let Err(e) = configure_capture_overlay_window(&*window, Some(monitor.logical_rect)) {
-                tracing::error!(error = %e, "failed to configure AppKit overlay panel");
+                tracing::error!(error = %e, "failed to configure capture overlay");
             }
 
             let doc_id = self.next_doc_id;
@@ -248,12 +248,61 @@ impl SchimApp {
     }
 
     fn close_all_capture_sessions(&mut self) {
-        self.capture_sessions.clear();
-        if self.pins.is_empty() {
-            if let Some(filters) = &mut self.filters {
-                filters.clear();
+        if let Some(filters) = &mut self.filters {
+            for session in self.capture_sessions.values() {
+                filters.release_layer(session.base_layer_id());
             }
         }
+        self.capture_sessions.clear();
+    }
+
+    fn close_pin(&mut self, window_id: WindowId) {
+        if let Some(pin) = self.pins.remove(&window_id)
+            && let Some(filters) = &mut self.filters
+        {
+            filters.release_layer(pin.base_layer_id());
+        }
+        self.release_gpu_memory_if_idle();
+    }
+
+    fn close_all_pins(&mut self) {
+        if let Some(filters) = &mut self.filters {
+            for pin in self.pins.values() {
+                filters.release_layer(pin.base_layer_id());
+            }
+        }
+        self.pins.clear();
+        self.release_gpu_memory_if_idle();
+    }
+
+    /// Once the last Schim window is gone, hands vello's grow-only GPU pools and caches,
+    /// and the allocator's cache of freed screenshots, back to the system so the menu-bar
+    /// daemon idles small. Keeps the device itself, so the next capture still starts instantly.
+    fn release_gpu_memory_if_idle(&mut self) {
+        let idle = self.capture_sessions.is_empty()
+            && self.pins.is_empty()
+            && self.settings_win.is_none()
+            && self.recording.is_none();
+        if !idle {
+            return;
+        }
+        let Some(gpu) = self.gpu.clone() else {
+            return;
+        };
+        if let Some(filters) = &mut self.filters {
+            filters.clear();
+        }
+        // Windows drops the whole device in `about_to_wait` instead, so rebuilding the
+        // renderer here would be wasted work.
+        #[cfg(not(target_os = "windows"))]
+        match gpu.release_idle_memory() {
+            Ok(took) => tracing::debug!(ms = took.as_millis() as u64, "released idle GPU memory"),
+            Err(e) => tracing::warn!(error = %e, "failed to release idle GPU memory"),
+        }
+        #[cfg(target_os = "windows")]
+        let _ = gpu;
+        let heap = release_free_heap_memory();
+        tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
     }
 
     fn spawn_pin_window(
@@ -326,6 +375,7 @@ impl SchimApp {
         if let Some(rec) = self.recording.take() {
             rec.stop_and_finish();
         }
+        self.release_gpu_memory_if_idle();
     }
 
     fn apply_updated_shortcuts(
@@ -481,12 +531,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
             }
             AppUserEvent::Action(SystemAction::CloseAllPins) => {
-                self.pins.clear();
-                if self.capture_sessions.is_empty() {
-                    if let Some(filters) = &mut self.filters {
-                        filters.clear();
-                    }
-                }
+                self.close_all_pins();
             }
             AppUserEvent::Action(SystemAction::OpenShortcutSettings) => {
                 self.open_or_focus_settings_window(event_loop);
@@ -499,9 +544,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     open_screen_recording_settings();
                 } else {
                     tracing::info!(
-                        capture = %self.config.shortcuts.global_capture.display_macos(),
-                        ocr = %self.config.shortcuts.global_ocr.display_macos(),
-                        record = %self.config.shortcuts.global_record.display_macos(),
+                        capture = %self.config.shortcuts.global_capture.display_platform(),
+                        ocr = %self.config.shortcuts.global_ocr.display_platform(),
+                        record = %self.config.shortcuts.global_record.display_platform(),
                         "Screen Recording permission granted"
                     );
                 }
@@ -514,6 +559,20 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.config.save_best_effort();
                 event_loop.exit();
             }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if self.gpu.is_some()
+            && self.capture_sessions.is_empty()
+            && self.pins.is_empty()
+            && self.settings_win.is_none()
+            && self.recording.is_none()
+        {
+            self.filters = None;
+            self.gpu = None;
+            self.text_engine = std::cell::LazyCell::new(TextEngine::new);
         }
     }
 
@@ -628,6 +687,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
                 SettingsOutcome::CloseWindow => {
                     self.settings_win = None;
+                    self.release_gpu_memory_if_idle();
                 }
             }
             return;
@@ -686,7 +746,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         s.window.request_redraw();
                     }
                 }
-                SessionAction::CloseAll => self.close_all_capture_sessions(),
+                SessionAction::CloseAll => {
+                    self.close_all_capture_sessions();
+                    self.release_gpu_memory_if_idle();
+                }
                 SessionAction::PinDocument { monitor, doc } => {
                     self.close_all_capture_sessions();
                     self.spawn_pin_window(event_loop, monitor, *doc);
@@ -762,7 +825,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
                 PinEventOutcome::CloseSelf => {
-                    self.pins.remove(&window_id);
+                    self.close_pin(window_id);
                 }
             }
         }
@@ -783,7 +846,7 @@ fn run_self_test() -> Result<(), String> {
     let (capture_source, test_frame) = if has_tcc {
         match capturer.capture_all_displays() {
             Ok(mut frames) if !frames.is_empty() => {
-                ("ScreenCaptureKit (live)", frames.remove(0).frame)
+                ("native screen capture (live)", frames.remove(0).frame)
             }
             _ => (
                 "synthetic-fallback",
@@ -851,7 +914,7 @@ fn run_self_test() -> Result<(), String> {
     });
     assert!(doc.undo());
     assert!(doc.redo());
-    let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc)
+    let png_bytes = export_document_png(&gpu, &mut filters, &mut text_engine, &mut doc, None)
         .map_err(|e| e.to_string())?;
 
     // 2. End-to-end macOS Vision OCR verification using GPU-rendered text frame
@@ -872,7 +935,7 @@ fn run_self_test() -> Result<(), String> {
         box_width: None,
     });
     let rendered_ocr_frame =
-        export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc)
+        export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc, None)
             .map_err(|e| e.to_string())?;
     let ocr_doc = default_ocr()
         .recognize(&rendered_ocr_frame, &OcrHints::default())

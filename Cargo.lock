@@ -2051,6 +2051,7 @@ dependencies = [
  "schim-gif",
  "thiserror 2.0.21",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2058,6 +2059,8 @@ name = "schim-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "libc",
+ "objc2 0.6.5",
  "parley",
  "png",
  "pollster",
