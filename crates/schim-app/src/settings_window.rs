@@ -253,6 +253,7 @@ impl SettingsWindow {
             &mut self.win_surface,
             &self.scene,
             peniko::Color::from_rgba8(24, 24, 27, 255),
+            None,
         ) {
             tracing::error!(error = %e, "settings window render failed");
         }

@@ -14,14 +14,14 @@ pub use vello::{kurbo, peniko, wgpu, Scene};
 
 pub use canvas::{
     draw_annotations, draw_capture_overlay, draw_pin_editing_toolbar, estimate_pin_toolbar_height,
-    frame_to_image_brush, CaptureOverlayView, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
+    CaptureOverlayView, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
 };
-pub use context::{GpuContext, WindowSurface};
+pub use context::{BaseDraw, BaseLayer, GpuContext, WindowSurface};
 pub use export::{encode_png, export_document_png, export_document_rgba, readback_rgba_texture};
-pub use filters::{rgba_to_brush, FilterPipelineCache, ResolvedFilters};
+pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{
-    draw_ocr_overlay, draw_pin_window, draw_recording_hud, HudButtonKind, HudLayout,
-    PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
+    draw_ocr_overlay, draw_pin_window, draw_recording_hud, pin_base_dest_phys, HudButtonKind,
+    HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
 };
 pub use settings_view::{
     draw_settings_panel, SettingsButtonKind, SettingsLayout, SettingsPanelView,

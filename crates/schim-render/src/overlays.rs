@@ -3,7 +3,7 @@
 use schim_core::i18n;
 use schim_core::{ColorRgba, NodeId, OcrDocument, PointF, RectF, SchimDocument, ToolKind};
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
-use vello::peniko::{Color, Fill, ImageBrush};
+use vello::peniko::{Color, Fill};
 use vello::Scene;
 
 use crate::canvas::{
@@ -100,7 +100,6 @@ pub struct PinWindowView<'a> {
     pub zoom: f32,
     pub scale_factor: f32,
     pub doc: &'a SchimDocument,
-    pub cropped_brush: &'a ImageBrush,
     pub filters: &'a ResolvedFilters,
     pub is_editing: bool,
     pub is_hovered: bool,
@@ -109,6 +108,19 @@ pub struct PinWindowView<'a> {
     pub active_tool: ToolKind,
     pub active_color: ColorRgba,
     pub hidden_text_node: Option<NodeId>,
+}
+
+/// Where a pin's base layer (`base_w`×`base_h` physical pixels) lands in the pin window, in
+/// window physical pixels: scaled by `zoom` from the top-left, clipped to the image viewport.
+pub fn pin_base_dest_phys(view: &PinWindowView<'_>, base_w: u32, base_h: u32) -> (RectF, RectF) {
+    let zoom = view.zoom.max(0.1);
+    let scale = view.scale_factor.max(0.1);
+    let full = RectF::new(0.0, 0.0, base_w as f32 * zoom, base_h as f32 * zoom);
+    let clip_w = (view.image_logical.0 * scale).min(full.width);
+    let clip_h = (view.image_logical.1 * scale).min(full.height);
+    let dest = RectF::new(0.0, 0.0, clip_w, clip_h);
+    let src = RectF::new(0.0, 0.0, clip_w / zoom, clip_h / zoom);
+    (dest, src)
 }
 
 /// Renders a floating Pin window with vector-sharp zoom and optional bottom editing toolbar.
@@ -124,10 +136,10 @@ pub fn draw_pin_window(
     let ui_to_phys = Affine::scale(scale);
     let crop_logical = view.doc.crop_logical_rect();
 
-    // Clip base image and vector annotations strictly inside the pin's image viewport.
+    // Clip vector annotations strictly inside the pin's image viewport. The pinned pixels
+    // come from the window's GPU base layer, composited underneath (see `pin_base_dest_phys`).
     let img_clip = Rect::new(0.0, 0.0, f64::from(img_w), f64::from(img_h));
     scene.push_clip_layer(Fill::NonZero, ui_to_phys, &img_clip);
-    scene.draw_image(view.cropped_brush, Affine::scale(zoom));
 
     let doc_to_pin_phys = Affine::scale(zoom * scale)
         * Affine::translate((-f64::from(crop_logical.x), -f64::from(crop_logical.y)));
