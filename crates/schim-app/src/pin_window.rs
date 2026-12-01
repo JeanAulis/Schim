@@ -7,15 +7,15 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    AnnotationNode, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId, PointF,
-    RectF, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
+    AnnotationNode, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId, PointF, RectF,
+    SchimDocument, ShortcutConfig, TextStyle, ToolKind,
 };
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
+    BaseDraw, BaseLayer, FilterPipelineCache, GpuContext, PIN_TOOLBAR_MIN_WIDTH, PinActionKind,
+    PinOverlayLayout, PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface,
     draw_pin_window, estimate_pin_toolbar_height, export_document_png, export_document_rgba,
-    peniko, pin_base_dest_phys, BaseDraw, BaseLayer, FilterPipelineCache, GpuContext,
-    PinActionKind, PinOverlayLayout, PinWindowView, Scene, TextEngine, ToolbarButtonKind,
-    WindowSurface, PIN_TOOLBAR_MIN_WIDTH,
+    peniko, pin_base_dest_phys,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -24,7 +24,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
 use crate::editor_helpers::{
-    commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node, ActiveImeEdit,
+    ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
 use crate::settings_window::key_event_to_binding;
@@ -39,8 +39,13 @@ pub enum PinEventOutcome {
 #[derive(Debug, Clone)]
 enum PinDragMode {
     None,
-    OcrSelecting { anchor_doc: PointF },
-    DrawingNode { node_id: NodeId, anchor_doc: PointF },
+    OcrSelecting {
+        anchor_doc: PointF,
+    },
+    DrawingNode {
+        node_id: NodeId,
+        anchor_doc: PointF,
+    },
     DraggingHandle {
         node_id: NodeId,
         handle: ControlHandleKind,
@@ -286,8 +291,8 @@ impl PinWindow {
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> PinEventOutcome {
         let s = f64::from(self.scale_factor.max(0.1));
         let pt_view = PointF::new((phys_x / s) as f32, (phys_y / s) as f32);
-        let hover_changed = self.layout.hover_target(self.cursor_view)
-            != self.layout.hover_target(pt_view);
+        let hover_changed =
+            self.layout.hover_target(self.cursor_view) != self.layout.hover_target(pt_view);
         self.cursor_view = pt_view;
         let pt_doc = self.view_to_doc(pt_view);
 
@@ -302,7 +307,10 @@ impl PinWindow {
                 }
                 PinEventOutcome::Redraw
             }
-            PinDragMode::DrawingNode { node_id, anchor_doc } => {
+            PinDragMode::DrawingNode {
+                node_id,
+                anchor_doc,
+            } => {
                 let id = *node_id;
                 let anchor = *anchor_doc;
                 if let Some(node) = self.doc.get_node_mut(id) {
@@ -463,8 +471,12 @@ impl PinWindow {
                 if self.active_tool == ToolKind::Select {
                     if let Some(hit_id) = self.doc.select_at(pt_doc, 7.0 / self.zoom) {
                         if is_double_click {
-                            if let Some(AnnotationNode::Text { origin, content, font, .. }) =
-                                self.doc.get_node(hit_id).cloned()
+                            if let Some(AnnotationNode::Text {
+                                origin,
+                                content,
+                                font,
+                                ..
+                            }) = self.doc.get_node(hit_id).cloned()
                             {
                                 self.open_ime_at(Some(hit_id), origin, &content, font);
                                 return PinEventOutcome::Redraw;
@@ -487,8 +499,12 @@ impl PinWindow {
                 match self.active_tool {
                     ToolKind::Text => {
                         if let Some(hit_id) = self.doc.select_at(pt_doc, 6.0 / self.zoom) {
-                            if let Some(AnnotationNode::Text { origin, content, font, .. }) =
-                                self.doc.get_node(hit_id).cloned()
+                            if let Some(AnnotationNode::Text {
+                                origin,
+                                content,
+                                font,
+                                ..
+                            }) = self.doc.get_node(hit_id).cloned()
                             {
                                 self.open_ime_at(Some(hit_id), origin, &content, font);
                                 return PinEventOutcome::Redraw;
@@ -534,7 +550,10 @@ impl PinWindow {
                             self.ocr_selected_rects = rects;
                             if !txt.trim().is_empty() {
                                 let _ = default_clipboard().copy_text(&txt);
-                                tracing::info!(chars = txt.chars().count(), "copied Live-Text selection from Pin");
+                                tracing::info!(
+                                    chars = txt.chars().count(),
+                                    "copied Live-Text selection from Pin"
+                                );
                             }
                         }
                         PinEventOutcome::Redraw
@@ -861,10 +880,12 @@ impl PinWindow {
     }
 
     fn has_filter_nodes(&self) -> bool {
-        self.doc
-            .annotations
-            .iter()
-            .any(|n| matches!(n, AnnotationNode::Mosaic { .. } | AnnotationNode::Blur { .. }))
+        self.doc.annotations.iter().any(|n| {
+            matches!(
+                n,
+                AnnotationNode::Mosaic { .. } | AnnotationNode::Blur { .. }
+            )
+        })
     }
 
     fn copy_to_clipboard(
@@ -876,7 +897,13 @@ impl PinWindow {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        match export_document_rgba(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer)) {
+        match export_document_rgba(
+            gpu,
+            filters,
+            text_engine,
+            &mut self.doc,
+            Some(&self.base_layer),
+        ) {
             Ok(frame) => {
                 let _ = default_clipboard().copy_rgba_frame(&frame);
                 tracing::info!(
@@ -901,9 +928,13 @@ impl PinWindow {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        if let Ok(png_bytes) =
-            export_document_png(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer))
-        {
+        if let Ok(png_bytes) = export_document_png(
+            gpu,
+            filters,
+            text_engine,
+            &mut self.doc,
+            Some(&self.base_layer),
+        ) {
             if fs::create_dir_all(&self.save_dir).is_ok() {
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)

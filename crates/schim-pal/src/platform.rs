@@ -8,32 +8,32 @@ use crate::{ClipboardProvider, MediaRecorder, OcrProvider, ScreenCapturer};
 #[cfg(target_os = "macos")]
 mod imp {
     pub use crate::macos::{
-        choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
-        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-        place_and_configure_pin_window, MacClipboard as PlatformClipboard,
-        MacGlobalHotkeys as PlatformGlobalHotkeys, MacMediaRecorder as PlatformRecorder,
-        MacScreenCapturer as PlatformCapturer, MacStatusBar as PlatformStatusBar,
-        MacVisionOcr as PlatformOcr, NativeImeSession as PlatformImeSession,
+        MacClipboard as PlatformClipboard, MacGlobalHotkeys as PlatformGlobalHotkeys,
+        MacMediaRecorder as PlatformRecorder, MacScreenCapturer as PlatformCapturer,
+        MacStatusBar as PlatformStatusBar, MacVisionOcr as PlatformOcr,
+        NativeImeSession as PlatformImeSession, choose_directory_dialog,
+        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
+        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
     };
 }
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
     pub use crate::stubs::{
-        choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
-        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-        place_and_configure_pin_window, StubGlobalHotkeys as PlatformGlobalHotkeys,
-        StubImeSession as PlatformImeSession, StubPlatform as PlatformCapturer,
-        StubPlatform as PlatformClipboard, StubPlatform as PlatformOcr,
-        StubPlatform as PlatformRecorder, StubStatusBar as PlatformStatusBar,
+        StubGlobalHotkeys as PlatformGlobalHotkeys, StubImeSession as PlatformImeSession,
+        StubPlatform as PlatformCapturer, StubPlatform as PlatformClipboard,
+        StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
+        StubStatusBar as PlatformStatusBar, choose_directory_dialog,
+        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
+        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
     };
 }
 
 pub use imp::{
-    choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
-    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    place_and_configure_pin_window, PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys,
-    PlatformImeSession, PlatformOcr, PlatformRecorder, PlatformStatusBar,
+    PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
+    PlatformRecorder, PlatformStatusBar, choose_directory_dialog, configure_capture_overlay_window,
+    focus_regular_window, has_screen_capture_permission, open_file_in_default_app,
+    open_screen_recording_settings, place_and_configure_pin_window,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX

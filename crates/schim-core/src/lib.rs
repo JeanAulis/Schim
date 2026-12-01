@@ -21,16 +21,16 @@ pub use color::{ColorFormat, ColorRgba};
 pub use document::{DocId, SchimDocument};
 pub use frame::{BaseFrameStore, RgbaFrame};
 pub use geometry::{
-    DisplayId, LogicalPoint, LogicalRect, LogicalSize, MonitorInfo, MonitorTopology,
-    PhysicalPoint, PhysicalRect, PhysicalSize, PointF, RectF, WindowRectInfo,
+    DisplayId, LogicalPoint, LogicalRect, LogicalSize, MonitorInfo, MonitorTopology, PhysicalPoint,
+    PhysicalRect, PhysicalSize, PointF, RectF, WindowRectInfo,
 };
 pub use history::{DocOp, HistoryStack};
 pub use i18n::{Language, Locale};
 pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
 pub use settings::{
-    GpuPowerPreference, LogEntry, LogLevel, OcrAccuracy, RecordingFormatPref, SettingsCategory,
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, LOG_MAX_KB_PRESETS, MP4_FPS_PRESETS,
-    STROKE_WIDTH_PRESETS,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, GpuPowerPreference, LOG_MAX_KB_PRESETS,
+    LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref, STROKE_WIDTH_PRESETS,
+    SettingsCategory,
 };
 pub use shortcut::{
     HotkeyBinding, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers, ShortcutSlot,

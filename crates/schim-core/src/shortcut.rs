@@ -332,10 +332,7 @@ impl ShortcutSlot {
     pub fn is_global(self) -> bool {
         matches!(
             self,
-            Self::GlobalCapture
-                | Self::GlobalOcr
-                | Self::GlobalRecord
-                | Self::GlobalUnlockPins
+            Self::GlobalCapture | Self::GlobalOcr | Self::GlobalRecord | Self::GlobalUnlockPins
         )
     }
 
@@ -404,14 +401,8 @@ impl Default for ShortcutConfig {
                 ShortcutModifiers::CMD_SHIFT,
                 ShortcutKey::Char('A'),
             ),
-            global_ocr: HotkeyBinding::new(
-                ShortcutModifiers::CMD_SHIFT,
-                ShortcutKey::Char('O'),
-            ),
-            global_record: HotkeyBinding::new(
-                ShortcutModifiers::CMD_SHIFT,
-                ShortcutKey::Char('R'),
-            ),
+            global_ocr: HotkeyBinding::new(ShortcutModifiers::CMD_SHIFT, ShortcutKey::Char('O')),
+            global_record: HotkeyBinding::new(ShortcutModifiers::CMD_SHIFT, ShortcutKey::Char('R')),
             global_unlock_pins: HotkeyBinding::new(
                 ShortcutModifiers::CMD_SHIFT,
                 ShortcutKey::Char('U'),

@@ -7,24 +7,24 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    annotation::{drag_rect_handle, rect_8_handles},
     AnnotationNode, ColorFormat, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId,
     PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
     WindowRectInfo,
+    annotation::{drag_rect_handle, rect_8_handles},
 };
-use schim_pal::platform::default_clipboard;
 use schim_pal::RecordingFormat;
+use schim_pal::platform::default_clipboard;
 use schim_render::{
-    draw_capture_overlay, export_document_png, export_document_rgba, peniko, BaseLayer,
-    CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine, ToolbarButtonKind,
-    ToolbarLayout, WindowSurface,
+    BaseLayer, CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine,
+    ToolbarButtonKind, ToolbarLayout, WindowSurface, draw_capture_overlay, export_document_png,
+    export_document_rgba, peniko,
 };
 use winit::event::{ElementState, KeyEvent, MouseButton};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
 use crate::editor_helpers::{
-    commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node, ActiveImeEdit,
+    ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
 use crate::settings_window::key_event_to_binding;
@@ -54,11 +54,23 @@ pub enum SessionAction {
 #[derive(Debug, Clone)]
 enum DragMode {
     None,
-    Selecting { anchor: PointF },
-    ResizingSelection { handle: ControlHandleKind },
-    MovingSelection { last: PointF, before_crop: RectF },
-    OcrSelecting { anchor: PointF },
-    DrawingNode { node_id: NodeId, anchor: PointF },
+    Selecting {
+        anchor: PointF,
+    },
+    ResizingSelection {
+        handle: ControlHandleKind,
+    },
+    MovingSelection {
+        last: PointF,
+        before_crop: RectF,
+    },
+    OcrSelecting {
+        anchor: PointF,
+    },
+    DrawingNode {
+        node_id: NodeId,
+        anchor: PointF,
+    },
     DraggingHandle {
         node_id: NodeId,
         handle: ControlHandleKind,
@@ -443,8 +455,12 @@ impl CaptureSession {
                 if self.active_tool == ToolKind::Select {
                     if let Some(hit_id) = self.doc.select_at(pt, 7.0) {
                         if is_double_click {
-                            if let Some(AnnotationNode::Text { origin, content, font, .. }) =
-                                self.doc.get_node(hit_id).cloned()
+                            if let Some(AnnotationNode::Text {
+                                origin,
+                                content,
+                                font,
+                                ..
+                            }) = self.doc.get_node(hit_id).cloned()
                             {
                                 self.open_ime_at(Some(hit_id), origin, &content, font);
                                 return SessionAction::Redraw;
@@ -486,8 +502,12 @@ impl CaptureSession {
                 match self.active_tool {
                     ToolKind::Text => {
                         if let Some(hit_id) = self.doc.select_at(pt, 6.0) {
-                            if let Some(AnnotationNode::Text { origin, content, font, .. }) =
-                                self.doc.get_node(hit_id).cloned()
+                            if let Some(AnnotationNode::Text {
+                                origin,
+                                content,
+                                font,
+                                ..
+                            }) = self.doc.get_node(hit_id).cloned()
                             {
                                 self.open_ime_at(Some(hit_id), origin, &content, font);
                                 return SessionAction::Redraw;
@@ -923,7 +943,13 @@ impl CaptureSession {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        match export_document_rgba(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer)) {
+        match export_document_rgba(
+            gpu,
+            filters,
+            text_engine,
+            &mut self.doc,
+            Some(&self.base_layer),
+        ) {
             Ok(frame) => {
                 if let Err(e) = default_clipboard().copy_rgba_frame(&frame) {
                     tracing::error!(error = %e, "failed to copy screenshot to clipboard");
@@ -948,7 +974,13 @@ impl CaptureSession {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        match export_document_png(gpu, filters, text_engine, &mut self.doc, Some(&self.base_layer)) {
+        match export_document_png(
+            gpu,
+            filters,
+            text_engine,
+            &mut self.doc,
+            Some(&self.base_layer),
+        ) {
             Ok(png_bytes) => {
                 if let Err(e) = fs::create_dir_all(&self.save_dir) {
                     tracing::error!(error = %e, dir = %self.save_dir.display(), "mkdir failed");

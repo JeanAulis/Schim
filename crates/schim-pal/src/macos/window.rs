@@ -27,14 +27,17 @@ pub fn appkit_view_and_window(
         .map_err(|e| PalError::WindowFailed(e.to_string()))?;
     match handle.as_raw() {
         RawWindowHandle::AppKit(appkit) => {
-            let view: Retained<NSView> = unsafe { Retained::retain(appkit.ns_view.as_ptr().cast()) }
-                .ok_or_else(|| PalError::WindowFailed("failed to retain NSView".into()))?;
-            let ns_win = view
-                .window()
-                .ok_or_else(|| PalError::WindowFailed("NSView is not attached to NSWindow".into()))?;
+            let view: Retained<NSView> =
+                unsafe { Retained::retain(appkit.ns_view.as_ptr().cast()) }
+                    .ok_or_else(|| PalError::WindowFailed("failed to retain NSView".into()))?;
+            let ns_win = view.window().ok_or_else(|| {
+                PalError::WindowFailed("NSView is not attached to NSWindow".into())
+            })?;
             Ok((view, ns_win))
         }
-        _ => Err(PalError::WindowFailed("expected AppKit window handle".into())),
+        _ => Err(PalError::WindowFailed(
+            "expected AppKit window handle".into(),
+        )),
     }
 }
 

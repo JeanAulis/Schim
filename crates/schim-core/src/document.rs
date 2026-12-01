@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
+use crate::CoreError;
 use crate::annotation::{AnnotationNode, NodeId};
 use crate::color::ColorRgba;
 use crate::frame::{BaseFrameStore, RgbaFrame};
 use crate::geometry::{PhysicalRect, PointF, RectF};
 use crate::history::{DocOp, HistoryStack};
 use crate::ocr::OcrDocument;
-use crate::CoreError;
 
 pub type DocId = u64;
 

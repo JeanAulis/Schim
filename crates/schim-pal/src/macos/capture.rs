@@ -2,12 +2,12 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use block2::RcBlock;
-use objc2::rc::Retained;
 use objc2::AnyThread;
+use objc2::rc::Retained;
 use objc2_core_foundation::{
     CFDictionary, CFNumber, CFNumberType, CFRetained, CFString, CGPoint, CGRect, CGSize,
 };
@@ -41,7 +41,11 @@ impl MacScreenCapturer {
 
     /// Generates a clear synthetic Retina-scaled grid test pattern when Screen Recording TCC
     /// is unavailable in headless/CI environments so UI and GPU export pipelines stay verifiable.
-    pub fn synthetic_diagnostic_frame(width: u32, height: u32, scale_factor: f32) -> Arc<RgbaFrame> {
+    pub fn synthetic_diagnostic_frame(
+        width: u32,
+        height: u32,
+        scale_factor: f32,
+    ) -> Arc<RgbaFrame> {
         RgbaFrame::synthetic_diagnostic(width, height, scale_factor)
     }
 }
@@ -304,7 +308,9 @@ pub(crate) fn capture_sc_display_image(
     }
 
     rx.recv_timeout(Duration::from_secs(5))
-        .map_err(|_| PalError::CaptureFailed("timed out capturing display via SCScreenshotManager".into()))?
+        .map_err(|_| {
+            PalError::CaptureFailed("timed out capturing display via SCScreenshotManager".into())
+        })?
         .map_err(PalError::CaptureFailed)
 }
 
@@ -362,11 +368,7 @@ pub fn cg_image_to_rgba_frame(img: &CGImage, scale_factor: f32) -> Result<RgbaFr
 
 fn dict_value<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<*const c_void> {
     let ptr = unsafe { dict.value((key as *const CFString).cast::<c_void>()) };
-    if ptr.is_null() {
-        None
-    } else {
-        Some(ptr)
-    }
+    if ptr.is_null() { None } else { Some(ptr) }
 }
 
 fn dict_i32(dict: &CFDictionary, key: &CFString) -> Option<i32> {
@@ -428,10 +430,9 @@ mod tests {
         let mut src = vec![0u8; 2 * 2 * 4];
         let cs = CGColorSpace::new_device_rgb().unwrap();
         let info = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
-        let ctx = unsafe {
-            CGBitmapContextCreate(src.as_mut_ptr().cast(), 2, 2, 8, 8, Some(&cs), info)
-        }
-        .unwrap();
+        let ctx =
+            unsafe { CGBitmapContextCreate(src.as_mut_ptr().cast(), 2, 2, 8, 8, Some(&cs), info) }
+                .unwrap();
         CGContext::set_rgb_fill_color(Some(&ctx), 1.0, 0.0, 0.0, 1.0);
         CGContext::fill_rect(
             Some(&ctx),

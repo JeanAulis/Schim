@@ -1,8 +1,8 @@
 //! Floating invisible-to-capture Recording HUD and ScreenCaptureKit/GIF session controller.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,8 +10,8 @@ use schim_core::{DisplayId, LogicalRect, MonitorInfo, PointF};
 use schim_pal::platform::{configure_capture_overlay_window, default_clipboard, default_recorder};
 use schim_pal::{MediaRecorder, RecordingConfig, RecordingFormat};
 use schim_render::{
-    draw_recording_hud, peniko, GpuContext, HudButtonKind, HudLayout, RecordingHudView, Scene,
-    TextEngine, WindowSurface,
+    GpuContext, HudButtonKind, HudLayout, RecordingHudView, Scene, TextEngine, WindowSurface,
+    draw_recording_hud, peniko,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, MouseButton};
@@ -197,7 +197,11 @@ impl RecordingSession {
         self.cursor_view = PointF::new((phys_x / s) as f32, (phys_y / s) as f32);
     }
 
-    pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> RecordingHudOutcome {
+    pub fn on_mouse_input(
+        &mut self,
+        state: ElementState,
+        button: MouseButton,
+    ) -> RecordingHudOutcome {
         if button != MouseButton::Left || state != ElementState::Pressed {
             return RecordingHudOutcome::None;
         }

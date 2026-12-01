@@ -97,13 +97,8 @@ impl<W: Write> GifEncoder<W> {
             indices.push(nq.index_of(px) as u8);
         }
 
-        let mut frame = gif::Frame::from_palette_pixels(
-            self.width,
-            self.height,
-            indices,
-            palette,
-            None,
-        );
+        let mut frame =
+            gif::Frame::from_palette_pixels(self.width, self.height, indices, palette, None);
         frame.delay = delay_cs.unwrap_or(self.default_delay_cs).max(2);
         self.encoder.write_frame(&frame)?;
         Ok(())

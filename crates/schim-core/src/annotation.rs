@@ -210,9 +210,12 @@ impl AnnotationNode {
             Self::Highlighter { points, width, .. } => {
                 points_bounds(points.iter().copied()).expanded(*width * 0.5)
             }
-            Self::StepCounter { center, radius, .. } => {
-                RectF::new(center.x - radius, center.y - radius, radius * 2.0, radius * 2.0)
-            }
+            Self::StepCounter { center, radius, .. } => RectF::new(
+                center.x - radius,
+                center.y - radius,
+                radius * 2.0,
+                radius * 2.0,
+            ),
             Self::Mosaic { region, .. } | Self::Blur { region, .. } => match region {
                 FilterRegion::Rect(r) => r.normalized(),
                 FilterRegion::Brush { points, radius } => {
@@ -227,8 +230,15 @@ impl AnnotationNode {
                 ..
             } => {
                 let lines = content.split('\n').collect::<Vec<_>>();
-                let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(1);
-                let est_w = box_width.unwrap_or((max_chars as f32) * font.font_size * 0.65).max(32.0);
+                let max_chars = lines
+                    .iter()
+                    .map(|l| l.chars().count())
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
+                let est_w = box_width
+                    .unwrap_or((max_chars as f32) * font.font_size * 0.65)
+                    .max(32.0);
                 let est_h = (lines.len().max(1) as f32) * font.font_size * 1.3;
                 RectF::new(origin.x, origin.y, est_w, est_h)
             }
@@ -238,9 +248,7 @@ impl AnnotationNode {
     pub fn hit_test_node(&self, pt: PointF, tolerance: f32) -> bool {
         let tol = tolerance.max(4.0);
         match self {
-            Self::Rect {
-                bounds, style, ..
-            } => {
+            Self::Rect { bounds, style, .. } => {
                 let r = bounds.normalized();
                 if style.fill_color.is_some() {
                     return r.expanded(tol).contains(pt);
@@ -298,9 +306,7 @@ impl AnnotationNode {
             Self::Highlighter { points, width, .. } => {
                 polyline_hit_test(points.iter().copied(), pt, tol + *width * 0.5)
             }
-            Self::StepCounter { center, radius, .. } => {
-                pt.distance_to(*center) <= *radius + tol
-            }
+            Self::StepCounter { center, radius, .. } => pt.distance_to(*center) <= *radius + tol,
             Self::Mosaic { region, .. } | Self::Blur { region, .. } => match region {
                 FilterRegion::Rect(r) => r.normalized().expanded(tol).contains(pt),
                 FilterRegion::Brush { points, radius } => {

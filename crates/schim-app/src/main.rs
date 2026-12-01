@@ -22,22 +22,21 @@ use config::{AppConfig, BootSnapshot};
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
-    i18n, AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF,
-    RecordingFormatPref, RectF, RgbaFrame, SchimDocument, ShortcutError,
-    ShortcutSlot, StrokeFillStyle, TextStyle,
+    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF, RecordingFormatPref,
+    RectF, RgbaFrame, SchimDocument, ShortcutError, ShortcutSlot, StrokeFillStyle, TextStyle, i18n,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
-    choose_directory_dialog, configure_capture_overlay_window, default_capturer,
-    default_clipboard, has_screen_capture_permission, open_file_in_default_app,
-    open_screen_recording_settings, release_free_heap_memory, PlatformGlobalHotkeys,
-    PlatformStatusBar,
+    PlatformGlobalHotkeys, PlatformStatusBar, choose_directory_dialog,
+    configure_capture_overlay_window, default_capturer, default_clipboard,
+    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+    release_free_heap_memory,
 };
 use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
-    export_document_png, export_document_rgba, set_preferred_gpu_power, DirectoryTarget,
-    FilterPipelineCache, GpuContext, TextEngine,
+    DirectoryTarget, FilterPipelineCache, GpuContext, TextEngine, export_document_png,
+    export_document_rgba, set_preferred_gpu_power,
 };
 use settings_window::{SettingsOutcome, SettingsWindow};
 use winit::application::ApplicationHandler;
@@ -205,7 +204,9 @@ impl SchimApp {
         let captured = match self.capturer.capture_all_displays() {
             Ok(frames) => frames,
             Err(PalError::PermissionDenied("Screen Recording")) => {
-                tracing::warn!("Screen Recording TCC permission not granted; opening System Settings");
+                tracing::warn!(
+                    "Screen Recording TCC permission not granted; opening System Settings"
+                );
                 open_screen_recording_settings();
                 return;
             }
@@ -903,12 +904,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         );
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
-                        action = session.on_key_input(
-                            &event,
-                            &gpu,
-                            filters,
-                            &mut self.text_engine,
-                        );
+                        action = session.on_key_input(&event, &gpu, filters, &mut self.text_engine);
                     }
                     WindowEvent::CloseRequested => {
                         action = SessionAction::CloseAll;
@@ -975,21 +971,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         outcome = pin.on_mouse_wheel(delta);
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
-                        outcome = pin.on_mouse_input(
-                            state,
-                            button,
-                            &gpu,
-                            filters,
-                            &mut self.text_engine,
-                        );
+                        outcome =
+                            pin.on_mouse_input(state, button, &gpu, filters, &mut self.text_engine);
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
-                        outcome = pin.on_key_input(
-                            &event,
-                            &gpu,
-                            filters,
-                            &mut self.text_engine,
-                        );
+                        outcome = pin.on_key_input(&event, &gpu, filters, &mut self.text_engine);
                     }
                     WindowEvent::CloseRequested => {
                         outcome = PinEventOutcome::CloseSelf;
@@ -1118,9 +1104,14 @@ fn run_self_test() -> Result<(), String> {
         },
         box_width: None,
     });
-    let rendered_ocr_frame =
-        export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc, None)
-            .map_err(|e| e.to_string())?;
+    let rendered_ocr_frame = export_document_rgba(
+        &gpu,
+        &mut filters,
+        &mut text_engine,
+        &mut ocr_test_doc,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
     // Same path as the app: Vision runs in a `--ocr-worker` child process.
     let ocr_doc = ocr_worker::provider()
         .recognize(&rendered_ocr_frame, &OcrHints::default())

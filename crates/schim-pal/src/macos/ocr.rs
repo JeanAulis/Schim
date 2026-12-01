@@ -2,8 +2,8 @@
 
 use std::ffi::c_void;
 
-use objc2::rc::Retained;
 use objc2::AnyThread;
+use objc2::rc::Retained;
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImage, CGImageAlphaInfo,
@@ -51,7 +51,11 @@ fn recognize_in_pool(frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument,
     let supported: Vec<String> = unsafe {
         request
             .supportedRecognitionLanguagesAndReturnError()
-            .map(|arr| (0..arr.count()).map(|i| arr.objectAtIndex(i).to_string()).collect())
+            .map(|arr| {
+                (0..arr.count())
+                    .map(|i| arr.objectAtIndex(i).to_string())
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let requested = if hints.language_codes.is_empty() {
@@ -79,8 +83,7 @@ fn recognize_in_pool(frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument,
         )
     };
 
-    let base_req: Retained<VNRequest> =
-        Retained::into_super(Retained::into_super(request.clone()));
+    let base_req: Retained<VNRequest> = Retained::into_super(Retained::into_super(request.clone()));
     let requests = NSArray::from_retained_slice(&[base_req]);
     handler
         .performRequests_error(&requests)
@@ -137,9 +140,8 @@ fn recognize_in_pool(frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument,
 
 /// Converts a straight RGBA8 `RgbaFrame` into a CoreGraphics `CGImage` for Vision analysis.
 pub fn rgba_frame_to_cg_image(frame: &RgbaFrame) -> Result<CFRetained<CGImage>, PalError> {
-    let cs = CGColorSpace::new_device_rgb().ok_or_else(|| {
-        PalError::OcrFailed("CGColorSpaceCreateDeviceRGB returned null".into())
-    })?;
+    let cs = CGColorSpace::new_device_rgb()
+        .ok_or_else(|| PalError::OcrFailed("CGColorSpaceCreateDeviceRGB returned null".into()))?;
     let mut premul = frame.data.clone();
     for px in premul.chunks_exact_mut(4) {
         if px[3] < 255 {
@@ -264,7 +266,15 @@ mod tests {
         let cs = CGColorSpace::new_device_rgb().unwrap();
         let info = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
         let ctx = unsafe {
-            CGBitmapContextCreate(buf.as_mut_ptr().cast(), w as usize, h as usize, 8, (w * 4) as usize, Some(&cs), info)
+            CGBitmapContextCreate(
+                buf.as_mut_ptr().cast(),
+                w as usize,
+                h as usize,
+                8,
+                (w * 4) as usize,
+                Some(&cs),
+                info,
+            )
         }
         .unwrap();
 

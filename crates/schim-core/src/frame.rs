@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use crate::CoreError;
 use crate::color::ColorRgba;
 use crate::geometry::PhysicalRect;
-use crate::CoreError;
 
 /// Tightly packed top-left origin RGBA8 image frame.
 #[derive(Debug, Clone, PartialEq)]

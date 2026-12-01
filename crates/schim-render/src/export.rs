@@ -2,13 +2,13 @@
 
 use schim_core::{PhysicalRect, RectF, RgbaFrame, SchimDocument};
 use vello::kurbo::Affine;
-use vello::{wgpu, Scene};
+use vello::{Scene, wgpu};
 
+use crate::RenderError;
 use crate::canvas::draw_annotations;
 use crate::context::{BaseDraw, BaseLayer, GpuContext};
 use crate::filters::FilterPipelineCache;
 use crate::text::TextEngine;
-use crate::RenderError;
 
 fn layer_covers(layer: &BaseLayer, r: PhysicalRect) -> bool {
     let (ox, oy) = (layer.origin().0 as i32, layer.origin().1 as i32);

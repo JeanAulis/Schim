@@ -5,14 +5,14 @@ use schim_core::{
     AnnotationNode, ColorFormat, ColorRgba, NodeId, PointF, RectF, RgbaFrame, SchimDocument,
     ToolKind, WindowRectInfo,
 };
+use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Circle, Ellipse, Join, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
-use vello::Scene;
 
 use crate::filters::{FilterImage, ResolvedFilters};
 use crate::overlays::draw_ocr_overlay;
 use crate::text::TextEngine;
-use crate::toolbar::{draw_capture_toolbar, ToolbarLayout, ToolbarState};
+use crate::toolbar::{ToolbarLayout, ToolbarState, draw_capture_toolbar};
 
 /// View parameters passed by the capture overlay window each frame.
 pub struct CaptureOverlayView<'a> {
@@ -206,7 +206,10 @@ fn draw_single_node(
             color,
             ..
         } => {
-            let c = Circle::new((f64::from(center.x), f64::from(center.y)), f64::from(*radius));
+            let c = Circle::new(
+                (f64::from(center.x), f64::from(center.y)),
+                f64::from(*radius),
+            );
             scene.fill(Fill::NonZero, base_transform, to_peniko(*color), None, &c);
             scene.stroke(&Stroke::new(2.0), base_transform, Color::WHITE, None, &c);
             let label = index.to_string();
@@ -474,7 +477,9 @@ pub fn draw_capture_overlay(
         );
 
         if view.selection_rect.is_some() {
-            for h in schim_core::annotation::rect_8_handles(RectF::new(clamped_x0, clamped_y0, cw, ch)) {
+            for h in
+                schim_core::annotation::rect_8_handles(RectF::new(clamped_x0, clamped_y0, cw, ch))
+            {
                 let c = Circle::new((f64::from(h.position.x), f64::from(h.position.y)), 4.0);
                 scene.fill(Fill::NonZero, logical_to_phys, Color::WHITE, None, &c);
                 scene.stroke(&Stroke::new(1.5), logical_to_phys, accent, None, &c);
@@ -546,7 +551,13 @@ pub fn draw_capture_overlay(
                 view.ocr_mode,
                 Some(view.cursor_logical),
             );
-            return draw_capture_toolbar(scene, (vw, vh), sel.normalized(), &state, logical_to_phys);
+            return draw_capture_toolbar(
+                scene,
+                (vw, vh),
+                sel.normalized(),
+                &state,
+                logical_to_phys,
+            );
         }
     }
 
@@ -635,7 +646,13 @@ fn draw_loupe(
         f64::from(info_y + 14.0),
         3.0,
     );
-    scene.fill(Fill::NonZero, logical_to_phys, to_peniko(center_color), None, &swatch);
+    scene.fill(
+        Fill::NonZero,
+        logical_to_phys,
+        to_peniko(center_color),
+        None,
+        &swatch,
+    );
     let formatted = view.color_format.format(center_color);
     text_engine.draw_text(
         scene,

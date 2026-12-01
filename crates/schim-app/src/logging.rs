@@ -5,7 +5,7 @@ use std::fmt::{self, Write as FmtWrite};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use schim_core::{LogEntry, LogLevel};
@@ -54,8 +54,10 @@ impl LogHub {
     fn apply_config(&self, cfg: &LogConfig) {
         self.level.store(cfg.level as u8, Ordering::Relaxed);
         self.file_enabled.store(cfg.file_enabled, Ordering::Relaxed);
-        self.max_file_bytes
-            .store((cfg.max_file_size_kb as usize).max(64) * 1024, Ordering::Relaxed);
+        self.max_file_bytes.store(
+            (cfg.max_file_size_kb as usize).max(64) * 1024,
+            Ordering::Relaxed,
+        );
         if let Ok(mut guard) = self.inner.lock() {
             if guard.log_dir != cfg.directory || !cfg.file_enabled {
                 guard.log_dir = cfg.directory.clone();
@@ -81,7 +83,10 @@ impl LogHub {
     fn record(&self, level: LogLevel, target: &str, message: String) {
         let message = truncate_utf8(message, MAX_MSG_BYTES);
         let timestamp = local_timestamp_now();
-        let line = format!("{timestamp} [{}] {target}: {message}\n", level.short_badge());
+        let line = format!(
+            "{timestamp} [{}] {target}: {message}\n",
+            level.short_badge()
+        );
         let _ = std::io::stderr().write_all(line.as_bytes());
 
         let write_file = self.file_enabled.load(Ordering::Relaxed);
@@ -257,7 +262,9 @@ fn truncate_utf8(mut s: String, max_bytes: usize) -> String {
 pub fn init(cfg: &LogConfig) {
     let hub = HUB.get_or_init(|| LogHub::new(cfg));
     hub.apply_config(cfg);
-    let _ = tracing_subscriber::registry().with(SchimLogLayer).try_init();
+    let _ = tracing_subscriber::registry()
+        .with(SchimLogLayer)
+        .try_init();
 }
 
 pub fn apply_config(cfg: &LogConfig) {

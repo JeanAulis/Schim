@@ -42,9 +42,9 @@ impl TextEngine {
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, 1.0, true);
-        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(
-            UI_FONT_STACK,
-        ))));
+        builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
+            Cow::Borrowed(UI_FONT_STACK),
+        )));
         builder.push_default(StyleProperty::FontSize(font_size.max(8.0)));
         builder.push_default(StyleProperty::Brush([color.r, color.g, color.b, color.a]));
         let mut layout = builder.build(text);
@@ -76,7 +76,8 @@ impl TextEngine {
             return;
         }
         let layout = self.build_layout(text, font_size, color, max_width);
-        let transform = base_transform * Affine::translate((f64::from(origin.x), f64::from(origin.y)));
+        let transform =
+            base_transform * Affine::translate((f64::from(origin.x), f64::from(origin.y)));
 
         for line in layout.lines() {
             for item in line.items() {

@@ -203,7 +203,11 @@ mod tests {
         assert_eq!(done.crop, PhysicalRect::new(40, 20, 100, 40));
         let ocr = done.result.unwrap();
         let rect = ocr.lines[0].quad.bounding_rect();
-        assert_eq!((rect.x, rect.y), (21.0, 12.0), "quads move into document space");
+        assert_eq!(
+            (rect.x, rect.y),
+            (21.0, 12.0),
+            "quads move into document space"
+        );
     }
 
     #[test]
