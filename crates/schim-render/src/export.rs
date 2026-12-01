@@ -31,6 +31,17 @@ pub fn export_document_rgba(
     doc: &mut SchimDocument,
     base: Option<&BaseLayer>,
 ) -> Result<RgbaFrame, RenderError> {
+    // Nothing to composite: a CPU crop is cheaper than a GPU round trip, as long as the full
+    // frame is already resident (a compressed pin is better served by its GPU layer).
+    if doc.annotations.is_empty() && !doc.base_frame.is_compressed() {
+        let full_frame = doc
+            .ensure_base_frame()
+            .map_err(|e| RenderError::Export(e.to_string()))?;
+        return full_frame
+            .crop(doc.crop_rect)
+            .map_err(|e| RenderError::Export(e.to_string()));
+    }
+
     let temp_layer;
     let (layer, is_temp, crop) = match base {
         // The window's layer already holds every pixel we need: no CPU frame access, so a

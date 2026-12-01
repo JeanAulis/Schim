@@ -104,7 +104,7 @@ struct SchimApp {
     open_settings_on_start: bool,
     gpu: Option<Arc<GpuContext>>,
     filters: Option<FilterPipelineCache>,
-    text_engine: TextEngine,
+    text_engine: std::cell::LazyCell<TextEngine>,
     tray: Option<PlatformStatusBar>,
     hotkeys: Option<PlatformGlobalHotkeys>,
     hotkey_conflicts: Vec<ShortcutSlot>,
@@ -130,7 +130,7 @@ impl SchimApp {
             open_settings_on_start,
             gpu: None,
             filters: None,
-            text_engine: TextEngine::new(),
+            text_engine: std::cell::LazyCell::new(TextEngine::new),
             tray: None,
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
@@ -160,7 +160,7 @@ impl SchimApp {
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
             Err(e) => {
-                tracing::error!(error = %e, "failed to initialize Metal GPU context");
+                tracing::error!(error = %e, "failed to initialize GPU context");
                 return;
             }
         };
@@ -182,7 +182,7 @@ impl SchimApp {
                 return;
             }
             Err(e) => {
-                tracing::error!(error = %e, "ScreenCaptureKit capture failed");
+                tracing::error!(error = %e, "display capture failed");
                 return;
             }
         };
@@ -215,7 +215,7 @@ impl SchimApp {
             };
 
             if let Err(e) = configure_capture_overlay_window(&*window, Some(monitor.logical_rect)) {
-                tracing::error!(error = %e, "failed to configure AppKit overlay panel");
+                tracing::error!(error = %e, "failed to configure capture overlay");
             }
 
             let doc_id = self.next_doc_id;
@@ -292,10 +292,15 @@ impl SchimApp {
         if let Some(filters) = &mut self.filters {
             filters.clear();
         }
+        // Windows drops the whole device in `about_to_wait` instead, so rebuilding the
+        // renderer here would be wasted work.
+        #[cfg(not(target_os = "windows"))]
         match gpu.release_idle_memory() {
             Ok(took) => tracing::debug!(ms = took.as_millis() as u64, "released idle GPU memory"),
             Err(e) => tracing::warn!(error = %e, "failed to release idle GPU memory"),
         }
+        #[cfg(target_os = "windows")]
+        let _ = gpu;
         let heap = release_free_heap_memory();
         tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
     }
@@ -539,9 +544,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     open_screen_recording_settings();
                 } else {
                     tracing::info!(
-                        capture = %self.config.shortcuts.global_capture.display_macos(),
-                        ocr = %self.config.shortcuts.global_ocr.display_macos(),
-                        record = %self.config.shortcuts.global_record.display_macos(),
+                        capture = %self.config.shortcuts.global_capture.display_platform(),
+                        ocr = %self.config.shortcuts.global_ocr.display_platform(),
+                        record = %self.config.shortcuts.global_record.display_platform(),
                         "Screen Recording permission granted"
                     );
                 }
@@ -554,6 +559,20 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.config.save_best_effort();
                 event_loop.exit();
             }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if self.gpu.is_some()
+            && self.capture_sessions.is_empty()
+            && self.pins.is_empty()
+            && self.settings_win.is_none()
+            && self.recording.is_none()
+        {
+            self.filters = None;
+            self.gpu = None;
+            self.text_engine = std::cell::LazyCell::new(TextEngine::new);
         }
     }
 
@@ -827,7 +846,7 @@ fn run_self_test() -> Result<(), String> {
     let (capture_source, test_frame) = if has_tcc {
         match capturer.capture_all_displays() {
             Ok(mut frames) if !frames.is_empty() => {
-                ("ScreenCaptureKit (live)", frames.remove(0).frame)
+                ("native screen capture (live)", frames.remove(0).frame)
             }
             _ => (
                 "synthetic-fallback",
