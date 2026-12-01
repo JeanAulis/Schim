@@ -3,6 +3,7 @@
 mod capture;
 mod clipboard;
 mod hotkey;
+mod icon;
 mod ime;
 mod tray;
 mod window;

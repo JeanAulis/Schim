@@ -8,19 +8,55 @@ use windows_sys::{
     core::w,
 };
 
+use super::icon::{OwnedIcon, TrayIconKey, tray_icon};
 use super::window::HiddenWindow;
 use crate::{PalError, SystemAction};
 
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 
-fn notify(hwnd: HWND, command: u32) -> bool {
+/// The glyph currently in the notification area and what it was built for.
+struct TrayIcon {
+    key: TrayIconKey,
+    icon: Option<OwnedIcon>,
+}
+
+impl TrayIcon {
+    fn new(hwnd: HWND) -> Self {
+        let key = TrayIconKey::current(hwnd);
+        Self {
+            key,
+            icon: tray_icon(key),
+        }
+    }
+
+    fn handle(&self) -> HICON {
+        match &self.icon {
+            Some(icon) => icon.handle(),
+            None => unsafe { LoadIconW(null_mut(), IDI_APPLICATION) },
+        }
+    }
+
+    /// Rebuilds the glyph after a taskbar theme or DPI change. Returns whether it changed.
+    fn refresh(&mut self, hwnd: HWND) -> bool {
+        let key = TrayIconKey::current(hwnd);
+        if key == self.key {
+            return false;
+        }
+        self.key = key;
+        self.icon = tray_icon(key);
+        true
+    }
+}
+
+/// The shell copies `icon`, so the caller may replace or destroy it afterwards.
+fn notify(hwnd: HWND, command: u32, icon: HICON) -> bool {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: TRAY_MESSAGE,
-        hIcon: unsafe { LoadIconW(null_mut(), IDI_APPLICATION) },
+        hIcon: icon,
         ..Default::default()
     };
     let mut tip = [0; 128];
@@ -83,6 +119,7 @@ fn select_action(hwnd: HWND, shortcuts: &ShortcutConfig) -> Option<SystemAction>
 pub struct WindowsStatusBar {
     window: HiddenWindow,
     shortcuts: Rc<RefCell<ShortcutConfig>>,
+    icon: Rc<RefCell<TrayIcon>>,
 }
 
 impl WindowsStatusBar {
@@ -93,11 +130,25 @@ impl WindowsStatusBar {
         let mut window = HiddenWindow::new()?;
         let shortcuts = Rc::new(RefCell::new(shortcuts.clone()));
         let current = Rc::clone(&shortcuts);
+        let icon = Rc::new(RefCell::new(TrayIcon::new(window.hwnd)));
+        let listener_icon = Rc::clone(&icon);
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         window.listen(move |hwnd, msg, _, event| {
             if msg == taskbar_created && msg != 0 {
-                notify(hwnd, NIM_ADD);
+                // Explorer restarted, possibly with a new DPI or theme.
+                let mut icon = listener_icon.borrow_mut();
+                icon.refresh(hwnd);
+                notify(hwnd, NIM_ADD, icon.handle());
                 return Some(0);
+            }
+            if matches!(msg, WM_SETTINGCHANGE | WM_DPICHANGED | WM_DISPLAYCHANGE) {
+                // Light/dark switches arrive as WM_SETTINGCHANGE("ImmersiveColorSet"); the
+                // check is cheap, so any of these just re-evaluates. Default handling still runs.
+                let mut icon = listener_icon.borrow_mut();
+                if icon.refresh(hwnd) {
+                    notify(hwnd, NIM_MODIFY, icon.handle());
+                }
+                return None;
             }
             if msg != TRAY_MESSAGE {
                 return None;
@@ -114,12 +165,16 @@ impl WindowsStatusBar {
             }
             Some(0)
         })?;
-        if !notify(window.hwnd, NIM_ADD) {
+        if !notify(window.hwnd, NIM_ADD, icon.borrow().handle()) {
             return Err(PalError::WindowFailed(
                 "Shell_NotifyIconW(NIM_ADD) failed".into(),
             ));
         }
-        Ok(Self { window, shortcuts })
+        Ok(Self {
+            window,
+            shortcuts,
+            icon,
+        })
     }
 
     pub fn update_shortcuts(&self, shortcuts: &ShortcutConfig) {
@@ -129,6 +184,6 @@ impl WindowsStatusBar {
 
 impl Drop for WindowsStatusBar {
     fn drop(&mut self) {
-        notify(self.window.hwnd, NIM_DELETE);
+        notify(self.window.hwnd, NIM_DELETE, self.icon.borrow().handle());
     }
 }

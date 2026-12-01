@@ -215,6 +215,9 @@ pub fn place_and_configure_pin_window(
 
 pub fn focus_regular_window(window: &impl HasWindowHandle) -> Result<(), PalError> {
     let hwnd = hwnd(window)?;
+    // Regular windows (settings) get a title bar and a taskbar button; winit leaves both on
+    // the generic application icon.
+    super::icon::apply_app_icon(hwnd);
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);

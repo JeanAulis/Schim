@@ -11,6 +11,7 @@
 | 单次截图与窗口吸附 | 通过 GDI 按显示器依次抓取，在原缓冲区将 BGRX 转为 RGBA。DWM 窗口边界按显示器裁剪后换算到逻辑坐标。 |
 | 贴图与剪贴板 | 支持置顶、透明度和点击穿透。截图写入 `CF_DIBV5`，文本写入 `CF_UNICODETEXT`，已有 PNG 字节可直接写入注册的 PNG 格式。 |
 | 快捷键与托盘 | 通过 `RegisterHotKey` 和 `Shell_NotifyIconW` 接入 winit 的消息循环。截图和解除穿透的快捷键支持热重载。 |
+| 图标 | `build.rs` 用纯 Rust 把 `assets/icons/Schim.ico` 转成 `.res` 交给链接器，exe 带应用图标，不依赖 `rc.exe`。托盘图标为单色字形，按任务栏深浅色和 DPI 选择白色或黑色版本，切换主题后自动更新。设置窗口的标题栏和任务栏按钮使用应用图标。 |
 | 文字标注 | 使用原生 Unicode EDIT 子窗口接收多行文本及系统输入法。 |
 | OCR | 待接入 WinRT `Windows.Media.Ocr`。 |
 | 录屏 | 待接入 Windows Graphics Capture、Media Foundation、WASAPI 和 GIF 编码。 |
