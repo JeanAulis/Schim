@@ -29,104 +29,110 @@ impl MacVisionOcr {
 
 impl OcrProvider for MacVisionOcr {
     fn recognize(&self, frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument, PalError> {
-        let cg_img = rgba_frame_to_cg_image(frame)?;
-        let request = unsafe { VNRecognizeTextRequest::init(VNRecognizeTextRequest::alloc()) };
-
-        request.setRecognitionLevel(if hints.accurate {
-            VNRequestTextRecognitionLevel::Accurate
-        } else {
-            VNRequestTextRecognitionLevel::Fast
-        });
-        request.setUsesLanguageCorrection(true);
-        request.setAutomaticallyDetectsLanguage(true);
-
-        // Filter requested ISO language tags against languages supported by this macOS Vision revision.
-        let supported: Vec<String> = unsafe {
-            request
-                .supportedRecognitionLanguagesAndReturnError()
-                .map(|arr| (0..arr.count()).map(|i| arr.objectAtIndex(i).to_string()).collect())
-                .unwrap_or_default()
-        };
-        let requested = if hints.language_codes.is_empty() {
-            vec!["zh-Hans".into(), "zh-Hant".into(), "en-US".into()]
-        } else {
-            hints.language_codes.clone()
-        };
-        let selected: Vec<Retained<NSString>> = requested
-            .iter()
-            .filter(|lang| supported.is_empty() || supported.iter().any(|s| s == *lang))
-            .map(|s| NSString::from_str(s))
-            .collect();
-        if !selected.is_empty() {
-            let lang_arr = NSArray::from_retained_slice(&selected);
-            request.setRecognitionLanguages(&lang_arr);
-        }
-
-        let empty_opts: Retained<NSDictionary<VNImageOption, objc2::runtime::AnyObject>> =
-            NSDictionary::new();
-        let handler = unsafe {
-            VNImageRequestHandler::initWithCGImage_options(
-                VNImageRequestHandler::alloc(),
-                &cg_img,
-                &empty_opts,
-            )
-        };
-
-        let base_req: Retained<VNRequest> =
-            Retained::into_super(Retained::into_super(request.clone()));
-        let requests = NSArray::from_retained_slice(&[base_req]);
-        handler
-            .performRequests_error(&requests)
-            .map_err(|e| PalError::OcrFailed(e.localizedDescription().to_string()))?;
-
-        let log_w = frame.width as f32 / frame.scale_factor.max(0.1);
-        let log_h = frame.height as f32 / frame.scale_factor.max(0.1);
-        let mut lines = Vec::new();
-
-        if let Some(results) = request.results() {
-            for i in 0..results.count() {
-                let obs: Retained<VNRecognizedTextObservation> = results.objectAtIndex(i);
-                let candidates = obs.topCandidates(1);
-                if candidates.count() == 0 {
-                    continue;
-                }
-                let best = candidates.objectAtIndex(0);
-                let text = best.string().to_string();
-                if text.trim().is_empty() {
-                    continue;
-                }
-                let confidence = best.confidence();
-
-                // Vision normalized boundingBox has bottom-left origin; flip Y to top-left logical.
-                let bbox = unsafe { obs.boundingBox() };
-                let x = (bbox.origin.x as f32) * log_w;
-                let w = (bbox.size.width as f32) * log_w;
-                let h = (bbox.size.height as f32) * log_h;
-                let y = (1.0 - (bbox.origin.y as f32) - (bbox.size.height as f32)) * log_h;
-                let line_rect = RectF::new(x, y, w.max(1.0), h.max(1.0));
-                let words = build_proportional_words(&text, line_rect);
-
-                lines.push(OcrLine {
-                    text,
-                    quad: OcrQuad::from_rect(line_rect),
-                    confidence,
-                    words,
-                });
-            }
-        }
-
-        // Sort reading order top-to-bottom, left-to-right.
-        lines.sort_by(|a, b| {
-            let ra = a.quad.bounding_rect();
-            let rb = b.quad.bounding_rect();
-            ra.y.total_cmp(&rb.y).then_with(|| ra.x.total_cmp(&rb.x))
-        });
-
-        Ok(OcrDocument {
-            lines,
-            language_tags: requested,
-        })
+        // Vision hands back autoreleased results; drain them here, since the OCR worker
+        // process has no AppKit event loop to do it.
+        objc2::rc::autoreleasepool(|_| recognize_in_pool(frame, hints))
     }
+}
+
+fn recognize_in_pool(frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument, PalError> {
+    let cg_img = rgba_frame_to_cg_image(frame)?;
+    let request = unsafe { VNRecognizeTextRequest::init(VNRecognizeTextRequest::alloc()) };
+
+    request.setRecognitionLevel(if hints.accurate {
+        VNRequestTextRecognitionLevel::Accurate
+    } else {
+        VNRequestTextRecognitionLevel::Fast
+    });
+    request.setUsesLanguageCorrection(true);
+    request.setAutomaticallyDetectsLanguage(true);
+
+    // Filter requested ISO language tags against languages supported by this macOS Vision revision.
+    let supported: Vec<String> = unsafe {
+        request
+            .supportedRecognitionLanguagesAndReturnError()
+            .map(|arr| (0..arr.count()).map(|i| arr.objectAtIndex(i).to_string()).collect())
+            .unwrap_or_default()
+    };
+    let requested = if hints.language_codes.is_empty() {
+        vec!["zh-Hans".into(), "zh-Hant".into(), "en-US".into()]
+    } else {
+        hints.language_codes.clone()
+    };
+    let selected: Vec<Retained<NSString>> = requested
+        .iter()
+        .filter(|lang| supported.is_empty() || supported.iter().any(|s| s == *lang))
+        .map(|s| NSString::from_str(s))
+        .collect();
+    if !selected.is_empty() {
+        let lang_arr = NSArray::from_retained_slice(&selected);
+        request.setRecognitionLanguages(&lang_arr);
+    }
+
+    let empty_opts: Retained<NSDictionary<VNImageOption, objc2::runtime::AnyObject>> =
+        NSDictionary::new();
+    let handler = unsafe {
+        VNImageRequestHandler::initWithCGImage_options(
+            VNImageRequestHandler::alloc(),
+            &cg_img,
+            &empty_opts,
+        )
+    };
+
+    let base_req: Retained<VNRequest> =
+        Retained::into_super(Retained::into_super(request.clone()));
+    let requests = NSArray::from_retained_slice(&[base_req]);
+    handler
+        .performRequests_error(&requests)
+        .map_err(|e| PalError::OcrFailed(e.localizedDescription().to_string()))?;
+
+    let log_w = frame.width as f32 / frame.scale_factor.max(0.1);
+    let log_h = frame.height as f32 / frame.scale_factor.max(0.1);
+    let mut lines = Vec::new();
+
+    if let Some(results) = request.results() {
+        for i in 0..results.count() {
+            let obs: Retained<VNRecognizedTextObservation> = results.objectAtIndex(i);
+            let candidates = obs.topCandidates(1);
+            if candidates.count() == 0 {
+                continue;
+            }
+            let best = candidates.objectAtIndex(0);
+            let text = best.string().to_string();
+            if text.trim().is_empty() {
+                continue;
+            }
+            let confidence = best.confidence();
+
+            // Vision normalized boundingBox has bottom-left origin; flip Y to top-left logical.
+            let bbox = unsafe { obs.boundingBox() };
+            let x = (bbox.origin.x as f32) * log_w;
+            let w = (bbox.size.width as f32) * log_w;
+            let h = (bbox.size.height as f32) * log_h;
+            let y = (1.0 - (bbox.origin.y as f32) - (bbox.size.height as f32)) * log_h;
+            let line_rect = RectF::new(x, y, w.max(1.0), h.max(1.0));
+            let words = build_proportional_words(&text, line_rect);
+
+            lines.push(OcrLine {
+                text,
+                quad: OcrQuad::from_rect(line_rect),
+                confidence,
+                words,
+            });
+        }
+    }
+
+    // Sort reading order top-to-bottom, left-to-right.
+    lines.sort_by(|a, b| {
+        let ra = a.quad.bounding_rect();
+        let rb = b.quad.bounding_rect();
+        ra.y.total_cmp(&rb.y).then_with(|| ra.x.total_cmp(&rb.x))
+    });
+
+    Ok(OcrDocument {
+        lines,
+        language_tags: requested,
+    })
 }
 
 /// Converts a straight RGBA8 `RgbaFrame` into a CoreGraphics `CGImage` for Vision analysis.

@@ -4,8 +4,8 @@ use schim_core::{
     AnnotationNode, ColorRgba, NodeId, OcrDocument, PointF, RectF, SchimDocument, TextStyle,
     ToolKind,
 };
-use schim_pal::platform::{default_ocr, PlatformImeSession};
-use schim_pal::OcrHints;
+use schim_pal::platform::PlatformImeSession;
+use schim_pal::{OcrHints, OcrProvider};
 use winit::window::Window;
 
 pub struct ActiveImeEdit {
@@ -78,7 +78,8 @@ pub fn commit_ime_edit(ime: ActiveImeEdit, doc: &mut SchimDocument) {
     }
 }
 
-/// Runs platform OCR on `doc`'s cropped region and maps quads into base-frame logical space.
+/// Runs OCR (in the `--ocr-worker` child process) on `doc`'s cropped region and maps quads
+/// into base-frame logical space.
 pub fn recognize_doc_crop_ocr(
     doc: &mut SchimDocument,
     accurate: bool,
@@ -89,7 +90,7 @@ pub fn recognize_doc_crop_ocr(
         accurate,
         ..Default::default()
     };
-    let mut ocr_doc = default_ocr()
+    let mut ocr_doc = crate::ocr_worker::provider()
         .recognize(&cropped, &hints)
         .map_err(|e| e.to_string())?;
 

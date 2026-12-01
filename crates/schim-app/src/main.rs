@@ -6,6 +6,7 @@ mod editor_helpers;
 #[cfg(target_os = "macos")]
 mod large_alloc;
 mod logging;
+mod ocr_worker;
 mod pin_window;
 mod recording_session;
 mod settings_window;
@@ -28,11 +29,11 @@ use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
     choose_directory_dialog, configure_capture_overlay_window, default_capturer,
-    default_clipboard, default_ocr, has_screen_capture_permission, open_file_in_default_app,
+    default_clipboard, has_screen_capture_permission, open_file_in_default_app,
     open_screen_recording_settings, release_free_heap_memory, PlatformGlobalHotkeys,
     PlatformStatusBar,
 };
-use schim_pal::{OcrHints, PalError, RecordingFormat, ScreenCapturer, SystemAction};
+use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
     export_document_png, export_document_rgba, set_preferred_gpu_power, DirectoryTarget,
     FilterPipelineCache, GpuContext, TextEngine,
@@ -79,6 +80,9 @@ enum AppUserEvent {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == ocr_worker::WORKER_FLAG) {
+        return ocr_worker::run_worker();
+    }
     if args.iter().any(|a| a == "--self-test") {
         logging::init(&config::LogConfig::default());
         return match run_self_test() {
@@ -1062,7 +1066,8 @@ fn run_self_test() -> Result<(), String> {
     let rendered_ocr_frame =
         export_document_rgba(&gpu, &mut filters, &mut text_engine, &mut ocr_test_doc, None)
             .map_err(|e| e.to_string())?;
-    let ocr_doc = default_ocr()
+    // Same path as the app: Vision runs in a `--ocr-worker` child process.
+    let ocr_doc = ocr_worker::provider()
         .recognize(&rendered_ocr_frame, &OcrHints::default())
         .map_err(|e| e.to_string())?;
     let ocr_text = ocr_doc.merged_text();
