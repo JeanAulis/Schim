@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/platform-macOS-2B2A2E?style=flat-square" alt="platform: macOS">
   <img src="https://img.shields.io/badge/Rust-2024-2B2A2E?style=flat-square&logo=rust" alt="Rust 2024">
   <img src="https://img.shields.io/badge/GPU-wgpu%20%2B%20vello-2B2A2E?style=flat-square" alt="GPU: wgpu + vello">
-  <img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-2B2A2E?style=flat-square" alt="license: MIT / Apache-2.0">
+  <img src="https://img.shields.io/badge/license-Apache--2.0-2B2A2E?style=flat-square" alt="license: Apache-2.0">
 </p>
 
 <p align="center">
@@ -130,4 +130,4 @@ cargo test --workspace
 
 ## 许可证
 
-MIT 或 Apache-2.0，任选其一。
+[Apache-2.0](LICENSE)。
