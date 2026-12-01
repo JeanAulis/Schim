@@ -1,14 +1,4 @@
-//! Memory benchmark for the rendering pipeline (macOS).
-//!
-//! Replays what a user does in the app — capture on two displays with annotations (incl.
-//! mosaic and blur), copy the selection, pin it, close everything — three times, and prints
-//! the process physical footprint (what Activity Monitor shows) after each stage. Window
-//! surfaces are simulated with offscreen textures, so no Screen Recording permission or
-//! window server is needed.
-//!
-//! ```sh
-//! cargo run --release -p schim-render --example mem_bench
-//! ```
+//! macOS implementation of `mem_bench`; see `main.rs`.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -134,7 +124,7 @@ struct Session {
 
 const FRAMES: usize = 20;
 
-fn main() {
+pub fn run() {
     report("start");
     let mut te = TextEngine::new();
     let t = Instant::now();
