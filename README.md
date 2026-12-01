@@ -113,9 +113,9 @@ schim-app ──► schim-pal::platform    系统能力（截屏、OCR、录屏�
 
 | 分支 | 职责 |
 | :--- | :--- |
-| `main` | 公共主干与已合入的稳定版本 |
-| `feat/macOS` | macOS 原生增强，`.app` 与 DMG 打包 |
-| `release/macOS` | macOS 发布分支，版本标签打在这里 |
+| `main` | 唯一主干，所有开发都通过 PR 合入 |
+| `vX.Y.x` | 版本发布分支，`-pre` 预发布和正式版标签都打在这里 |
+| `<类型>/<平台>/<主题>` | 短期开发分支，例如 `feat/mac/menu-bar` |
 
 完整的分支管理规范见 [docs/BRANCHING.md](docs/BRANCHING.md)。
 

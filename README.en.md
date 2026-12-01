@@ -113,9 +113,9 @@ schim-app ──► schim-pal::platform    System features (capture, OCR, record
 
 | Branch | Role |
 | :--- | :--- |
-| `main` | Shared trunk and merged stable work |
-| `feat/macOS` | macOS-native enhancements, `.app` and DMG packaging |
-| `release/macOS` | macOS release branch; version tags go here |
+| `main` | The only trunk; all work lands here through PRs |
+| `vX.Y.x` | Release branch per version; `-pre` and stable tags go here |
+| `<type>/<platform>/<topic>` | Short-lived work branches, e.g. `feat/mac/menu-bar` |
 
 See [docs/BRANCHING.md](docs/BRANCHING.md) for the full branching rules (Chinese).
 

@@ -1,14 +1,14 @@
-# Schim — `feat/macOS` 平台分支开发与维护指南
+# Schim — macOS 平台开发与维护指南
 
-本分支专注 **macOS 原生平台后端与系统集成**，所有平台无关逻辑保留在 `main` 干线的 `schim-core` / `schim-render` / `schim-gif` / `schim-app` 中。
+macOS 原生平台后端与系统集成的开发规划。macOS 代码和公共代码都在 `main` 上开发（见 [BRANCHING.md](BRANCHING.md)），平台无关逻辑放在 `schim-core` / `schim-render` / `schim-gif` / `schim-app` 中。
 
 ## 分支职责边界
 
 - **专属开发目录**：
   - `crates/schim-pal/src/macos/*`（`capture.rs`, `window.rs`, `ime.rs`, `clipboard.rs`, `hotkey.rs`, `tray.rs`, `ocr.rs`, `recorder.rs`, `permissions.rs`）
   - macOS `.app` Bundle 构建脚本、`Info.plist` / Entitlements 与 DMG 安装包配置
-- **禁止在本分支直接耦合**：
-  - 禁止在 `schim-app` 中直接引用 `schim_pal::macos::*`；若需新增跨平台接口，先在 `main` 的 `schim-pal` Trait 与 `platform.rs` 中定义并同步。
+- **禁止直接耦合**：
+  - 禁止在 `schim-app` 中直接引用 `schim_pal::macos::*`；若需新增跨平台接口，先在 `schim-pal` 的 Trait 与 `platform.rs` 中定义并同步。
 
 ## 后续 macOS 专项规划
 
