@@ -103,6 +103,82 @@ impl std::fmt::Display for BumpAllocatorMemory {
     }
 }
 
+/// Words of the per-tile command list each tile owns before any bump allocation
+/// (`PTCL_INITIAL_ALLOC` in `shader/shared/ptcl.wgsl`).
+const PTCL_INITIAL_ALLOC: u32 = 64;
+
+/// Capacities of the bump-allocated scratch buffers, in elements.
+///
+/// Schim patch: upstream sizes these buffers with fixed constants (about 150 MB together,
+/// whatever the scene and target size). [`RenderConfig::with_bump_sizes`] takes them from here
+/// instead, so a caller can size them for its scenes and grow them when
+/// [`BumpAllocators::fits`] reports that a render did not fit.
+///
+/// Each field bounds the [`BumpAllocators`] counter of the same name: a render fit when no
+/// counter ended above its field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BumpBufferSizes {
+    /// Flattened lines ([`LineSoup`]s).
+    pub lines: u32,
+    /// Binning output in `u32`s, on top of the draw info that shares its buffer.
+    pub binning: u32,
+    /// [`Tile`]s.
+    pub tiles: u32,
+    /// [`SegmentCount`]s. The segment buffer gets as many [`PathSegment`]s.
+    pub seg_counts: u32,
+    /// Per-tile command list words allocated beyond the fixed block each tile starts with.
+    pub ptcl: u32,
+    /// Blend stack spill, in `u32` pixels.
+    pub blend: u32,
+}
+
+impl BumpBufferSizes {
+    /// The smallest capacities the shaders are safe with: an allocation that does not fit
+    /// still writes up to one workgroup's binning output (at most 256 entries) or one ptcl
+    /// block (256 words) at offset 0.
+    pub const MIN: Self = Self {
+        lines: 1,
+        binning: 256,
+        tiles: 1,
+        seg_counts: 1,
+        ptcl: 256,
+        blend: 1,
+    };
+
+    /// Raises every capacity to at least [`Self::MIN`].
+    #[must_use]
+    pub fn at_least_min(self) -> Self {
+        Self {
+            lines: self.lines.max(Self::MIN.lines),
+            binning: self.binning.max(Self::MIN.binning),
+            tiles: self.tiles.max(Self::MIN.tiles),
+            seg_counts: self.seg_counts.max(Self::MIN.seg_counts),
+            ptcl: self.ptcl.max(Self::MIN.ptcl),
+            blend: self.blend.max(Self::MIN.blend),
+        }
+    }
+}
+
+impl BumpAllocators {
+    /// Schim patch: whether a render whose bump-allocated buffers had the capacities `sizes`
+    /// fit in them, given the counters it ended with.
+    ///
+    /// When it did not, the fine stage drew nothing, and the counters of the stages that ran
+    /// hold what they needed; stages after the first failing one were skipped and left
+    /// their counters short.
+    pub fn fits(&self, sizes: &BumpBufferSizes) -> bool {
+        let sizes = sizes.at_least_min();
+        self.failed == 0
+            && self.lines <= sizes.lines
+            && self.binning <= sizes.binning
+            && self.tile <= sizes.tiles
+            && self.seg_counts <= sizes.seg_counts
+            && self.segments <= sizes.seg_counts
+            && self.ptcl <= sizes.ptcl
+            && self.blend <= sizes.blend
+    }
+}
+
 /// Storage of indirect dispatch size values.
 ///
 /// The original plan was to reuse [`BumpAllocators`], but the WebGPU compatible
@@ -166,6 +242,28 @@ pub struct RenderConfig {
 
 impl RenderConfig {
     pub fn new(layout: &Layout, width: u32, height: u32, base_color: &peniko::Color) -> Self {
+        Self::build(layout, width, height, base_color, None)
+    }
+
+    /// Schim patch: like [`Self::new`], with the bump-allocated buffers sized by `bump`
+    /// instead of upstream's fixed constants.
+    pub fn with_bump_sizes(
+        layout: &Layout,
+        width: u32,
+        height: u32,
+        base_color: &peniko::Color,
+        bump: &BumpBufferSizes,
+    ) -> Self {
+        Self::build(layout, width, height, base_color, Some(bump))
+    }
+
+    fn build(
+        layout: &Layout,
+        width: u32,
+        height: u32,
+        base_color: &peniko::Color,
+        bump: Option<&BumpBufferSizes>,
+    ) -> Self {
         let new_width = width.next_multiple_of(TILE_WIDTH);
         let new_height = height.next_multiple_of(TILE_HEIGHT);
         let width_in_tiles = new_width / TILE_WIDTH;
@@ -173,7 +271,10 @@ impl RenderConfig {
         let n_path_tags = layout.path_tags_size();
         let workgroup_counts =
             WorkgroupCounts::new(layout, width_in_tiles, height_in_tiles, n_path_tags);
-        let buffer_sizes = BufferSizes::new(layout, &workgroup_counts);
+        let buffer_sizes = match bump {
+            Some(bump) => BufferSizes::with_bump_sizes(layout, &workgroup_counts, bump),
+            None => BufferSizes::new(layout, &workgroup_counts),
+        };
         Self {
             gpu: ConfigUniform {
                 width_in_tiles,
@@ -432,6 +533,33 @@ impl BufferSizes {
             blend_spill,
             ptcl,
         }
+    }
+
+    /// Schim patch: like [`Self::new`], with the bump-allocated buffers sized by `bump`
+    /// (raised to [`BumpBufferSizes::MIN`]) instead of the fixed constants above.
+    pub fn with_bump_sizes(
+        layout: &Layout,
+        workgroups: &WorkgroupCounts,
+        bump: &BumpBufferSizes,
+    ) -> Self {
+        let bump = bump.at_least_min();
+        let mut sizes = Self::new(layout, workgroups);
+        let (width_in_tiles, height_in_tiles, _) = workgroups.fine;
+        let n_tiles = width_in_tiles.saturating_mul(height_in_tiles);
+        sizes.lines = BufferSize::new(bump.lines);
+        sizes.bin_data = BufferSize::new(layout.bin_data_start.saturating_add(bump.binning));
+        sizes.tiles = BufferSize::new(bump.tiles);
+        sizes.seg_counts = BufferSize::new(bump.seg_counts);
+        // Coarse allocates each tile's segments from the counts path_count recorded for that
+        // tile, and only runs when those fit, so segments never outnumber segment counts.
+        sizes.segments = BufferSize::new(bump.seg_counts);
+        sizes.ptcl = BufferSize::new(
+            n_tiles
+                .saturating_mul(PTCL_INITIAL_ALLOC)
+                .saturating_add(bump.ptcl),
+        );
+        sizes.blend_spill = BufferSize::new(bump.blend);
+        sizes
     }
 }
 

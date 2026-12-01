@@ -146,6 +146,8 @@ pub use wgpu;
 
 pub use scene::{DrawGlyphs, Scene};
 pub use vello_encoding::{FontEmbolden, Glyph, NormalizedCoord};
+// Schim patch: for `Renderer::render_to_texture_sized`.
+pub use vello_encoding::{BumpAllocators, BumpBufferSizes};
 
 use low_level::ShaderId;
 #[cfg(feature = "wgpu")]
@@ -155,7 +157,7 @@ use thiserror::Error;
 #[cfg(feature = "wgpu")]
 use debug::DebugLayers;
 #[cfg(feature = "wgpu")]
-use vello_encoding::{BumpAllocators, Resolver};
+use vello_encoding::Resolver;
 #[cfg(feature = "wgpu")]
 use wgpu_engine::{ExternalResource, WgpuEngine};
 
@@ -294,6 +296,11 @@ pub enum Error {
     #[cfg(feature = "wgpu")]
     #[error("wgpu Error from scope")]
     WgpuErrorFromScope(#[from] wgpu::Error),
+
+    /// Schim patch: reading the bump allocators back after a render failed.
+    #[cfg(feature = "wgpu")]
+    #[error("Failed to read back the bump allocators: {0}")]
+    BumpReadback(String),
 
     /// Failed to create [`GpuProfiler`].
     /// See [`wgpu_profiler::CreationError`] for more information.
@@ -514,6 +521,106 @@ impl Renderer {
         }
 
         Ok(())
+    }
+
+    /// Schim patch: renders like [`Self::render_to_texture`], with the bump-allocated scratch
+    /// buffers sized by `bump_sizes` instead of upstream's fixed constants (about 165 MiB
+    /// whatever the scene), and returns the bump allocator counters the render ended with.
+    ///
+    /// The stages that fill those buffers are submitted first and waited for (they are cheap;
+    /// the per-pixel fine stage is not waited for). When the counters do not
+    /// [fit](BumpAllocators::fits) `bump_sizes`, the fine stage drew nothing and `texture` is
+    /// untouched: grow the sizes and render again.
+    pub fn render_to_texture_sized(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        scene: &Scene,
+        texture: &TextureView,
+        params: &RenderParams,
+        bump_sizes: &BumpBufferSizes,
+    ) -> Result<BumpAllocators> {
+        let mut render = Render::new();
+        let recording = render.render_encoding_coarse_sized(
+            scene.encoding(),
+            &mut self.resolver,
+            &self.shaders,
+            &mut self.image_atlas,
+            params,
+            false,
+            Some(bump_sizes),
+        );
+        let target = render.out_image();
+        let bump_buf = render.bump_buf();
+        self.engine.run_recording(
+            device,
+            queue,
+            &recording,
+            &[],
+            "render_to_texture_sized coarse",
+            #[cfg(feature = "wgpu-profiler")]
+            &mut self.profiler,
+        )?;
+        let bump = self.read_bump_download(device, bump_buf);
+        self.engine.free_download(bump_buf);
+
+        // Recorded even when the buffers overflowed: it releases the buffers the coarse
+        // stages left for it, and the fine shader itself skips drawing after a failure.
+        let mut recording = Recording::default();
+        render.record_fine(&self.shaders, &mut recording);
+        let external_resources = [ExternalResource::Image(target, texture)];
+        self.engine.run_recording(
+            device,
+            queue,
+            &recording,
+            &external_resources,
+            "render_to_texture_sized fine",
+            #[cfg(feature = "wgpu-profiler")]
+            &mut self.profiler,
+        )?;
+        bump
+    }
+
+    /// Waits for the GPU and reads the bump buffer downloaded by a sized render.
+    fn read_bump_download(
+        &self,
+        device: &Device,
+        bump_buf: low_level::BufferProxy,
+    ) -> Result<BumpAllocators> {
+        let buf = self
+            .engine
+            .get_download(bump_buf)
+            .ok_or(Error::UnavailableBufferUsed(bump_buf.name, "download"))?;
+        let slice = buf.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |mapped| {
+            let _ = sender.send(mapped);
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| Error::BumpReadback(e.to_string()))?;
+        receiver
+            .try_recv()
+            .map_err(|_| Error::BumpReadback("map callback did not run".into()))??;
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|e| Error::BumpReadback(e.to_string()))?;
+        Ok(bytemuck::pod_read_unaligned(
+            &mapped[..size_of::<BumpAllocators>()],
+        ))
+    }
+
+    /// Schim patch: drops the GPU buffers vello keeps between renders for reuse; the next
+    /// render allocates new ones. Call it after changing the sizes passed to
+    /// [`Self::render_to_texture_sized`]: buffers of the old sizes would otherwise stay
+    /// pooled for the renderer's lifetime.
+    pub fn purge_buffer_pool(&mut self) {
+        self.engine.purge_pool();
+    }
+
+    /// Schim patch: total size in bytes of the GPU buffers vello keeps between renders.
+    pub fn pooled_buffer_bytes(&self) -> u64 {
+        self.engine.pooled_bytes()
     }
 
     /// Overwrite `image` with `texture`.

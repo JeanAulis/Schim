@@ -27,6 +27,96 @@ fn report(stage: &str) {
     println!("{stage:<34} footprint {now:7.1} MB   peak {peak:7.1} MB");
 }
 
+/// vello's scratch sizing and what the renders so far used.
+fn report_scratch(gpu: &GpuContext) {
+    let s = gpu.scratch_stats();
+    let (c, u) = (s.sizes, s.peak_used);
+    println!(
+        "  scratch {:5.1} MiB (pooled {:5.1} MiB), {} renders, {} redone",
+        s.bytes as f64 / 1_048_576.0,
+        gpu.pooled_buffer_bytes() as f64 / 1_048_576.0,
+        s.renders,
+        s.retries,
+    );
+    println!(
+        "    used/capacity  lines {}/{}  binning {}/{}  tiles {}/{}  seg_counts {}/{}  ptcl {}/{}  blend {}/{}",
+        u.lines, c.lines, u.binning, c.binning, u.tiles, c.tiles, u.seg_counts, c.seg_counts,
+        u.ptcl, c.ptcl, u.blend, c.blend,
+    );
+}
+
+fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
+    SettingsValuesView {
+        language: Language::default(),
+        show_in_dock: false,
+        gpu_power_preference: GpuPowerPreference::default(),
+        default_color: ColorRgba::RED,
+        stroke_width: 3.0,
+        color_format: ColorFormat::Hex,
+        ocr_accuracy: OcrAccuracy::default(),
+        save_dir_display: "~/Pictures/Schim",
+        recording_dir_display: "~/Movies/Schim",
+        default_recording_format: RecordingFormatPref::default(),
+        mp4_fps: 60,
+        gif_fps: 10,
+        capture_system_audio: true,
+        capture_microphone: false,
+        shortcuts,
+        log_level: LogLevel::default(),
+        log_file_enabled: true,
+        log_max_file_size_kb: 512,
+        log_dir_display: "~/Library/Logs/Schim",
+    }
+}
+
+/// The settings window at its default size on a 2x display, every category (the log page
+/// full of entries, as the app keeps up to 120).
+fn render_settings(gpu: &GpuContext, te: &mut TextEngine) {
+    let shortcuts = ShortcutConfig::default();
+    let logs: Vec<LogEntry> = (0..120)
+        .map(|i| LogEntry {
+            timestamp: format!("2026-12-01 14:{:02}:{:02}", i / 60, i % 60),
+            level: LogLevel::Info,
+            target: "schim_app::capture_session".into(),
+            message: format!("rendered frame {i} for display 2 in 3 ms (scratch 1.9 MiB)"),
+        })
+        .collect();
+    let scale = 2.0f32;
+    let (w, h) = (
+        (SETTINGS_WINDOW_WIDTH * scale) as u32,
+        (SETTINGS_WINDOW_HEIGHT * scale) as u32,
+    );
+    let _surface = surface_texture(gpu, w, h);
+    let mut scene = Scene::new();
+    for cat in SettingsCategory::ALL {
+        for _ in 0..frames() / 4 {
+            objc2::rc::autoreleasepool(|_| {
+                let view = SettingsPanelView {
+                    viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
+                    scale_factor: scale,
+                    active_category: cat,
+                    values: settings_values(&shortcuts),
+                    restart_needed: false,
+                    dock_restart_pending: false,
+                    gpu_restart_pending: false,
+                    open_dropdown: None,
+                    recording_slot: None,
+                    hovered_button: None,
+                    os_conflict_slots: &[],
+                    logs: &logs,
+                    body_scroll_y: 0.0,
+                    log_scroll_y: 0.0,
+                    status_message: "",
+                    status_is_error: false,
+                };
+                draw_settings_panel(&mut scene, &view, te);
+                let _ = gpu.render_scene_to_texture(&scene, w, h, None).unwrap();
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            });
+        }
+    }
+}
+
 fn settle(gpu: &GpuContext) {
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -122,7 +212,13 @@ struct Session {
     scene: Scene,
 }
 
-const FRAMES: usize = 20;
+/// Frames rendered per window and stage (`SCHIM_BENCH_FRAMES`, default 20).
+fn frames() -> usize {
+    std::env::var("SCHIM_BENCH_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20)
+}
 
 pub fn run() {
     report("start");
@@ -162,7 +258,11 @@ pub fn run() {
                 }
             })
             .collect();
-        for _ in 0..FRAMES {
+        let t = Instant::now();
+        // Time the app's thread spends in the render call (it does not wait for the GPU
+        // after presenting, so this is what a frame costs it).
+        let mut in_render = std::time::Duration::ZERO;
+        for _ in 0..frames() {
             for s in sessions.iter_mut() {
                 // The app renders inside AppKit's per-event autorelease pool; mirror that.
                 objc2::rc::autoreleasepool(|_| {
@@ -191,16 +291,23 @@ pub fn run() {
                     };
                     draw_capture_overlay(&mut s.scene, &view, &mut te);
                     let full = RectF::new(0.0, 0.0, w as f32, h as f32);
+                    let r = Instant::now();
                     let _ = gpu
                         .render_scene_to_texture(&s.scene, w, h, Some(s.layer.placement(full)))
                         .unwrap();
+                    in_render += r.elapsed();
                     // Real windows are vsync-paced; let each frame finish before the next.
                     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
                 });
             }
         }
+        let n = (frames() * displays.len()) as f64;
+        let frame_ms = t.elapsed().as_secs_f64() * 1000.0 / n;
+        let render_ms = in_render.as_secs_f64() * 1000.0 / n;
         settle(&gpu);
         report(&format!("cycle {cycle}: capturing (2 displays)"));
+        println!("  per capture frame: {frame_ms:.2} ms in all, {render_ms:.2} ms in the render call");
+        report_scratch(&gpu);
 
         // ── copy the selection, then pin it (closing the overlays) ──
         let mut s = sessions.remove(1);
@@ -228,7 +335,7 @@ pub fn run() {
         let (pw, ph) = (pin_layer.width(), pin_layer.height());
         let _pin_surface = surface_texture(&gpu, pw, ph);
         let mut pin_scene = Scene::new();
-        for _ in 0..FRAMES {
+        for _ in 0..frames() {
             objc2::rc::autoreleasepool(|_| {
                 let rf = filters.prepare_for_document(&doc, &pin_layer).unwrap();
                 let view = PinWindowView {
@@ -266,12 +373,19 @@ pub fn run() {
         }
         settle(&gpu);
         report(&format!("cycle {cycle}: pin open"));
+        report_scratch(&gpu);
 
-        // ── close the pin: the app is idle again ──
+        // ── close the pin, open the settings window ──
         filters.release_layer(pin_layer.id());
         drop(pin_scene);
         drop(pin_layer);
         drop(doc);
+        render_settings(&gpu, &mut te);
+        settle(&gpu);
+        report(&format!("cycle {cycle}: settings open"));
+        report_scratch(&gpu);
+
+        // ── close the settings window: the app is idle again ──
         // Same as the app's release_gpu_memory_if_idle: drop the whole context.
         drop(filters);
         let weak = Arc::downgrade(&gpu);

@@ -7,7 +7,7 @@ members = [
     "crates/schim-gif",
     "crates/schim-app",
 ]
-# Vendored copies of upstream crates.
+# Patched copies of upstream crates; see third_party/README.md.
 exclude = ["third_party"]
 
 [workspace.package]
@@ -50,7 +50,7 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
 objc2-vision = { version = "0.3", default-features = false, features = ["std"] }
 # Queued for Checkpoint 2 Recording AVFoundation if needed: dispatch2, objc2-av-foundation
 
-# Unmodified vello 0.12.0 sources, for the patches that follow.
+# vello 0.12 with adjustable scratch buffer sizes (third_party/README.md).
 [patch.crates-io]
 vello = { path = "third_party/vello" }
 vello_encoding = { path = "third_party/vello_encoding" }

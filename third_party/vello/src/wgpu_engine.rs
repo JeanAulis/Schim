@@ -776,6 +776,16 @@ impl WgpuEngine {
         Ok(())
     }
 
+    /// Schim patch: drops every buffer the pool keeps for reuse.
+    pub(crate) fn purge_pool(&mut self) {
+        self.pool.bufs.clear();
+    }
+
+    /// Schim patch: total size in bytes of the buffers the pool keeps for reuse.
+    pub(crate) fn pooled_bytes(&self) -> u64 {
+        self.pool.bufs.values().flatten().map(Buffer::size).sum()
+    }
+
     pub fn get_download(&self, buf: BufferProxy) -> Option<&Buffer> {
         self.downloads.get(&buf.id)
     }

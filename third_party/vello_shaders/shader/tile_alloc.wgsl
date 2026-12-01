@@ -31,6 +31,8 @@ const WG_SIZE = 256u;
 var<workgroup> sh_tile_count: array<u32, WG_SIZE>;
 var<workgroup> sh_tile_offset: u32;
 var<workgroup> sh_previous_failed: u32;
+// Schim patch: whether this workgroup's tile allocation failed (see the zeroing loop below).
+var<workgroup> sh_alloc_failed: u32;
 
 @compute @workgroup_size(256)
 fn main(
@@ -92,16 +94,20 @@ fn main(
     if local_id.x == WG_SIZE - 1u {
         let count = sh_tile_count[WG_SIZE - 1u];
         var offset = atomicAdd(&bump.tile, count);
+        var alloc_failed = 0u;
         if offset + count > config.tiles_size {
             offset = 0u;
+            alloc_failed = 1u;
             atomicOr(&bump.failed, STAGE_TILE_ALLOC);
         }
         sh_tile_offset = offset;
+        sh_alloc_failed = alloc_failed;
     }
     // Broadcast the workgroup's tile offset through workgroup memory. Broadcasting it through
     // `paths` with storage barriers hung the GPU under DX12 with FXC (linebender/vello#1991).
     workgroupBarrier();
     let tile_offset = sh_tile_offset;
+    let alloc_failed = sh_alloc_failed;
     workgroupBarrier();
     if drawobj_ix < config.n_drawobj {
         let tile_subix = select(0u, sh_tile_count[local_id.x - 1u], local_id.x > 0u);
@@ -115,7 +121,11 @@ fn main(
     // There are two things that can be done to improve that. One would be a
     // separate (indirect) dispatch. Another would be to have each workgroup
     // process fewer draw objects than the number of threads in the wg.
-    let total_count = sh_tile_count[WG_SIZE - 1u];
+    // Schim patch: when the allocation did not fit, `tile_offset` was reset to 0 but the
+    // count was not, so zeroing would write `total_count` tiles from the start of the buffer:
+    // past its end whenever this workgroup alone needs more than the buffer holds (the
+    // shaders run without bounds checks). Later stages skip the frame anyway, so skip it.
+    let total_count = select(sh_tile_count[WG_SIZE - 1u], 0u, alloc_failed != 0u);
     for (var i = local_id.x; i < total_count; i += WG_SIZE) {
         // Note: could format output buffer as u32 for even better load balancing.
         tiles[tile_offset + i] = Tile(0, 0u);

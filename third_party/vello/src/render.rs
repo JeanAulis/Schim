@@ -10,7 +10,9 @@ use crate::{AaConfig, RenderParams};
 #[cfg(feature = "wgpu")]
 use crate::Scene;
 
-use vello_encoding::{Encoding, Resolver, WorkgroupSize, make_mask_lut, make_mask_lut_16};
+use vello_encoding::{
+    BumpBufferSizes, Encoding, Resolver, WorkgroupSize, make_mask_lut, make_mask_lut_16,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum AtlasProxyAction {
@@ -141,6 +143,32 @@ impl Render {
         params: &RenderParams,
         robust: bool,
     ) -> Recording {
+        self.render_encoding_coarse_sized(
+            encoding,
+            resolver,
+            shaders,
+            persistent_image_atlas,
+            params,
+            robust,
+            None,
+        )
+    }
+
+    /// Schim patch: like [`Self::render_encoding_coarse`]. With `bump_sizes`, the
+    /// bump-allocated buffers are sized from it instead of upstream's fixed constants, and the
+    /// bump buffer is downloaded (see [`Self::bump_buf`]) so the caller can check the render
+    /// fit.
+    #[expect(clippy::too_many_arguments, reason = "upstream signature plus the sizes")]
+    pub fn render_encoding_coarse_sized(
+        &mut self,
+        encoding: &Encoding,
+        resolver: &mut Resolver,
+        shaders: &FullShaders,
+        persistent_image_atlas: &mut Option<ImageProxy>,
+        params: &RenderParams,
+        robust: bool,
+        bump_sizes: Option<&BumpBufferSizes>,
+    ) -> Recording {
         use vello_encoding::RenderConfig;
         let mut recording = Recording::default();
         let mut packed = vec![];
@@ -201,8 +229,16 @@ impl Render {
         for image in images.images {
             recording.write_image(image_atlas, image.1, image.2, image.0.clone());
         }
-        let cpu_config =
-            RenderConfig::new(&layout, params.width, params.height, &params.base_color);
+        let cpu_config = match bump_sizes {
+            Some(bump) => RenderConfig::with_bump_sizes(
+                &layout,
+                params.width,
+                params.height,
+                &params.base_color,
+                bump,
+            ),
+            None => RenderConfig::new(&layout, params.width, params.height, &params.base_color),
+        };
         // HACK: The coarse workgroup counts is the number of active bins.
         if (cpu_config.workgroup_counts.coarse.0
             * cpu_config.workgroup_counts.coarse.1
@@ -525,7 +561,7 @@ impl Render {
             image_atlas: ResourceProxy::Image(image_atlas),
             out_image,
         });
-        if robust {
+        if robust || bump_sizes.is_some() {
             recording.download(*bump_buf.as_buf().unwrap());
         }
         recording.free_resource(bump_buf);

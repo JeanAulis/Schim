@@ -6,11 +6,13 @@
 //! transparent) annotation/UI layer on top, so full-screen pixels never enter vello's image
 //! atlas or its CPU-side image cache. When the app goes idle, [`GpuContext::release_global`]
 //! lets the whole context go (device, queue, vello renderer, pipelines), so the menu-bar
-//! daemon holds no GPU state between captures.
+//! daemon holds no GPU state between captures. While windows are open, vello's scratch
+//! buffers are sized to what our scenes use rather than upstream's fixed ~165 MiB; see
+//! [`crate::scratch`].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
@@ -19,6 +21,7 @@ use schim_core::{GpuPowerPreference, PhysicalRect, RectF, RgbaFrame};
 use vello::wgpu;
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
 
+use crate::scratch::{ScratchBudget, ScratchStats, Verdict};
 use crate::RenderError;
 
 static GLOBAL_GPU: Mutex<Option<Arc<GpuContext>>> = Mutex::new(None);
@@ -170,7 +173,13 @@ pub struct GpuContext {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Render through [`Self::render_scene_to_surface`] / [`Self::render_scene_to_texture`]:
+    /// `Renderer::render_to_texture` would pool vello's fixed ~165 MiB of scratch buffers.
     pub renderer: Mutex<Renderer>,
+    /// Capacities of vello's scratch buffers; only touched with `renderer` locked.
+    scratch: Mutex<ScratchBudget>,
+    /// `SCHIM_VELLO_SCRATCH=fixed`: render with vello's upstream fixed scratch buffers.
+    fixed_scratch: bool,
     composite_bgl: wgpu::BindGroupLayout,
     composite_layout: wgpu::PipelineLayout,
     composite_shader: wgpu::ShaderModule,
@@ -201,7 +210,8 @@ impl GpuContext {
         if let Some(ctx) = slot.as_ref() {
             return Ok(Arc::clone(ctx));
         }
-        let ctx = Self::init_inner()?;
+        let fixed_scratch = std::env::var("SCHIM_VELLO_SCRATCH").is_ok_and(|v| v == "fixed");
+        let ctx = Self::init_inner(fixed_scratch)?;
         *slot = Some(Arc::clone(&ctx));
         Ok(ctx)
     }
@@ -221,7 +231,7 @@ impl GpuContext {
         }
     }
 
-    fn init_inner() -> Result<Arc<Self>, RenderError> {
+    fn init_inner(fixed_scratch: bool) -> Result<Arc<Self>, RenderError> {
         let started = Instant::now();
         let backends = wgpu::Backends::from_env().unwrap_or_default();
         let flags = wgpu::InstanceFlags::from_build_config().with_env();
@@ -257,6 +267,15 @@ impl GpuContext {
 
         let renderer = Renderer::new(&device, renderer_options())
             .map_err(|e| RenderError::Vello(format!("vello Renderer::new failed: {e}")))?;
+        let limits = device.limits();
+        let scratch = ScratchBudget::new(
+            limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size),
+        );
+        if fixed_scratch {
+            tracing::warn!("SCHIM_VELLO_SCRATCH=fixed: using vello's fixed scratch buffers");
+        }
 
         let composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("schim-composite-bgl"),
@@ -342,6 +361,8 @@ impl GpuContext {
             device,
             queue,
             renderer: Mutex::new(renderer),
+            scratch: Mutex::new(scratch),
+            fixed_scratch,
             composite_bgl,
             composite_layout,
             composite_shader,
@@ -353,6 +374,31 @@ impl GpuContext {
 
     pub fn adapter_name(&self) -> String {
         self.adapter.get_info().name
+    }
+
+    /// How vello's scratch buffers are currently sized, and how much the renders used.
+    pub fn scratch_stats(&self) -> ScratchStats {
+        self.scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stats()
+    }
+
+    #[cfg(test)]
+    fn force_scratch_sizes(&self, sizes: vello::BumpBufferSizes) {
+        self.scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .force_sizes(sizes);
+    }
+
+    /// Bytes of GPU buffers vello keeps pooled between renders (its scratch buffers among
+    /// them).
+    pub fn pooled_buffer_bytes(&self) -> u64 {
+        self.renderer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pooled_buffer_bytes()
     }
 
     /// Creates a window rendering surface from an owned `'static` target (e.g. `Arc<winit::window::Window>`).
@@ -515,24 +561,64 @@ impl GpuContext {
         target: &VelloTarget,
         base_color: vello::peniko::Color,
     ) -> Result<(), RenderError> {
+        /// Bounds the work for one frame; each retry grows some buffer at least 1.5x, and
+        /// a scene that jumps from nothing to busy needs about four.
+        const MAX_ATTEMPTS: u32 = 12;
+
         let mut renderer = self
             .renderer
             .lock()
             .map_err(|_| RenderError::Vello("renderer mutex poisoned".into()))?;
-        renderer
-            .render_to_texture(
-                &self.device,
-                &self.queue,
-                scene,
-                &target.view,
-                &RenderParams {
-                    base_color,
-                    width: target.width,
-                    height: target.height,
-                    antialiasing_method: AaConfig::Area,
-                },
-            )
-            .map_err(|e| RenderError::Vello(e.to_string()))
+        let params = RenderParams {
+            base_color,
+            width: target.width,
+            height: target.height,
+            antialiasing_method: AaConfig::Area,
+        };
+        if self.fixed_scratch {
+            return renderer
+                .render_to_texture(&self.device, &self.queue, scene, &target.view, &params)
+                .map_err(|e| RenderError::Vello(e.to_string()));
+        }
+
+        let mut budget = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
+        for _ in 0..MAX_ATTEMPTS {
+            let sizes = budget.sizes();
+            let bump = renderer
+                .render_to_texture_sized(
+                    &self.device,
+                    &self.queue,
+                    scene,
+                    &target.view,
+                    &params,
+                    &sizes,
+                )
+                .map_err(|e| RenderError::Vello(e.to_string()))?;
+            let verdict = budget.record(&bump);
+            if verdict != (Verdict::Fit { resized: false }) {
+                // Buffers of the old sizes would otherwise stay pooled for good.
+                renderer.purge_buffer_pool();
+                tracing::debug!(
+                    ?verdict,
+                    ?bump,
+                    sizes = ?budget.sizes(),
+                    kib = budget.stats().bytes / 1024,
+                    "resized vello scratch buffers"
+                );
+            }
+            match verdict {
+                Verdict::Fit { .. } => return Ok(()),
+                Verdict::Retry => {}
+                Verdict::TooLarge => {
+                    return Err(RenderError::Vello(format!(
+                        "scene needs more scratch memory than the GPU allows: {bump:?}"
+                    )));
+                }
+            }
+        }
+        Err(RenderError::Vello(format!(
+            "scene still overflowed vello's scratch buffers after {MAX_ATTEMPTS} attempts"
+        )))
     }
 
     /// Encodes the composite pass: `base` (if any) under the vello `layer`, into `target`.
@@ -760,4 +846,70 @@ pub struct WindowSurface<'w> {
     pub config: wgpu::SurfaceConfiguration,
     layer: VelloTarget,
     params: wgpu::Buffer,
+}
+
+#[cfg(test)]
+mod tests {
+    use schim_core::{ColorRgba, PointF};
+    use vello::kurbo::{Affine, Circle, Stroke};
+    use vello::peniko::Color;
+
+    use super::*;
+    use crate::{readback_rgba_texture, TextEngine};
+
+    #[test]
+    fn overflowing_render_is_redone_with_larger_scratch_buffers() {
+        // Contexts of our own, so other tests' renders do not resize the buffers meanwhile.
+        let gpu = GpuContext::init_inner(false).expect("Metal GPU context");
+        let upstream = GpuContext::init_inner(true).expect("Metal GPU context");
+        let mut text = TextEngine::new();
+        let mut scene = Scene::new();
+        for i in 0..24 {
+            text.draw_text(
+                &mut scene,
+                "Schim scratch buffers 内存 0123456789",
+                PointF::new(6.0, 4.0 + i as f32 * 16.0),
+                13.0,
+                ColorRgba::WHITE,
+                None,
+                Affine::IDENTITY,
+            );
+        }
+        for i in 0..60 {
+            let c = Circle::new((20.0 + 8.0 * f64::from(i), 200.0), 6.0 + f64::from(i % 7));
+            let color = Color::from_rgba8(255, (i * 4) as u8, 0, 255);
+            scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, color, None, &c);
+        }
+        let (w, h) = (512, 400);
+        let render = |gpu: &GpuContext| {
+            let tex = gpu
+                .render_scene_to_texture(&scene, w, h, None)
+                .expect("render");
+            readback_rgba_texture(gpu, &tex, w, h).expect("readback")
+        };
+
+        let reference = render(&upstream);
+        let fits = render(&gpu);
+        assert_eq!(gpu.scratch_stats().retries, 0, "the scene fits the base sizes");
+        gpu.force_scratch_sizes(vello::BumpBufferSizes::MIN);
+        let redone = render(&gpu);
+
+        let stats = gpu.scratch_stats();
+        assert!(stats.retries > 0, "{stats:?}");
+        assert!(
+            stats.peak_used.lines > vello::BumpBufferSizes::MIN.lines,
+            "{stats:?}"
+        );
+        let lit = reference.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
+        assert!(lit > 2000, "reference render drew only {lit} pixels");
+        for (name, img) in [("fitting", &fits), ("redone", &redone)] {
+            let max_diff = reference
+                .iter()
+                .zip(img)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(max_diff <= 2, "{name} render differs from upstream by {max_diff}");
+        }
+    }
 }
