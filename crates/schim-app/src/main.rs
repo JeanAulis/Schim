@@ -3,6 +3,8 @@
 mod capture_session;
 mod config;
 mod editor_helpers;
+#[cfg(target_os = "macos")]
+mod large_alloc;
 mod logging;
 mod pin_window;
 mod recording_session;
@@ -41,6 +43,10 @@ use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
+
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static GLOBAL: large_alloc::LargeMmapAlloc = large_alloc::LargeMmapAlloc;
 
 #[cfg(target_os = "macos")]
 fn build_event_loop(show_in_dock: bool) -> EventLoop<AppUserEvent> {
