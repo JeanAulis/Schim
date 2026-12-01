@@ -246,6 +246,7 @@ fn main() {
                     filters: &rf,
                     is_editing: false,
                     is_hovered: true,
+                    hover_point: None,
                     ocr_mode: false,
                     ocr_selected_rects: &[],
                     active_tool: ToolKind::Select,
