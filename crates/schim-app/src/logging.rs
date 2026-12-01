@@ -58,11 +58,11 @@ impl LogHub {
             (cfg.max_file_size_kb as usize).max(64) * 1024,
             Ordering::Relaxed,
         );
-        if let Ok(mut guard) = self.inner.lock() {
-            if guard.log_dir != cfg.directory || !cfg.file_enabled {
-                guard.log_dir = cfg.directory.clone();
-                guard.active_file = None;
-            }
+        if let Ok(mut guard) = self.inner.lock()
+            && (guard.log_dir != cfg.directory || !cfg.file_enabled)
+        {
+            guard.log_dir = cfg.directory.clone();
+            guard.active_file = None;
         }
     }
 

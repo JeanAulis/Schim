@@ -114,6 +114,7 @@ pub fn key_event_to_binding(
     })
 }
 
+#[allow(clippy::large_enum_variant)] // short-lived return value; boxing buys nothing
 pub enum SettingsOutcome {
     None,
     Redraw,

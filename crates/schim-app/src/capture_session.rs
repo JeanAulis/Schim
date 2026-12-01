@@ -237,7 +237,7 @@ impl CaptureSession {
                 self.drag_mode,
                 DragMode::Selecting { .. } | DragMode::ResizingSelection { .. }
             );
-        let hidden_text_node = self.ime_edit.as_ref().map(|e| e.editing_node_id).flatten();
+        let hidden_text_node = self.ime_edit.as_ref().and_then(|e| e.editing_node_id);
 
         let view = CaptureOverlayView {
             viewport_logical: (
@@ -439,32 +439,30 @@ impl CaptureSession {
                     return SessionAction::Redraw;
                 }
 
-                if let Some(sel_id) = self.doc.selected_node {
-                    if let Some(node) = self.doc.get_node(sel_id).cloned() {
-                        if let Some(handle) = node.hit_test_handle(pt, 8.0) {
-                            self.drag_mode = DragMode::DraggingHandle {
-                                node_id: sel_id,
-                                handle,
-                                before: node,
-                            };
-                            return SessionAction::Redraw;
-                        }
-                    }
+                if let Some(sel_id) = self.doc.selected_node
+                    && let Some(node) = self.doc.get_node(sel_id).cloned()
+                    && let Some(handle) = node.hit_test_handle(pt, 8.0)
+                {
+                    self.drag_mode = DragMode::DraggingHandle {
+                        node_id: sel_id,
+                        handle,
+                        before: node,
+                    };
+                    return SessionAction::Redraw;
                 }
 
                 if self.active_tool == ToolKind::Select {
                     if let Some(hit_id) = self.doc.select_at(pt, 7.0) {
-                        if is_double_click {
-                            if let Some(AnnotationNode::Text {
+                        if is_double_click
+                            && let Some(AnnotationNode::Text {
                                 origin,
                                 content,
                                 font,
                                 ..
                             }) = self.doc.get_node(hit_id).cloned()
-                            {
-                                self.open_ime_at(Some(hit_id), origin, &content, font);
-                                return SessionAction::Redraw;
-                            }
+                        {
+                            self.open_ime_at(Some(hit_id), origin, &content, font);
+                            return SessionAction::Redraw;
                         }
                         if let Some(node) = self.doc.get_node(hit_id).cloned() {
                             self.drag_mode = DragMode::MovingNode {
@@ -501,17 +499,16 @@ impl CaptureSession {
 
                 match self.active_tool {
                     ToolKind::Text => {
-                        if let Some(hit_id) = self.doc.select_at(pt, 6.0) {
-                            if let Some(AnnotationNode::Text {
+                        if let Some(hit_id) = self.doc.select_at(pt, 6.0)
+                            && let Some(AnnotationNode::Text {
                                 origin,
                                 content,
                                 font,
                                 ..
                             }) = self.doc.get_node(hit_id).cloned()
-                            {
-                                self.open_ime_at(Some(hit_id), origin, &content, font);
-                                return SessionAction::Redraw;
-                            }
+                        {
+                            self.open_ime_at(Some(hit_id), origin, &content, font);
+                            return SessionAction::Redraw;
                         }
                         let style = TextStyle {
                             font_size: (self.stroke_width * 4.0 + 8.0).clamp(14.0, 48.0),
@@ -618,15 +615,13 @@ impl CaptureSession {
                         SessionAction::Redraw
                     }
                     DragMode::MovingSelection { before_crop, .. } => {
-                        if let Some(sel) = self.selection_rect {
-                            if sel != before_crop {
-                                let phys = PhysicalRect::from_logical_rect_f(
-                                    sel,
-                                    self.monitor.scale_factor,
-                                );
-                                self.doc.set_crop_rect_recorded(phys);
-                                self.doc.ocr_cache = None;
-                            }
+                        if let Some(sel) = self.selection_rect
+                            && sel != before_crop
+                        {
+                            let phys =
+                                PhysicalRect::from_logical_rect_f(sel, self.monitor.scale_factor);
+                            self.doc.set_crop_rect_recorded(phys);
+                            self.doc.ocr_cache = None;
                         }
                         SessionAction::Redraw
                     }

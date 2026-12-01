@@ -405,10 +405,10 @@ impl PinWindow {
 
                 // 1. Live-Text OCR selection takes priority when enabled
                 if self.ocr_mode {
-                    if self.is_editing {
-                        if let Some(btn) = self.layout.toolbar.hit_test(pt_view) {
-                            return self.handle_toolbar_button(btn, gpu, filters, text_engine);
-                        }
+                    if self.is_editing
+                        && let Some(btn) = self.layout.toolbar.hit_test(pt_view)
+                    {
+                        return self.handle_toolbar_button(btn, gpu, filters, text_engine);
                     }
                     self.drag_mode = PinDragMode::OcrSelecting { anchor_doc: pt_doc };
                     self.ocr_selected_rects.clear();
@@ -455,32 +455,30 @@ impl PinWindow {
                 }
 
                 // 4. Editing mode vector handle drag
-                if let Some(sel_id) = self.doc.selected_node {
-                    if let Some(node) = self.doc.get_node(sel_id).cloned() {
-                        if let Some(handle) = node.hit_test_handle(pt_doc, 8.0 / self.zoom) {
-                            self.drag_mode = PinDragMode::DraggingHandle {
-                                node_id: sel_id,
-                                handle,
-                                before: node,
-                            };
-                            return PinEventOutcome::Redraw;
-                        }
-                    }
+                if let Some(sel_id) = self.doc.selected_node
+                    && let Some(node) = self.doc.get_node(sel_id).cloned()
+                    && let Some(handle) = node.hit_test_handle(pt_doc, 8.0 / self.zoom)
+                {
+                    self.drag_mode = PinDragMode::DraggingHandle {
+                        node_id: sel_id,
+                        handle,
+                        before: node,
+                    };
+                    return PinEventOutcome::Redraw;
                 }
 
                 if self.active_tool == ToolKind::Select {
                     if let Some(hit_id) = self.doc.select_at(pt_doc, 7.0 / self.zoom) {
-                        if is_double_click {
-                            if let Some(AnnotationNode::Text {
+                        if is_double_click
+                            && let Some(AnnotationNode::Text {
                                 origin,
                                 content,
                                 font,
                                 ..
                             }) = self.doc.get_node(hit_id).cloned()
-                            {
-                                self.open_ime_at(Some(hit_id), origin, &content, font);
-                                return PinEventOutcome::Redraw;
-                            }
+                        {
+                            self.open_ime_at(Some(hit_id), origin, &content, font);
+                            return PinEventOutcome::Redraw;
                         }
                         if let Some(node) = self.doc.get_node(hit_id).cloned() {
                             self.drag_mode = PinDragMode::MovingNode {
@@ -498,17 +496,16 @@ impl PinWindow {
 
                 match self.active_tool {
                     ToolKind::Text => {
-                        if let Some(hit_id) = self.doc.select_at(pt_doc, 6.0 / self.zoom) {
-                            if let Some(AnnotationNode::Text {
+                        if let Some(hit_id) = self.doc.select_at(pt_doc, 6.0 / self.zoom)
+                            && let Some(AnnotationNode::Text {
                                 origin,
                                 content,
                                 font,
                                 ..
                             }) = self.doc.get_node(hit_id).cloned()
-                            {
-                                self.open_ime_at(Some(hit_id), origin, &content, font);
-                                return PinEventOutcome::Redraw;
-                            }
+                        {
+                            self.open_ime_at(Some(hit_id), origin, &content, font);
+                            return PinEventOutcome::Redraw;
                         }
                         let style = TextStyle {
                             font_size: (self.stroke_width * 4.0 + 8.0).clamp(14.0, 48.0),
@@ -934,16 +931,15 @@ impl PinWindow {
             text_engine,
             &mut self.doc,
             Some(&self.base_layer),
-        ) {
-            if fs::create_dir_all(&self.save_dir).is_ok() {
-                let ts = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                let out_path = self.save_dir.join(format!("Schim_Pin_{ts}.png"));
-                let _ = fs::write(&out_path, &png_bytes);
-                tracing::info!(path = %out_path.display(), "saved Pin PNG");
-            }
+        ) && fs::create_dir_all(&self.save_dir).is_ok()
+        {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let out_path = self.save_dir.join(format!("Schim_Pin_{ts}.png"));
+            let _ = fs::write(&out_path, &png_bytes);
+            tracing::info!(path = %out_path.display(), "saved Pin PNG");
         }
         if !self.is_editing {
             let _ = self.doc.compress_base_frame();

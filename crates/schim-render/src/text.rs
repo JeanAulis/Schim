@@ -92,7 +92,7 @@ impl TextEngine {
                         .map(|c| c.to_bits())
                         .collect();
                     let glyphs = glyph_run.positioned_glyphs().map(|g| Glyph {
-                        id: g.id.into(),
+                        id: g.id,
                         x: g.x,
                         y: g.y,
                     });
@@ -190,7 +190,9 @@ mod tests {
         }
         let rgba = readback_rgba_texture(&gpu, &tex, 64, 64).expect("readback ⌘ texture");
         let bright_pixels = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| px[0] > 180 && px[1] > 180 && px[2] > 180)
             .count();
         assert!(

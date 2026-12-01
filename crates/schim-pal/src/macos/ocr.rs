@@ -143,7 +143,7 @@ pub fn rgba_frame_to_cg_image(frame: &RgbaFrame) -> Result<CFRetained<CGImage>, 
     let cs = CGColorSpace::new_device_rgb()
         .ok_or_else(|| PalError::OcrFailed("CGColorSpaceCreateDeviceRGB returned null".into()))?;
     let mut premul = frame.data.clone();
-    for px in premul.chunks_exact_mut(4) {
+    for px in premul.as_chunks_mut::<4>().0 {
         if px[3] < 255 {
             let a = u16::from(px[3]);
             px[0] = ((u16::from(px[0]) * a) / 255) as u8;

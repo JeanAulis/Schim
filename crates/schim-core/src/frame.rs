@@ -217,7 +217,7 @@ impl BaseFrameStore {
     /// Restores the uncompressed `RgbaFrame` (lossless round-trip) when entering active edit/zoom.
     pub fn ensure_active(&mut self) -> Result<Arc<RgbaFrame>, CoreError> {
         match &self.state {
-            StoreState::Active(f) => return Ok(Arc::clone(f)),
+            StoreState::Active(f) => Ok(Arc::clone(f)),
             StoreState::Compressed {
                 qoi_lz4_bytes,
                 width,

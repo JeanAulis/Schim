@@ -291,15 +291,14 @@ impl MacMediaRecorder {
             let args = args;
             while !stop_c.load(Ordering::SeqCst) {
                 let tick = Instant::now();
-                if !pause_c.load(Ordering::SeqCst) {
-                    if let Ok(cg_img) = capture_single_cg_image(&args.filter, &args.cfg) {
-                        if let Ok(frame) = cg_image_to_rgba_frame(&cg_img, 1.0) {
-                            if frame.width == u32::from(out_w) && frame.height == u32::from(out_h) {
-                                let _ = encoder.write_rgba_frame(&frame.data, Some(delay_cs));
-                                count_c.fetch_add(1, Ordering::SeqCst);
-                            }
-                        }
-                    }
+                if !pause_c.load(Ordering::SeqCst)
+                    && let Ok(cg_img) = capture_single_cg_image(&args.filter, &args.cfg)
+                    && let Ok(frame) = cg_image_to_rgba_frame(&cg_img, 1.0)
+                    && frame.width == u32::from(out_w)
+                    && frame.height == u32::from(out_h)
+                {
+                    let _ = encoder.write_rgba_frame(&frame.data, Some(delay_cs));
+                    count_c.fetch_add(1, Ordering::SeqCst);
                 }
                 let elapsed = tick.elapsed();
                 if elapsed < interval {

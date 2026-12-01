@@ -2307,7 +2307,7 @@ fn log_level_label(level: LogLevel) -> &'static str {
 }
 
 fn log_size_label(kb: u32) -> String {
-    if kb >= 1024 && kb % 1024 == 0 {
+    if kb >= 1024 && kb.is_multiple_of(1024) {
         format!("{} MB", kb / 1024)
     } else {
         format!("{kb} KB")

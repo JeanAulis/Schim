@@ -63,31 +63,30 @@ pub fn draw_annotations(
         );
     }
 
-    if draw_selection_handles {
-        if let Some(sel_id) = doc.selected_node {
-            if let Some(node) = doc.get_node(sel_id) {
-                let b = node.bounding_rect().expanded(5.0);
-                let box_rect = to_kurbo_rect(b);
-                let dashed = Stroke::new(1.5).with_dashes(0.0, [4.0, 4.0]);
-                scene.stroke(
-                    &dashed,
-                    base_transform,
-                    Color::from_rgba8(59, 130, 246, 240),
-                    None,
-                    &box_rect,
-                );
-                for h in node.control_handles() {
-                    let c = Circle::new((f64::from(h.position.x), f64::from(h.position.y)), 5.0);
-                    scene.fill(Fill::NonZero, base_transform, Color::WHITE, None, &c);
-                    scene.stroke(
-                        &Stroke::new(1.8),
-                        base_transform,
-                        Color::from_rgba8(37, 99, 235, 255),
-                        None,
-                        &c,
-                    );
-                }
-            }
+    if draw_selection_handles
+        && let Some(sel_id) = doc.selected_node
+        && let Some(node) = doc.get_node(sel_id)
+    {
+        let b = node.bounding_rect().expanded(5.0);
+        let box_rect = to_kurbo_rect(b);
+        let dashed = Stroke::new(1.5).with_dashes(0.0, [4.0, 4.0]);
+        scene.stroke(
+            &dashed,
+            base_transform,
+            Color::from_rgba8(59, 130, 246, 240),
+            None,
+            &box_rect,
+        );
+        for h in node.control_handles() {
+            let c = Circle::new((f64::from(h.position.x), f64::from(h.position.y)), 5.0);
+            scene.fill(Fill::NonZero, base_transform, Color::WHITE, None, &c);
+            scene.stroke(
+                &Stroke::new(1.8),
+                base_transform,
+                Color::from_rgba8(37, 99, 235, 255),
+                None,
+                &c,
+            );
         }
     }
 }
@@ -401,18 +400,18 @@ pub fn draw_capture_overlay(
         view.selection_confirmed && !view.ocr_mode,
     );
 
-    if view.ocr_mode {
-        if let Some(ocr_doc) = &view.doc.ocr_cache {
-            draw_ocr_overlay(
-                scene,
-                ocr_doc,
-                view.ocr_selected_rects,
-                text_engine,
-                logical_to_phys,
-                logical_to_phys,
-                view.viewport_logical,
-            );
-        }
+    if view.ocr_mode
+        && let Some(ocr_doc) = &view.doc.ocr_cache
+    {
+        draw_ocr_overlay(
+            scene,
+            ocr_doc,
+            view.ocr_selected_rects,
+            text_engine,
+            logical_to_phys,
+            logical_to_phys,
+            view.viewport_logical,
+        );
     }
 
     let mask_color = Color::from_rgba8(0, 0, 0, 120);
@@ -542,23 +541,17 @@ pub fn draw_capture_overlay(
         draw_loupe(scene, view, text_engine, logical_to_phys);
     }
 
-    if view.selection_confirmed {
-        if let Some(sel) = view.selection_rect {
-            let state = ToolbarState::new(
-                view.doc,
-                view.active_tool,
-                view.active_color,
-                view.ocr_mode,
-                Some(view.cursor_logical),
-            );
-            return draw_capture_toolbar(
-                scene,
-                (vw, vh),
-                sel.normalized(),
-                &state,
-                logical_to_phys,
-            );
-        }
+    if view.selection_confirmed
+        && let Some(sel) = view.selection_rect
+    {
+        let state = ToolbarState::new(
+            view.doc,
+            view.active_tool,
+            view.active_color,
+            view.ocr_mode,
+            Some(view.cursor_logical),
+        );
+        return draw_capture_toolbar(scene, (vw, vh), sel.normalized(), &state, logical_to_phys);
     }
 
     ToolbarLayout::default()

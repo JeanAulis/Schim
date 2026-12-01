@@ -10,6 +10,11 @@ members = [
 # Patched copies of upstream crates; see third_party/README.md.
 exclude = ["third_party"]
 
+[workspace.lints.clippy]
+# Render and platform entry points take many plain parameters by design.
+too_many_arguments = "allow"
+type_complexity = "allow"
+
 [workspace.package]
 version = "0.3.0"
 edition = "2024"

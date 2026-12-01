@@ -473,10 +473,10 @@ impl SchimApp {
         };
         self.hotkey_conflicts = conflicts.clone();
 
-        if shortcuts_changed || old_lang != self.config.language {
-            if let Some(tray) = &self.tray {
-                tray.update_shortcuts(&self.config.shortcuts);
-            }
+        if (shortcuts_changed || old_lang != self.config.language)
+            && let Some(tray) = &self.tray
+        {
+            tray.update_shortcuts(&self.config.shortcuts);
         }
         for session in self.capture_sessions.values_mut() {
             session.set_runtime_prefs(

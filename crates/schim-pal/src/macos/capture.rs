@@ -352,7 +352,7 @@ pub fn cg_image_to_rgba_frame(img: &CGImage, scale_factor: f32) -> Result<RgbaFr
     drop(ctx);
 
     // Unpremultiply alpha where needed (opaque screen capture normally has alpha=255).
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
             let af = f32::from(a) / 255.0;
@@ -366,7 +366,7 @@ pub fn cg_image_to_rgba_frame(img: &CGImage, scale_factor: f32) -> Result<RgbaFr
         .map_err(|e| PalError::CaptureFailed(e.to_string()))
 }
 
-fn dict_value<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<*const c_void> {
+fn dict_value(dict: &CFDictionary, key: &CFString) -> Option<*const c_void> {
     let ptr = unsafe { dict.value((key as *const CFString).cast::<c_void>()) };
     if ptr.is_null() { None } else { Some(ptr) }
 }

@@ -96,14 +96,13 @@ impl SchimDocument {
             .iter()
             .enumerate()
             .find(|(_, n)| n.id() == id)
+            && *after != before
         {
-            if *after != before {
-                self.history.push_applied(DocOp::ReplaceNode {
-                    index,
-                    before,
-                    after: after.clone(),
-                });
-            }
+            self.history.push_applied(DocOp::ReplaceNode {
+                index,
+                before,
+                after: after.clone(),
+            });
         }
     }
 
@@ -187,10 +186,10 @@ impl SchimDocument {
             .history
             .undo(&mut self.annotations, &mut self.crop_rect);
         if changed {
-            if let Some(sel) = self.selected_node {
-                if self.get_node(sel).is_none() {
-                    self.selected_node = None;
-                }
+            if let Some(sel) = self.selected_node
+                && self.get_node(sel).is_none()
+            {
+                self.selected_node = None;
             }
             self.recompute_next_step_index();
         }

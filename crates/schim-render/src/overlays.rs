@@ -163,18 +163,18 @@ pub fn draw_pin_window(
         view.is_editing && !view.ocr_mode,
     );
 
-    if view.ocr_mode {
-        if let Some(ocr_doc) = &view.doc.ocr_cache {
-            draw_ocr_overlay(
-                scene,
-                ocr_doc,
-                view.ocr_selected_rects,
-                text_engine,
-                doc_to_pin_phys,
-                ui_to_phys,
-                view.image_logical,
-            );
-        }
+    if view.ocr_mode
+        && let Some(ocr_doc) = &view.doc.ocr_cache
+    {
+        draw_ocr_overlay(
+            scene,
+            ocr_doc,
+            view.ocr_selected_rects,
+            text_engine,
+            doc_to_pin_phys,
+            ui_to_phys,
+            view.image_logical,
+        );
     }
     scene.pop_layer();
 

@@ -610,14 +610,13 @@ impl AnnotationNode {
                     points.push(StrokePoint::new(pt.x, pt.y, 1.0));
                 }
             }
-            Self::Highlighter { points, .. } => {
+            Self::Highlighter { points, .. }
                 if points
                     .last()
                     .map(|last| last.distance_to(pt) >= 2.0)
-                    .unwrap_or(true)
-                {
-                    points.push(pt);
-                }
+                    .unwrap_or(true) =>
+            {
+                points.push(pt);
             }
             _ => {}
         }
