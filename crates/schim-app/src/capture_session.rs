@@ -10,7 +10,7 @@ use schim_core::{
     AnnotationNode, ColorFormat, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId,
     PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
     WindowRectInfo,
-    annotation::{drag_rect_handle, rect_8_handles},
+    annotation::{drag_rect_handle, hit_test_rect_resize},
 };
 use schim_pal::RecordingFormat;
 use schim_pal::platform::default_clipboard;
@@ -21,7 +21,12 @@ use schim_render::{
 };
 use winit::event::{ElementState, KeyEvent, MouseButton};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::Window;
+use winit::window::{CursorIcon, Window};
+
+/// Grab distance (logical px) from a confirmed selection's edge that starts a resize.
+const SELECTION_EDGE_GRAB: f32 = 8.0;
+/// Grab distance (logical px) around a selection corner; corners win over edges.
+const SELECTION_CORNER_GRAB: f32 = 12.0;
 
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
@@ -120,6 +125,8 @@ pub struct CaptureSession {
     save_dir: PathBuf,
     shortcuts: ShortcutConfig,
     scene: Scene,
+    /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
+    cursor_icon: CursorIcon,
 }
 
 impl CaptureSession {
@@ -198,6 +205,7 @@ impl CaptureSession {
             save_dir,
             shortcuts,
             scene: Scene::new(),
+            cursor_icon: CursorIcon::Default,
         })
     }
 
@@ -288,6 +296,12 @@ impl CaptureSession {
     }
 
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
+        let action = self.handle_cursor_moved(phys_x, phys_y);
+        self.refresh_cursor();
+        action
+    }
+
+    fn handle_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
         let s = f64::from(self.monitor.scale_factor.max(0.1));
         let pt = PointF::new((phys_x / s) as f32, (phys_y / s) as f32);
         self.cursor_logical = pt;
@@ -376,6 +390,93 @@ impl CaptureSession {
     }
 
     pub fn on_mouse_input(
+        &mut self,
+        state: ElementState,
+        button: MouseButton,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
+        let action = self.handle_mouse_input(state, button, gpu, filters, text_engine);
+        self.refresh_cursor();
+        action
+    }
+
+    /// Resize handle of the confirmed selection under `pt`, if any.
+    fn selection_resize_handle_at(&self, pt: PointF) -> Option<ControlHandleKind> {
+        let sel = self.selection_rect?;
+        hit_test_rect_resize(sel, pt, SELECTION_EDGE_GRAB, SELECTION_CORNER_GRAB)
+    }
+
+    /// Cursor that tells the user what a press at the current point would do. Mirrors the
+    /// hit-test order of `handle_mouse_input`.
+    fn desired_cursor(&self) -> CursorIcon {
+        match &self.drag_mode {
+            DragMode::ResizingSelection { handle } => return handle_cursor(*handle),
+            DragMode::DraggingHandle { handle, .. } => return handle_cursor(*handle),
+            DragMode::MovingSelection { .. } | DragMode::MovingNode { .. } => {
+                return CursorIcon::Move;
+            }
+            DragMode::Selecting { .. } | DragMode::OcrSelecting { .. } => {
+                return CursorIcon::Default;
+            }
+            DragMode::DrawingNode { .. } => return CursorIcon::Crosshair,
+            DragMode::None => {}
+        }
+
+        let pt = self.cursor_logical;
+        if !self.selection_confirmed
+            || self.ocr_mode
+            || self.ime_edit.is_some()
+            || self.toolbar_layout.contains(pt)
+        {
+            return CursorIcon::Default;
+        }
+
+        if let Some(handle) = self
+            .doc
+            .selected_node
+            .and_then(|id| self.doc.get_node(id))
+            .and_then(|node| node.hit_test_handle(pt, 8.0))
+        {
+            return handle_cursor(handle);
+        }
+
+        if self.active_tool == ToolKind::Text {
+            return CursorIcon::Text;
+        }
+        if self.active_tool != ToolKind::Select {
+            return CursorIcon::Crosshair;
+        }
+        if self
+            .doc
+            .annotations
+            .iter()
+            .any(|n| n.hit_test_node(pt, 7.0))
+        {
+            return CursorIcon::Move;
+        }
+        if let Some(handle) = self.selection_resize_handle_at(pt) {
+            return handle_cursor(handle);
+        }
+        if self
+            .selection_rect
+            .is_some_and(|s| s.normalized().contains(pt))
+        {
+            return CursorIcon::Move;
+        }
+        CursorIcon::Default
+    }
+
+    fn refresh_cursor(&mut self) {
+        let icon = self.desired_cursor();
+        if icon != self.cursor_icon {
+            self.cursor_icon = icon;
+            self.window.set_cursor(icon);
+        }
+    }
+
+    fn handle_mouse_input(
         &mut self,
         state: ElementState,
         button: MouseButton,
@@ -476,11 +577,9 @@ impl CaptureSession {
 
                     if let Some(sel) = self.selection_rect {
                         let norm = sel.normalized();
-                        for h in rect_8_handles(norm) {
-                            if h.position.distance_to(pt) <= 8.0 {
-                                self.drag_mode = DragMode::ResizingSelection { handle: h.kind };
-                                return SessionAction::Redraw;
-                            }
+                        if let Some(handle) = self.selection_resize_handle_at(pt) {
+                            self.drag_mode = DragMode::ResizingSelection { handle };
+                            return SessionAction::Redraw;
                         }
                         if norm.contains(pt) {
                             if is_double_click {
@@ -650,6 +749,18 @@ impl CaptureSession {
     }
 
     pub fn on_key_input(
+        &mut self,
+        event: &KeyEvent,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
+        let action = self.handle_key_input(event, gpu, filters, text_engine);
+        self.refresh_cursor();
+        action
+    }
+
+    fn handle_key_input(
         &mut self,
         event: &KeyEvent,
         gpu: &GpuContext,
@@ -993,6 +1104,20 @@ impl CaptureSession {
                 }
             }
             Err(e) => tracing::error!(error = %e, "offscreen PNG export failed"),
+        }
+    }
+}
+
+/// Cursor for dragging a control handle: resize arrows for rect edges/corners.
+fn handle_cursor(handle: ControlHandleKind) -> CursorIcon {
+    match handle {
+        ControlHandleKind::TopLeft | ControlHandleKind::BottomRight => CursorIcon::NwseResize,
+        ControlHandleKind::TopRight | ControlHandleKind::BottomLeft => CursorIcon::NeswResize,
+        ControlHandleKind::Top | ControlHandleKind::Bottom => CursorIcon::NsResize,
+        ControlHandleKind::Left | ControlHandleKind::Right => CursorIcon::EwResize,
+        ControlHandleKind::Move => CursorIcon::Move,
+        ControlHandleKind::Start | ControlHandleKind::End | ControlHandleKind::ControlPoint => {
+            CursorIcon::Crosshair
         }
     }
 }

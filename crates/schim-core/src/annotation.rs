@@ -679,6 +679,44 @@ pub fn rect_8_handles(r: RectF) -> Vec<ControlHandle> {
     ]
 }
 
+/// Which resize handle of `r` the point `pt` grabs: a corner within `corner_tol`, otherwise
+/// anywhere along an edge within `edge_tol` (inside or outside the rect).
+pub fn hit_test_rect_resize(
+    r: RectF,
+    pt: PointF,
+    edge_tol: f32,
+    corner_tol: f32,
+) -> Option<ControlHandleKind> {
+    let r = r.normalized();
+    let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom());
+    let near = |a: f32, b: f32, tol: f32| (a - b).abs() <= tol;
+
+    for (cx, cy, kind) in [
+        (x0, y0, ControlHandleKind::TopLeft),
+        (x1, y0, ControlHandleKind::TopRight),
+        (x1, y1, ControlHandleKind::BottomRight),
+        (x0, y1, ControlHandleKind::BottomLeft),
+    ] {
+        if near(pt.x, cx, corner_tol) && near(pt.y, cy, corner_tol) {
+            return Some(kind);
+        }
+    }
+
+    let within_x = pt.x >= x0 - edge_tol && pt.x <= x1 + edge_tol;
+    let within_y = pt.y >= y0 - edge_tol && pt.y <= y1 + edge_tol;
+    if within_x && near(pt.y, y0, edge_tol) {
+        Some(ControlHandleKind::Top)
+    } else if within_x && near(pt.y, y1, edge_tol) {
+        Some(ControlHandleKind::Bottom)
+    } else if within_y && near(pt.x, x0, edge_tol) {
+        Some(ControlHandleKind::Left)
+    } else if within_y && near(pt.x, x1, edge_tol) {
+        Some(ControlHandleKind::Right)
+    } else {
+        None
+    }
+}
+
 pub fn drag_rect_handle(r: RectF, kind: ControlHandleKind, pt: PointF) -> RectF {
     let mut x0 = r.x;
     let mut y0 = r.y;
@@ -768,6 +806,22 @@ fn point_to_segment_dist(p: PointF, a: PointF, b: PointF) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rect_resize_hit_test_covers_corners_and_whole_edges() {
+        let r = RectF::new(100.0, 100.0, 200.0, 100.0);
+        let hit = |x, y| hit_test_rect_resize(r, PointF::new(x, y), 8.0, 12.0);
+        assert_eq!(hit(95.0, 96.0), Some(ControlHandleKind::TopLeft));
+        assert_eq!(hit(305.0, 205.0), Some(ControlHandleKind::BottomRight));
+        // Far from the midpoint dot, but still on the edge.
+        assert_eq!(hit(140.0, 103.0), Some(ControlHandleKind::Top));
+        assert_eq!(hit(260.0, 196.0), Some(ControlHandleKind::Bottom));
+        assert_eq!(hit(94.0, 130.0), Some(ControlHandleKind::Left));
+        assert_eq!(hit(306.0, 170.0), Some(ControlHandleKind::Right));
+        assert_eq!(hit(200.0, 150.0), None);
+        assert_eq!(hit(200.0, 80.0), None);
+        assert_eq!(hit(330.0, 150.0), None);
+    }
 
     #[test]
     fn rect_hit_test_and_handle_drag_work_accurately() {
