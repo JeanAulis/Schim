@@ -67,16 +67,6 @@ pub fn draw_annotations(
         && let Some(sel_id) = doc.selected_node
         && let Some(node) = doc.get_node(sel_id)
     {
-        let b = node.bounding_rect().expanded(5.0);
-        let box_rect = to_kurbo_rect(b);
-        let dashed = Stroke::new(1.5).with_dashes(0.0, [4.0, 4.0]);
-        scene.stroke(
-            &dashed,
-            base_transform,
-            Color::from_rgba8(59, 130, 246, 240),
-            None,
-            &box_rect,
-        );
         for h in node.control_handles() {
             let c = Circle::new((f64::from(h.position.x), f64::from(h.position.y)), 5.0);
             scene.fill(Fill::NonZero, base_transform, Color::WHITE, None, &c);
