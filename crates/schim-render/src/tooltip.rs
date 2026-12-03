@@ -25,7 +25,6 @@ const UNDO: &str = "⌘Z";
 const REDO: &str = "⇧⌘Z";
 const SAVE: &str = "⌘S";
 const COPY: &str = "⌘C";
-const RETURN: &str = "↩";
 const ESCAPE: &str = "Esc";
 
 fn tool_name(t: &Strings, tool: ToolKind) -> &'static str {
@@ -75,13 +74,23 @@ pub fn toolbar_tooltip(
         ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_macos()),
         ToolbarButtonKind::RecordMp4 => t.tip_record_mp4.to_owned(),
         ToolbarButtonKind::RecordGif => t.tip_record_gif.to_owned(),
-        ToolbarButtonKind::Save => with_key(t.tip_save, SAVE),
+        // On the capture toolbar these three follow the user's after-capture shortcuts.
+        ToolbarButtonKind::Save => match surface {
+            ToolbarSurface::Capture => {
+                with_key(t.tip_save, &shortcuts.capture_save.display_macos())
+            }
+            ToolbarSurface::Pin => with_key(t.tip_save, SAVE),
+        },
         ToolbarButtonKind::Copy => match surface {
-            ToolbarSurface::Capture => with_key(t.tip_confirm, RETURN),
+            ToolbarSurface::Capture => {
+                with_key(t.tip_confirm, &shortcuts.capture_copy.display_macos())
+            }
             ToolbarSurface::Pin => with_key(t.tip_copy, COPY),
         },
         ToolbarButtonKind::Cancel => match surface {
-            ToolbarSurface::Capture => with_key(t.tip_cancel, ESCAPE),
+            ToolbarSurface::Capture => {
+                with_key(t.tip_cancel, &shortcuts.capture_cancel.display_macos())
+            }
             ToolbarSurface::Pin => with_key(
                 t.tip_done_editing,
                 &shortcuts.local_edit_pin.display_macos(),

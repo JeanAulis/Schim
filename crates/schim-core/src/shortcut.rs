@@ -45,6 +45,57 @@ impl ShortcutModifiers {
     }
 }
 
+/// Mouse gesture usable in place of a key in a [`HotkeyBinding`].
+///
+/// Only the after-capture action slots accept these (see [`ShortcutSlot::accepts_mouse`]);
+/// the capture overlay recognises them once the selection is confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseGesture {
+    /// Pressing the middle button (scroll wheel) once.
+    MiddleClick,
+    /// Two left presses within the double-click interval and distance tolerance.
+    DoubleLeftClick,
+    /// Two right presses within the double-click interval and distance tolerance.
+    DoubleRightClick,
+}
+
+impl MouseGesture {
+    pub const ALL: [Self; 3] = [
+        Self::MiddleClick,
+        Self::DoubleLeftClick,
+        Self::DoubleRightClick,
+    ];
+
+    /// Canonical token written to `config.toml`.
+    pub const fn config_token(self) -> &'static str {
+        match self {
+            Self::MiddleClick => "MouseMiddle",
+            Self::DoubleLeftClick => "DoubleClickLeft",
+            Self::DoubleRightClick => "DoubleClickRight",
+        }
+    }
+
+    /// Parses a lowercase token; accepts the canonical form plus a few readable aliases.
+    fn from_lower_token(lower: &str) -> Option<Self> {
+        match lower {
+            "mousemiddle" | "middleclick" | "middle" => Some(Self::MiddleClick),
+            "doubleclickleft" | "leftdoubleclick" | "doubleclick" => Some(Self::DoubleLeftClick),
+            "doubleclickright" | "rightdoubleclick" => Some(Self::DoubleRightClick),
+            _ => None,
+        }
+    }
+
+    /// Localised, human-readable gesture name.
+    pub fn label(self) -> &'static str {
+        let t = crate::i18n::t();
+        match self {
+            Self::MiddleClick => t.mouse_middle_click,
+            Self::DoubleLeftClick => t.mouse_double_left_click,
+            Self::DoubleRightClick => t.mouse_double_right_click,
+        }
+    }
+}
+
 /// Primary non-modifier key in a shortcut binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShortcutKey {
@@ -54,9 +105,18 @@ pub enum ShortcutKey {
     F(u8),
     Space,
     Tab,
+    /// Return / keypad Enter.
+    Enter,
+    Escape,
+    /// A mouse gesture instead of a key (after-capture action slots only).
+    Mouse(MouseGesture),
 }
 
 impl ShortcutKey {
+    pub const fn is_mouse(self) -> bool {
+        matches!(self, Self::Mouse(_))
+    }
+
     fn is_supported_char(ch: char) -> bool {
         ch.is_ascii_uppercase()
             || ch.is_ascii_digit()
@@ -74,6 +134,9 @@ impl fmt::Display for ShortcutKey {
             Self::F(n) => write!(f, "F{n}"),
             Self::Space => f.write_str("Space"),
             Self::Tab => f.write_str("Tab"),
+            Self::Enter => f.write_str("Enter"),
+            Self::Escape => f.write_str("Escape"),
+            Self::Mouse(g) => f.write_str(g.config_token()),
         }
     }
 }
@@ -97,7 +160,22 @@ impl HotkeyBinding {
         }
     }
 
-    /// Formats using macOS Apple symbols (`⌃⌥⇧⌘A`, `F1`, `T`).
+    pub const fn mouse(modifiers: ShortcutModifiers, gesture: MouseGesture) -> Self {
+        Self {
+            modifiers,
+            key: ShortcutKey::Mouse(gesture),
+        }
+    }
+
+    /// The mouse gesture this binding uses, if it is not a keyboard binding.
+    pub const fn mouse_gesture(&self) -> Option<MouseGesture> {
+        match self.key {
+            ShortcutKey::Mouse(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// Formats using macOS Apple symbols (`⌃⌥⇧⌘A`, `F1`, `T`, `↩`, `⌘ 中键单击`).
     pub fn display_macos(&self) -> String {
         let mut out = String::new();
         if self.modifiers.ctrl {
@@ -120,27 +198,41 @@ impl HotkeyBinding {
             }
             ShortcutKey::Space => out.push_str("Space"),
             ShortcutKey::Tab => out.push_str("Tab"),
+            ShortcutKey::Enter => out.push('↩'),
+            ShortcutKey::Escape => out.push_str("Esc"),
+            ShortcutKey::Mouse(g) => {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(g.label());
+            }
         }
         out
     }
 
     /// Global OS hotkeys must carry `Cmd`/`Ctrl`/`Alt` or be a function key (`F1..=F12`)
-    /// so normal typing isn't hijacked system-wide.
+    /// so normal typing isn't hijacked system-wide. Mouse gestures can never be global.
     pub fn is_valid_global(&self) -> bool {
-        self.modifiers.has_primary_modifier() || matches!(self.key, ShortcutKey::F(1..=12))
+        !self.key.is_mouse()
+            && (self.modifiers.has_primary_modifier() || matches!(self.key, ShortcutKey::F(1..=12)))
     }
 
-    fn is_reserved_local(&self) -> bool {
-        if self.modifiers.ctrl || self.modifiers.alt {
+    /// Built-in bindings a local slot can't take: `⌘C` (copy) and `⌘Z` / `⌘⇧Z` (undo /
+    /// redo) are fixed everywhere; `⌘S` (pin windows save with it) and plain `Esc` (backs out
+    /// of modes, then closes) are fixed except for the capture slot that owns them by default.
+    fn is_reserved_for(&self, slot: ShortcutSlot) -> bool {
+        let m = self.modifiers;
+        if m.ctrl || m.alt {
             return false;
         }
-        matches!(
-            (self.modifiers.cmd, self.modifiers.shift, self.key),
-            (true, false, ShortcutKey::Char('C'))
-                | (true, false, ShortcutKey::Char('S'))
-                | (true, false, ShortcutKey::Char('Z'))
-                | (true, true, ShortcutKey::Char('Z'))
-        )
+        match (m.cmd, m.shift, self.key) {
+            (true, false, ShortcutKey::Char('C' | 'Z')) | (true, true, ShortcutKey::Char('Z')) => {
+                true
+            }
+            (true, false, ShortcutKey::Char('S')) => slot != ShortcutSlot::CaptureSave,
+            (false, false, ShortcutKey::Escape) => slot != ShortcutSlot::CaptureCancel,
+            _ => false,
+        }
     }
 }
 
@@ -198,6 +290,15 @@ impl FromStr for HotkeyBinding {
         };
 
         let mut key: Option<ShortcutKey> = None;
+        let named_key = |lower: &str| -> Option<ShortcutKey> {
+            match lower {
+                "space" => Some(ShortcutKey::Space),
+                "tab" => Some(ShortcutKey::Tab),
+                "enter" | "return" | "↩" => Some(ShortcutKey::Enter),
+                "escape" | "esc" | "⎋" => Some(ShortcutKey::Escape),
+                _ => MouseGesture::from_lower_token(lower).map(ShortcutKey::Mouse),
+            }
+        };
         for token in tokens {
             if token.is_empty() {
                 return Err(ShortcutError::ParseError(format!(
@@ -205,25 +306,19 @@ impl FromStr for HotkeyBinding {
                 )));
             }
             let lower = token.to_ascii_lowercase();
+            if let Some(named) = named_key(&lower) {
+                if key.replace(named).is_some() {
+                    return Err(ShortcutError::ParseError(format!(
+                        "multiple keys in shortcut {raw:?}"
+                    )));
+                }
+                continue;
+            }
             match lower.as_str() {
                 "cmd" | "command" | "super" | "meta" | "⌘" => mods.cmd = true,
                 "ctrl" | "control" | "⌃" => mods.ctrl = true,
                 "alt" | "opt" | "option" | "⌥" => mods.alt = true,
                 "shift" | "⇧" => mods.shift = true,
-                "space" => {
-                    if key.replace(ShortcutKey::Space).is_some() {
-                        return Err(ShortcutError::ParseError(format!(
-                            "multiple keys in shortcut {raw:?}"
-                        )));
-                    }
-                }
-                "tab" => {
-                    if key.replace(ShortcutKey::Tab).is_some() {
-                        return Err(ShortcutError::ParseError(format!(
-                            "multiple keys in shortcut {raw:?}"
-                        )));
-                    }
-                }
                 _ if lower.starts_with('f') && lower.len() >= 2 => {
                     let num: u8 = lower[1..].parse().map_err(|_| {
                         ShortcutError::ParseError(format!("unknown key token {token:?}"))
@@ -299,17 +394,26 @@ pub enum ShortcutSlot {
     LocalOcr,
     LocalPassthrough,
     LocalCopyColor,
+    /// After capture: copy the selection to the clipboard and close.
+    CaptureCopy,
+    /// After capture: save the selection as PNG and close.
+    CaptureSave,
+    /// After capture: discard and close the overlay.
+    CaptureCancel,
 }
 
 impl ShortcutSlot {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
         Self::GlobalRecord,
         Self::GlobalUnlockPins,
+        Self::CaptureCopy,
+        Self::CaptureSave,
         Self::LocalPin,
-        Self::LocalEditPin,
         Self::LocalOcr,
+        Self::CaptureCancel,
+        Self::LocalEditPin,
         Self::LocalPassthrough,
         Self::LocalCopyColor,
     ];
@@ -321,10 +425,31 @@ impl ShortcutSlot {
         Self::GlobalUnlockPins,
     ];
 
-    pub const LOCAL_SLOTS: [Self; 5] = [
+    /// Every in-app (non-global) slot; one binding may be used by only one of them.
+    pub const LOCAL_SLOTS: [Self; 8] = [
+        Self::CaptureCopy,
+        Self::CaptureSave,
         Self::LocalPin,
-        Self::LocalEditPin,
         Self::LocalOcr,
+        Self::CaptureCancel,
+        Self::LocalEditPin,
+        Self::LocalPassthrough,
+        Self::LocalCopyColor,
+    ];
+
+    /// Actions available once a capture selection is confirmed; these also accept mouse
+    /// gestures. Listed in the order the Settings window shows them.
+    pub const CAPTURE_ACTION_SLOTS: [Self; 5] = [
+        Self::CaptureCopy,
+        Self::CaptureSave,
+        Self::LocalPin,
+        Self::LocalOcr,
+        Self::CaptureCancel,
+    ];
+
+    /// Local slots outside the after-capture actions (pin windows, colour picker).
+    pub const PIN_AND_PICKER_SLOTS: [Self; 3] = [
+        Self::LocalEditPin,
         Self::LocalPassthrough,
         Self::LocalCopyColor,
     ];
@@ -334,6 +459,12 @@ impl ShortcutSlot {
             self,
             Self::GlobalCapture | Self::GlobalOcr | Self::GlobalRecord | Self::GlobalUnlockPins
         )
+    }
+
+    /// Whether this slot may be bound to a [`MouseGesture`]. Only the after-capture
+    /// actions can: the capture overlay is the only place that recognises gestures.
+    pub fn accepts_mouse(self) -> bool {
+        Self::CAPTURE_ACTION_SLOTS.contains(&self)
     }
 
     /// Localised, human-readable name of the action bound to this slot.
@@ -349,6 +480,9 @@ impl ShortcutSlot {
             Self::LocalOcr => t.slot_local_ocr,
             Self::LocalPassthrough => t.slot_local_passthrough,
             Self::LocalCopyColor => t.slot_local_copy_color,
+            Self::CaptureCopy => t.slot_capture_copy,
+            Self::CaptureSave => t.slot_capture_save,
+            Self::CaptureCancel => t.slot_capture_cancel,
         }
     }
 }
@@ -359,6 +493,7 @@ pub enum ShortcutError {
     ParseError(String),
     GlobalRequiresModifier,
     ReservedKey,
+    MouseNotSupported,
     Conflict { existing: ShortcutSlot },
 }
 
@@ -369,6 +504,7 @@ impl fmt::Display for ShortcutError {
             Self::ParseError(raw) => f.write_str(&crate::i18n::fill(t.err_shortcut_parse, &[raw])),
             Self::GlobalRequiresModifier => f.write_str(t.err_shortcut_needs_modifier),
             Self::ReservedKey => f.write_str(t.err_shortcut_reserved),
+            Self::MouseNotSupported => f.write_str(t.err_shortcut_mouse_unsupported),
             Self::Conflict { existing } => f.write_str(&crate::i18n::fill(
                 t.err_shortcut_conflict,
                 &[&existing.label()],
@@ -392,6 +528,9 @@ pub struct ShortcutConfig {
     pub local_ocr: HotkeyBinding,
     pub local_passthrough: HotkeyBinding,
     pub local_copy_color: HotkeyBinding,
+    pub capture_copy: HotkeyBinding,
+    pub capture_save: HotkeyBinding,
+    pub capture_cancel: HotkeyBinding,
 }
 
 impl Default for ShortcutConfig {
@@ -412,6 +551,9 @@ impl Default for ShortcutConfig {
             local_ocr: HotkeyBinding::key_only(ShortcutKey::Char('O')),
             local_passthrough: HotkeyBinding::key_only(ShortcutKey::Char('P')),
             local_copy_color: HotkeyBinding::key_only(ShortcutKey::Char('C')),
+            capture_copy: HotkeyBinding::key_only(ShortcutKey::Enter),
+            capture_save: HotkeyBinding::new(ShortcutModifiers::CMD, ShortcutKey::Char('S')),
+            capture_cancel: HotkeyBinding::key_only(ShortcutKey::Escape),
         }
     }
 }
@@ -428,6 +570,9 @@ impl ShortcutConfig {
             ShortcutSlot::LocalOcr => self.local_ocr,
             ShortcutSlot::LocalPassthrough => self.local_passthrough,
             ShortcutSlot::LocalCopyColor => self.local_copy_color,
+            ShortcutSlot::CaptureCopy => self.capture_copy,
+            ShortcutSlot::CaptureSave => self.capture_save,
+            ShortcutSlot::CaptureCancel => self.capture_cancel,
         }
     }
 
@@ -442,7 +587,31 @@ impl ShortcutConfig {
             ShortcutSlot::LocalOcr => self.local_ocr = binding,
             ShortcutSlot::LocalPassthrough => self.local_passthrough = binding,
             ShortcutSlot::LocalCopyColor => self.local_copy_color = binding,
+            ShortcutSlot::CaptureCopy => self.capture_copy = binding,
+            ShortcutSlot::CaptureSave => self.capture_save = binding,
+            ShortcutSlot::CaptureCancel => self.capture_cancel = binding,
         }
+    }
+
+    /// The after-capture action slot `binding` triggers, if any.
+    pub fn capture_action_for(&self, binding: HotkeyBinding) -> Option<ShortcutSlot> {
+        ShortcutSlot::CAPTURE_ACTION_SLOTS
+            .into_iter()
+            .find(|&slot| self.get(slot) == binding)
+    }
+
+    /// Resets bindings a hand-edited `config.toml` put where they can never fire (a mouse
+    /// gesture on a slot that only takes keys) back to their defaults. Returns the slots reset.
+    pub fn sanitize(&mut self) -> Vec<ShortcutSlot> {
+        let defaults = Self::default();
+        let mut reset = Vec::new();
+        for slot in ShortcutSlot::ALL {
+            if self.get(slot).key.is_mouse() && !slot.accepts_mouse() {
+                self.set_unchecked(slot, defaults.get(slot));
+                reset.push(slot);
+            }
+        }
+        reset
     }
 
     /// Validates modifier rules, reserved built-in bindings, and per-scope duplicates
@@ -452,10 +621,13 @@ impl ShortcutConfig {
         slot: ShortcutSlot,
         binding: HotkeyBinding,
     ) -> Result<(), ShortcutError> {
+        if binding.key.is_mouse() && !slot.accepts_mouse() {
+            return Err(ShortcutError::MouseNotSupported);
+        }
         if slot.is_global() && !binding.is_valid_global() {
             return Err(ShortcutError::GlobalRequiresModifier);
         }
-        if !slot.is_global() && binding.is_reserved_local() {
+        if !slot.is_global() && binding.is_reserved_for(slot) {
             return Err(ShortcutError::ReservedKey);
         }
         if self.get(slot) == binding {
@@ -498,6 +670,182 @@ mod tests {
             let reparsed: HotkeyBinding = parsed.to_string().parse().expect("reparse canonical");
             assert_eq!(parsed, reparsed);
         }
+    }
+
+    #[test]
+    fn mouse_and_named_key_bindings_roundtrip() {
+        let cases = [
+            (
+                "MouseMiddle",
+                HotkeyBinding::mouse(ShortcutModifiers::NONE, MouseGesture::MiddleClick),
+            ),
+            (
+                "DoubleClickLeft",
+                HotkeyBinding::mouse(ShortcutModifiers::NONE, MouseGesture::DoubleLeftClick),
+            ),
+            (
+                "DoubleClickRight",
+                HotkeyBinding::mouse(ShortcutModifiers::NONE, MouseGesture::DoubleRightClick),
+            ),
+            (
+                "Cmd+MouseMiddle",
+                HotkeyBinding::mouse(ShortcutModifiers::CMD, MouseGesture::MiddleClick),
+            ),
+            (
+                "Cmd+Shift+DoubleClickRight",
+                HotkeyBinding::mouse(ShortcutModifiers::CMD_SHIFT, MouseGesture::DoubleRightClick),
+            ),
+            ("Enter", HotkeyBinding::key_only(ShortcutKey::Enter)),
+            ("Escape", HotkeyBinding::key_only(ShortcutKey::Escape)),
+            (
+                "Cmd+Enter",
+                HotkeyBinding::new(ShortcutModifiers::CMD, ShortcutKey::Enter),
+            ),
+        ];
+        for (canonical, expected) in cases {
+            let parsed: HotkeyBinding = canonical.parse().expect("parse binding");
+            assert_eq!(parsed, expected, "{canonical}");
+            assert_eq!(parsed.to_string(), canonical);
+        }
+
+        // Aliases and case-insensitivity normalise to the canonical spelling.
+        let aliases = [
+            ("middleclick", "MouseMiddle"),
+            ("cmd + doubleclickleft", "Cmd+DoubleClickLeft"),
+            ("RightDoubleClick", "DoubleClickRight"),
+            ("⌘DoubleClickLeft", "Cmd+DoubleClickLeft"),
+            ("return", "Enter"),
+            ("Esc", "Escape"),
+        ];
+        for (alias, canonical) in aliases {
+            let parsed: HotkeyBinding = alias.parse().expect("parse alias");
+            assert_eq!(parsed.to_string(), canonical, "{alias}");
+        }
+
+        // A key and a gesture (or two gestures) can't share one binding.
+        assert!("A+MouseMiddle".parse::<HotkeyBinding>().is_err());
+        assert!(
+            "DoubleClickLeft+DoubleClickRight"
+                .parse::<HotkeyBinding>()
+                .is_err()
+        );
+        assert!("TripleClick".parse::<HotkeyBinding>().is_err());
+
+        let middle: HotkeyBinding = "MouseMiddle".parse().unwrap();
+        assert_eq!(middle.mouse_gesture(), Some(MouseGesture::MiddleClick));
+        assert!(!middle.is_valid_global());
+        let cmd_middle: HotkeyBinding = "Cmd+MouseMiddle".parse().unwrap();
+        assert!(!cmd_middle.is_valid_global());
+    }
+
+    #[test]
+    fn mouse_gestures_only_bind_to_capture_actions() {
+        let mut cfg = ShortcutConfig::default();
+        let dbl_left: HotkeyBinding = "DoubleClickLeft".parse().unwrap();
+        let middle: HotkeyBinding = "MouseMiddle".parse().unwrap();
+
+        for slot in ShortcutSlot::ALL {
+            let expected_ok = slot.accepts_mouse();
+            let mut probe = cfg.clone();
+            let res = probe.try_set(slot, middle);
+            assert_eq!(res.is_ok(), expected_ok, "{slot:?}");
+            if !expected_ok {
+                assert_eq!(res, Err(ShortcutError::MouseNotSupported));
+            }
+        }
+
+        assert_eq!(cfg.try_set(ShortcutSlot::LocalPin, dbl_left), Ok(()));
+        assert_eq!(
+            cfg.capture_action_for(dbl_left),
+            Some(ShortcutSlot::LocalPin)
+        );
+        // Same gesture on a second capture action is a conflict.
+        assert_eq!(
+            cfg.try_set(ShortcutSlot::CaptureCopy, dbl_left),
+            Err(ShortcutError::Conflict {
+                existing: ShortcutSlot::LocalPin
+            })
+        );
+        // Modifiers make a different binding.
+        let cmd_dbl_left: HotkeyBinding = "Cmd+DoubleClickLeft".parse().unwrap();
+        assert_eq!(cfg.try_set(ShortcutSlot::CaptureCopy, cmd_dbl_left), Ok(()));
+        assert_eq!(
+            cfg.capture_action_for(cmd_dbl_left),
+            Some(ShortcutSlot::CaptureCopy)
+        );
+        assert_eq!(cfg.capture_action_for(middle), None);
+    }
+
+    #[test]
+    fn capture_action_defaults_keep_existing_keys() {
+        let cfg = ShortcutConfig::default();
+        let lookup = |raw: &str| cfg.capture_action_for(raw.parse().unwrap());
+        assert_eq!(lookup("Enter"), Some(ShortcutSlot::CaptureCopy));
+        assert_eq!(lookup("Cmd+S"), Some(ShortcutSlot::CaptureSave));
+        assert_eq!(lookup("T"), Some(ShortcutSlot::LocalPin));
+        assert_eq!(lookup("O"), Some(ShortcutSlot::LocalOcr));
+        assert_eq!(lookup("Escape"), Some(ShortcutSlot::CaptureCancel));
+        assert_eq!(lookup("C"), None);
+
+        // ⌘S / Esc stay reserved for every other local slot.
+        let mut cfg = cfg;
+        let cmd_s: HotkeyBinding = "Cmd+S".parse().unwrap();
+        let esc: HotkeyBinding = "Escape".parse().unwrap();
+        assert_eq!(
+            cfg.try_set(ShortcutSlot::LocalPin, cmd_s),
+            Err(ShortcutError::ReservedKey)
+        );
+        assert_eq!(
+            cfg.try_set(ShortcutSlot::LocalEditPin, esc),
+            Err(ShortcutError::ReservedKey)
+        );
+        let f5: HotkeyBinding = "F5".parse().unwrap();
+        assert_eq!(cfg.try_set(ShortcutSlot::CaptureSave, f5), Ok(()));
+        assert_eq!(cfg.try_set(ShortcutSlot::CaptureSave, cmd_s), Ok(()));
+        assert_eq!(cfg.try_set(ShortcutSlot::CaptureCancel, esc), Ok(()));
+    }
+
+    #[test]
+    fn legacy_shortcuts_table_fills_new_actions_with_defaults() {
+        let legacy = r#"
+global_capture = "Cmd+Shift+A"
+local_pin = "Y"
+local_ocr = "Alt+O"
+local_copy_color = "C"
+"#;
+        let parsed: ShortcutConfig = toml::from_str(legacy).expect("parse legacy shortcuts");
+        let defaults = ShortcutConfig::default();
+        assert_eq!(parsed.local_pin, "Y".parse().unwrap());
+        assert_eq!(parsed.local_ocr, "Alt+O".parse().unwrap());
+        assert_eq!(parsed.capture_copy, defaults.capture_copy);
+        assert_eq!(parsed.capture_save, defaults.capture_save);
+        assert_eq!(parsed.capture_cancel, defaults.capture_cancel);
+
+        let out = toml::to_string(&parsed).expect("serialize shortcuts");
+        assert!(out.contains("capture_copy = \"Enter\""), "{out}");
+        assert!(out.contains("capture_save = \"Cmd+S\""), "{out}");
+        assert!(out.contains("capture_cancel = \"Escape\""), "{out}");
+        let back: ShortcutConfig = toml::from_str(&out).expect("reparse");
+        assert_eq!(back, parsed);
+    }
+
+    #[test]
+    fn sanitize_resets_gestures_on_key_only_slots() {
+        let hand_edited = r#"
+global_ocr = "Cmd+MouseMiddle"
+local_passthrough = "DoubleClickRight"
+capture_copy = "DoubleClickLeft"
+"#;
+        let mut cfg: ShortcutConfig = toml::from_str(hand_edited).expect("parse");
+        let reset = cfg.sanitize();
+        assert_eq!(
+            reset,
+            vec![ShortcutSlot::GlobalOcr, ShortcutSlot::LocalPassthrough]
+        );
+        let defaults = ShortcutConfig::default();
+        assert_eq!(cfg.global_ocr, defaults.global_ocr);
+        assert_eq!(cfg.local_passthrough, defaults.local_passthrough);
+        assert_eq!(cfg.capture_copy, "DoubleClickLeft".parse().unwrap());
     }
 
     #[test]

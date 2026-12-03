@@ -130,6 +130,12 @@ impl AppConfig {
         self.mp4_fps = self.mp4_fps.clamp(1, 120);
         self.gif_fps = self.gif_fps.clamp(1, 30);
         self.logging.max_file_size_kb = self.logging.max_file_size_kb.clamp(64, 16384);
+        for slot in self.shortcuts.sanitize() {
+            tracing::warn!(
+                ?slot,
+                "mouse gesture can't be bound to this shortcut; reset to default"
+            );
+        }
     }
 
     pub fn boot_snapshot(&self) -> BootSnapshot {
@@ -234,5 +240,52 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
         assert_eq!(parsed.logging.level, LogLevel::Info);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
+        // After-capture actions missing from older files keep today's keys.
+        assert_eq!(parsed.shortcuts.capture_copy, "Enter".parse().unwrap());
+        assert_eq!(parsed.shortcuts.capture_save, "Cmd+S".parse().unwrap());
+        assert_eq!(parsed.shortcuts.capture_cancel, "Escape".parse().unwrap());
+        assert_eq!(parsed.shortcuts.local_pin, "T".parse().unwrap());
+        assert_eq!(parsed.shortcuts.local_ocr, "O".parse().unwrap());
+    }
+
+    #[test]
+    fn mouse_gesture_shortcuts_roundtrip_through_config_toml() {
+        let mut cfg = AppConfig::default();
+        let set = |cfg: &mut AppConfig, slot, raw: &str| {
+            cfg.shortcuts
+                .try_set(slot, raw.parse().unwrap())
+                .expect("bind gesture");
+        };
+        set(&mut cfg, ShortcutSlot::CaptureCopy, "DoubleClickLeft");
+        set(&mut cfg, ShortcutSlot::LocalPin, "Cmd+MouseMiddle");
+        set(&mut cfg, ShortcutSlot::CaptureCancel, "DoubleClickRight");
+
+        let serialized = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(serialized.contains("capture_copy = \"DoubleClickLeft\""));
+        assert!(serialized.contains("local_pin = \"Cmd+MouseMiddle\""));
+        assert!(serialized.contains("capture_cancel = \"DoubleClickRight\""));
+
+        let mut parsed: AppConfig = toml::from_str(&serialized).expect("deserialize");
+        parsed.sanitize();
+        assert_eq!(parsed.shortcuts, cfg.shortcuts);
+    }
+
+    #[test]
+    fn sanitize_drops_hand_edited_gestures_on_key_only_slots() {
+        let edited = r#"
+[shortcuts]
+global_capture = "Cmd+DoubleClickLeft"
+local_edit_pin = "MouseMiddle"
+local_ocr = "DoubleClickRight"
+"#;
+        let mut parsed: AppConfig = toml::from_str(edited).expect("parse edited config");
+        parsed.sanitize();
+        let defaults = ShortcutConfig::default();
+        assert_eq!(parsed.shortcuts.global_capture, defaults.global_capture);
+        assert_eq!(parsed.shortcuts.local_edit_pin, defaults.local_edit_pin);
+        assert_eq!(
+            parsed.shortcuts.local_ocr,
+            "DoubleClickRight".parse::<HotkeyBinding>().unwrap()
+        );
     }
 }
