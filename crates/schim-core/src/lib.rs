@@ -5,6 +5,7 @@ pub mod color;
 pub mod document;
 pub mod frame;
 pub mod geometry;
+pub mod gesture;
 pub mod history;
 pub mod i18n;
 pub mod ocr;
@@ -24,6 +25,7 @@ pub use geometry::{
     DisplayId, LogicalPoint, LogicalRect, LogicalSize, MonitorInfo, MonitorTopology, PhysicalPoint,
     PhysicalRect, PhysicalSize, PointF, RectF, WindowRectInfo,
 };
+pub use gesture::{ClickButton, ClickTracker, DEFAULT_DOUBLE_CLICK_INTERVAL, DOUBLE_CLICK_SLOP};
 pub use history::{DocOp, HistoryStack};
 pub use i18n::{Language, Locale};
 pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
@@ -33,7 +35,8 @@ pub use settings::{
     SettingsCategory,
 };
 pub use shortcut::{
-    HotkeyBinding, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers, ShortcutSlot,
+    HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,
+    ShortcutSlot,
 };
 
 #[derive(Debug, Error)]

@@ -1,16 +1,18 @@
 //! GPU-rendered macOS Settings window controller, dropdown state, and PhysicalKey recorder.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
-    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, PointF,
-    RecordingFormatPref, STROKE_WIDTH_PRESETS, SettingsCategory, ShortcutConfig, ShortcutKey,
-    ShortcutModifiers, ShortcutSlot,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, DOUBLE_CLICK_SLOP,
+    GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
+    LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
+    STROKE_WIDTH_PRESETS, SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutModifiers,
+    ShortcutSlot,
 };
 use schim_pal::paths::pretty_display_path;
-use schim_pal::platform::focus_regular_window;
+use schim_pal::platform::{double_click_interval, focus_regular_window};
 use schim_render::{
     DirectoryTarget, DropdownId, GpuContext, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
     SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH, Scene, SettingsButtonKind, SettingsLayout,
@@ -77,6 +79,8 @@ pub fn physical_key_to_shortcut_key(code: KeyCode) -> Option<ShortcutKey> {
         KeyCode::Backquote => '`',
         KeyCode::Space => return Some(ShortcutKey::Space),
         KeyCode::Tab => return Some(ShortcutKey::Tab),
+        KeyCode::Enter | KeyCode::NumpadEnter => return Some(ShortcutKey::Enter),
+        KeyCode::Escape => return Some(ShortcutKey::Escape),
         KeyCode::F1 => return Some(ShortcutKey::F(1)),
         KeyCode::F2 => return Some(ShortcutKey::F(2)),
         KeyCode::F3 => return Some(ShortcutKey::F(3)),
@@ -94,6 +98,16 @@ pub fn physical_key_to_shortcut_key(code: KeyCode) -> Option<ShortcutKey> {
     Some(ShortcutKey::Char(ch))
 }
 
+/// Converts `winit` modifier state into shortcut modifiers.
+pub fn shortcut_modifiers(mods: ModifiersState) -> ShortcutModifiers {
+    ShortcutModifiers {
+        cmd: mods.super_key(),
+        ctrl: mods.control_key(),
+        alt: mods.alt_key(),
+        shift: mods.shift_key(),
+    }
+}
+
 /// Converts a `winit` physical key + modifier state into a `HotkeyBinding`.
 pub fn key_event_to_binding(
     physical_key: PhysicalKey,
@@ -103,15 +117,7 @@ pub fn key_event_to_binding(
         return None;
     };
     let key = physical_key_to_shortcut_key(code)?;
-    Some(HotkeyBinding {
-        modifiers: ShortcutModifiers {
-            cmd: mods.super_key(),
-            ctrl: mods.control_key(),
-            alt: mods.alt_key(),
-            shift: mods.shift_key(),
-        },
-        key,
-    })
+    Some(HotkeyBinding::new(shortcut_modifiers(mods), key))
 }
 
 #[allow(clippy::large_enum_variant)] // short-lived return value; boxing buys nothing
@@ -140,6 +146,8 @@ pub struct SettingsWindow {
     active_category: SettingsCategory,
     open_dropdown: Option<DropdownId>,
     recording_slot: Option<ShortcutSlot>,
+    /// Recognises the double clicks recorded as mouse-gesture shortcuts.
+    clicks: ClickTracker,
     hovered_button: Option<SettingsButtonKind>,
     os_conflict_slots: Vec<ShortcutSlot>,
     body_scroll_y: f32,
@@ -205,6 +213,7 @@ impl SettingsWindow {
             active_category: SettingsCategory::General,
             open_dropdown: None,
             recording_slot: None,
+            clicks: ClickTracker::new(double_click_interval(), DOUBLE_CLICK_SLOP),
             hovered_button: None,
             os_conflict_slots,
             body_scroll_y: 0.0,
@@ -409,6 +418,12 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
+        if state == ElementState::Pressed
+            && let Some(slot) = self.recording_slot
+            && let Some(outcome) = self.record_mouse_press(slot, button)
+        {
+            return outcome;
+        }
         if button != MouseButton::Left || state != ElementState::Pressed {
             return SettingsOutcome::None;
         }
@@ -480,8 +495,13 @@ impl SettingsWindow {
                     self.status_is_error = false;
                 } else {
                     self.recording_slot = Some(slot);
-                    self.status_message =
-                        i18n::fill(i18n::t().settings_status_recording, &[&slot.label()]);
+                    self.clicks.reset();
+                    let template = if slot.accepts_mouse() {
+                        i18n::t().settings_status_recording_mouse
+                    } else {
+                        i18n::t().settings_status_recording
+                    };
+                    self.status_message = i18n::fill(template, &[&slot.label()]);
                     self.status_is_error = false;
                 }
                 SettingsOutcome::Redraw
@@ -537,22 +557,7 @@ impl SettingsWindow {
             let Some(binding) = key_event_to_binding(event.physical_key, self.modifiers) else {
                 return SettingsOutcome::None;
             };
-            match self.config.shortcuts.try_set(slot, binding) {
-                Ok(()) => {
-                    self.recording_slot = None;
-                    self.status_message = i18n::fill(
-                        i18n::t().settings_status_updated,
-                        &[&slot.label(), &binding.display_macos()],
-                    );
-                    self.status_is_error = false;
-                    SettingsOutcome::ConfigUpdated(self.config.clone())
-                }
-                Err(err) => {
-                    self.status_message = err.to_string();
-                    self.status_is_error = true;
-                    SettingsOutcome::Redraw
-                }
-            }
+            self.commit_recorded_binding(slot, binding)
         } else if self.open_dropdown.is_some()
             && matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape))
         {
@@ -585,6 +590,64 @@ impl SettingsWindow {
                     SettingsOutcome::Redraw
                 }
                 _ => SettingsOutcome::None,
+            }
+        }
+    }
+
+    /// While recording `slot`, turns mouse presses into gesture bindings: a middle press
+    /// anywhere, a right double-click anywhere, or a left double-click on the recording pill
+    /// (left only for slots that accept gestures, so a single click elsewhere still cancels).
+    /// `None` hands the press to the normal click handling.
+    fn record_mouse_press(
+        &mut self,
+        slot: ShortcutSlot,
+        button: MouseButton,
+    ) -> Option<SettingsOutcome> {
+        let pt = self.cursor_logical;
+        let gesture = match button {
+            MouseButton::Middle => MouseGesture::MiddleClick,
+            MouseButton::Right => {
+                if !self.clicks.press(ClickButton::Right, Instant::now(), pt) {
+                    return Some(SettingsOutcome::None);
+                }
+                MouseGesture::DoubleRightClick
+            }
+            MouseButton::Left
+                if slot.accepts_mouse()
+                    && self.layout.hit_test(pt) == Some(SettingsButtonKind::SlotPill(slot)) =>
+            {
+                if !self.clicks.press(ClickButton::Left, Instant::now(), pt) {
+                    return Some(SettingsOutcome::None);
+                }
+                MouseGesture::DoubleLeftClick
+            }
+            _ => return None,
+        };
+        let binding = HotkeyBinding::mouse(shortcut_modifiers(self.modifiers), gesture);
+        Some(self.commit_recorded_binding(slot, binding))
+    }
+
+    /// Validates and stores a recorded binding; on a conflict or rule violation the error is
+    /// shown in the status bar and recording stays active.
+    fn commit_recorded_binding(
+        &mut self,
+        slot: ShortcutSlot,
+        binding: HotkeyBinding,
+    ) -> SettingsOutcome {
+        match self.config.shortcuts.try_set(slot, binding) {
+            Ok(()) => {
+                self.recording_slot = None;
+                self.status_message = i18n::fill(
+                    i18n::t().settings_status_updated,
+                    &[&slot.label(), &binding.display_macos()],
+                );
+                self.status_is_error = false;
+                SettingsOutcome::ConfigUpdated(self.config.clone())
+            }
+            Err(err) => {
+                self.status_message = err.to_string();
+                self.status_is_error = true;
+                SettingsOutcome::Redraw
             }
         }
     }
@@ -728,5 +791,31 @@ impl SettingsWindow {
         };
         self.status_is_error = false;
         SettingsOutcome::ConfigUpdated(self.config.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_and_escape_map_to_bindable_keys() {
+        assert_eq!(
+            physical_key_to_shortcut_key(KeyCode::Enter),
+            Some(ShortcutKey::Enter)
+        );
+        assert_eq!(
+            physical_key_to_shortcut_key(KeyCode::NumpadEnter),
+            Some(ShortcutKey::Enter)
+        );
+        assert_eq!(
+            physical_key_to_shortcut_key(KeyCode::Escape),
+            Some(ShortcutKey::Escape)
+        );
+        let cmd_s = key_event_to_binding(PhysicalKey::Code(KeyCode::KeyS), ModifiersState::SUPER);
+        assert_eq!(cmd_s, Some(ShortcutConfig::default().capture_save));
+        let enter =
+            key_event_to_binding(PhysicalKey::Code(KeyCode::Enter), ModifiersState::empty());
+        assert_eq!(enter, Some(ShortcutConfig::default().capture_copy));
     }
 }

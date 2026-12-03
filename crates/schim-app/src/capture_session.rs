@@ -7,13 +7,14 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    AnnotationNode, ColorFormat, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId,
-    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
-    WindowRectInfo,
+    AnnotationNode, ClickButton, ClickTracker, ColorFormat, ColorRgba, ControlHandleKind,
+    DOUBLE_CLICK_SLOP, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId, PhysicalRect,
+    PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, ShortcutKey, ShortcutSlot, TextStyle,
+    ToolKind, WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
 };
 use schim_pal::RecordingFormat;
-use schim_pal::platform::default_clipboard;
+use schim_pal::platform::{default_clipboard, double_click_interval};
 use schim_render::{
     BaseLayer, CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine,
     ToolbarButtonKind, ToolbarLayout, WindowSurface, draw_capture_overlay, export_document_png,
@@ -33,7 +34,7 @@ use crate::editor_helpers::{
 };
 use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
-use crate::settings_window::key_event_to_binding;
+use crate::settings_window::{key_event_to_binding, shortcut_modifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -89,6 +90,13 @@ enum DragMode {
     },
 }
 
+/// What a right press may undo on a confirmed selection (see `right_click_restore`).
+#[derive(Debug, Clone, Copy)]
+struct SelectionSnapshot {
+    selection_rect: Option<RectF>,
+    selected_node: Option<NodeId>,
+}
+
 /// Interactive capture & secondary-editing session bound to one display overlay window.
 pub struct CaptureSession {
     pub monitor: MonitorInfo,
@@ -122,7 +130,11 @@ pub struct CaptureSession {
     /// Recognition to start; the app takes it after each event (see `take_ocr_request`).
     ocr_request: Option<OcrRequest>,
     modifiers: ModifiersState,
-    last_click: Option<(Instant, PointF)>,
+    /// Double-click recognition for left (text editing, bound gestures) and right presses.
+    clicks: ClickTracker,
+    /// Selection state from just before a right press undid it, so the second press of a
+    /// right double-click bound to an action can put it back and run the action instead.
+    right_click_restore: Option<SelectionSnapshot>,
     save_dir: PathBuf,
     shortcuts: ShortcutConfig,
     scene: Scene,
@@ -203,7 +215,8 @@ impl CaptureSession {
             ocr_pending: OcrPending::default(),
             ocr_request: None,
             modifiers: ModifiersState::empty(),
-            last_click: None,
+            clicks: ClickTracker::new(double_click_interval(), DOUBLE_CLICK_SLOP),
+            right_click_restore: None,
             save_dir,
             shortcuts,
             scene: Scene::new(),
@@ -504,22 +517,12 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
-        if button == MouseButton::Right && state == ElementState::Pressed {
-            if let Some(ime) = self.ime_edit.take() {
-                commit_ime_edit(ime, &mut self.doc);
-                return SessionAction::Redraw;
+        if state == ElementState::Pressed {
+            match button {
+                MouseButton::Middle => return self.on_middle_press(gpu, filters, text_engine),
+                MouseButton::Right => return self.on_right_press(gpu, filters, text_engine),
+                _ => {}
             }
-            if self.ocr_mode || self.ocr_pending.is_waiting() {
-                self.exit_ocr_mode();
-                return SessionAction::Redraw;
-            }
-            if self.selection_confirmed {
-                self.selection_confirmed = false;
-                self.selection_rect = None;
-                self.doc.selected_node = None;
-                return SessionAction::Redraw;
-            }
-            return SessionAction::CloseAll;
         }
 
         if button != MouseButton::Left {
@@ -529,11 +532,7 @@ impl CaptureSession {
         let pt = self.cursor_logical;
         match state {
             ElementState::Pressed => {
-                let is_double_click = self
-                    .last_click
-                    .map(|(t, p)| t.elapsed().as_millis() < 350 && p.distance_to(pt) < 6.0)
-                    .unwrap_or(false);
-                self.last_click = Some((Instant::now(), pt));
+                let is_double_click = self.clicks.press(ClickButton::Left, Instant::now(), pt);
 
                 if let Some(ime) = self.ime_edit.take() {
                     commit_ime_edit(ime, &mut self.doc);
@@ -595,23 +594,31 @@ impl CaptureSession {
                         return SessionAction::Redraw;
                     }
 
-                    if let Some(sel) = self.selection_rect {
-                        let norm = sel.normalized();
-                        if let Some(handle) = self.selection_resize_handle_at(pt) {
-                            self.drag_mode = DragMode::ResizingSelection { handle };
-                            return SessionAction::Redraw;
+                    let sel_norm = self.selection_rect.map(RectF::normalized);
+                    if let Some(handle) = self.selection_resize_handle_at(pt) {
+                        self.drag_mode = DragMode::ResizingSelection { handle };
+                        return SessionAction::Redraw;
+                    }
+                    // Only blank space gets here: annotations (text editing, moving) and the
+                    // selection's resize handles above keep their own double-click behaviour.
+                    if is_double_click
+                        && let Some(slot) = self.gesture_action(MouseGesture::DoubleLeftClick)
+                    {
+                        return self.run_capture_action(slot, gpu, filters, text_engine);
+                    }
+                    if let Some(norm) = sel_norm
+                        && norm.contains(pt)
+                    {
+                        if is_double_click {
+                            // Built-in fallback while no action is bound to a left double-click.
+                            self.copy_selection_to_clipboard(gpu, filters, text_engine);
+                            return SessionAction::CloseAll;
                         }
-                        if norm.contains(pt) {
-                            if is_double_click {
-                                self.copy_selection_to_clipboard(gpu, filters, text_engine);
-                                return SessionAction::CloseAll;
-                            }
-                            self.drag_mode = DragMode::MovingSelection {
-                                last: pt,
-                                before_crop: norm,
-                            };
-                            return SessionAction::Redraw;
-                        }
+                        self.drag_mode = DragMode::MovingSelection {
+                            last: pt,
+                            before_crop: norm,
+                        };
+                        return SessionAction::Redraw;
                     }
                     return SessionAction::Redraw;
                 }
@@ -661,6 +668,7 @@ impl CaptureSession {
                 }
             }
             ElementState::Released => {
+                self.clicks.release(pt);
                 let mode = std::mem::replace(&mut self.drag_mode, DragMode::None);
                 match mode {
                     DragMode::Selecting { anchor } => {
@@ -768,6 +776,112 @@ impl CaptureSession {
         }
     }
 
+    fn on_middle_press(
+        &mut self,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
+        if !matches!(self.drag_mode, DragMode::None) {
+            return SessionAction::None;
+        }
+        match self.gesture_action(MouseGesture::MiddleClick) {
+            Some(slot) => self.run_capture_action(slot, gpu, filters, text_engine),
+            None => SessionAction::None,
+        }
+    }
+
+    /// A right press backs out one step (commit text → leave OCR → drop the selection →
+    /// close). When the press completes a right double-click bound to an action and the
+    /// first press found a confirmed selection, the first press's step is undone and the
+    /// action runs instead.
+    fn on_right_press(
+        &mut self,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
+        let is_double = self
+            .clicks
+            .press(ClickButton::Right, Instant::now(), self.cursor_logical);
+        let restore = self.right_click_restore.take();
+        if is_double
+            && let Some(snapshot) = restore
+            && let Some(slot) = self
+                .shortcuts
+                .capture_action_for(self.gesture_binding(MouseGesture::DoubleRightClick))
+        {
+            self.selection_rect = snapshot.selection_rect;
+            self.selection_confirmed = true;
+            self.doc.selected_node = snapshot.selected_node;
+            return self.run_capture_action(slot, gpu, filters, text_engine);
+        }
+        self.right_click_restore = self.selection_confirmed.then_some(SelectionSnapshot {
+            selection_rect: self.selection_rect,
+            selected_node: self.doc.selected_node,
+        });
+
+        if let Some(ime) = self.ime_edit.take() {
+            commit_ime_edit(ime, &mut self.doc);
+            return SessionAction::Redraw;
+        }
+        if self.ocr_mode || self.ocr_pending.is_waiting() {
+            self.exit_ocr_mode();
+            return SessionAction::Redraw;
+        }
+        if self.selection_confirmed {
+            self.selection_confirmed = false;
+            self.selection_rect = None;
+            self.doc.selected_node = None;
+            return SessionAction::Redraw;
+        }
+        SessionAction::CloseAll
+    }
+
+    fn gesture_binding(&self, gesture: MouseGesture) -> HotkeyBinding {
+        HotkeyBinding::mouse(shortcut_modifiers(self.modifiers), gesture)
+    }
+
+    /// The after-capture action bound to `gesture` with the held modifiers, once the
+    /// selection is confirmed.
+    fn gesture_action(&self, gesture: MouseGesture) -> Option<ShortcutSlot> {
+        if !self.selection_confirmed {
+            return None;
+        }
+        self.shortcuts
+            .capture_action_for(self.gesture_binding(gesture))
+    }
+
+    /// Runs an after-capture action slot (see `ShortcutSlot::CAPTURE_ACTION_SLOTS`).
+    fn run_capture_action(
+        &mut self,
+        slot: ShortcutSlot,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
+        if let Some(ime) = self.ime_edit.take() {
+            commit_ime_edit(ime, &mut self.doc);
+        }
+        match slot {
+            ShortcutSlot::CaptureCopy => {
+                self.copy_selection_to_clipboard(gpu, filters, text_engine);
+                SessionAction::CloseAll
+            }
+            ShortcutSlot::CaptureSave => {
+                self.save_selection_to_disk(gpu, filters, text_engine);
+                SessionAction::CloseAll
+            }
+            ShortcutSlot::LocalPin => self.build_pin_handoff(),
+            ShortcutSlot::LocalOcr => {
+                self.toggle_ocr_mode();
+                SessionAction::Redraw
+            }
+            ShortcutSlot::CaptureCancel => SessionAction::CloseAll,
+            _ => SessionAction::None,
+        }
+    }
+
     pub fn on_key_input(
         &mut self,
         event: &KeyEvent,
@@ -806,14 +920,13 @@ impl CaptureSession {
             return SessionAction::None;
         }
 
-        let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers);
+        // Plain Esc always takes the built-in back-out path below, so with the default
+        // `capture_cancel = "Escape"` it still leaves OCR / deselects / resets the tool first.
+        let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers)
+            .filter(|b| *b != HotkeyBinding::key_only(ShortcutKey::Escape));
         if self.selection_confirmed {
-            if pressed_binding == Some(self.shortcuts.local_pin) {
-                return self.build_pin_handoff();
-            }
-            if pressed_binding == Some(self.shortcuts.local_ocr) {
-                self.toggle_ocr_mode();
-                return SessionAction::Redraw;
+            if let Some(slot) = pressed_binding.and_then(|b| self.shortcuts.capture_action_for(b)) {
+                return self.run_capture_action(slot, gpu, filters, text_engine);
             }
         } else if pressed_binding == Some(self.shortcuts.local_copy_color) {
             let phys_x = (self.cursor_logical.x * self.monitor.scale_factor).round() as i32;
@@ -846,14 +959,6 @@ impl CaptureSession {
                     SessionAction::CloseAll
                 }
             }
-            Key::Named(NamedKey::Enter) => {
-                if self.selection_confirmed {
-                    self.copy_selection_to_clipboard(gpu, filters, text_engine);
-                    SessionAction::CloseAll
-                } else {
-                    SessionAction::None
-                }
-            }
             Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
                 if let Some(sel_id) = self.doc.selected_node {
                     self.doc.remove_node(sel_id);
@@ -864,12 +969,9 @@ impl CaptureSession {
             }
             Key::Character(ch) => {
                 let lower = ch.to_ascii_lowercase();
+                // ⌘C is a fixed copy alias next to the configurable `capture_copy`.
                 if cmd && lower == "c" && self.selection_confirmed {
                     self.copy_selection_to_clipboard(gpu, filters, text_engine);
-                    return SessionAction::CloseAll;
-                }
-                if cmd && lower == "s" && self.selection_confirmed {
-                    self.save_selection_to_disk(gpu, filters, text_engine);
                     return SessionAction::CloseAll;
                 }
                 if cmd && lower == "z" {

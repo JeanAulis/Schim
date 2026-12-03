@@ -23,6 +23,6 @@ pub use recorder::MacMediaRecorder;
 pub use tray::{MacStatusBar, preferred_languages};
 pub use window::{
     appkit_view_and_window, choose_directory_dialog, configure_capture_overlay_window,
-    configure_pin_window, focus_regular_window, open_file_in_default_app,
-    place_and_configure_pin_window, set_window_top_left_frame,
+    configure_pin_window, double_click_interval_secs, focus_regular_window,
+    open_file_in_default_app, place_and_configure_pin_window, set_window_top_left_frame,
 };

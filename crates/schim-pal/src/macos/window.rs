@@ -181,3 +181,9 @@ pub fn choose_directory_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
         None
     }
 }
+
+/// The user's double-click interval from System Settings (`NSEvent.doubleClickInterval`),
+/// in seconds.
+pub fn double_click_interval_secs() -> f64 {
+    objc2_app_kit::NSEvent::doubleClickInterval()
+}

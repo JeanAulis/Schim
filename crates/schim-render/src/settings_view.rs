@@ -1092,8 +1092,22 @@ fn draw_shortcuts_tab(
         x,
         y,
         width,
+        t.settings_capture_section,
+        &ShortcutSlot::CAPTURE_ACTION_SLOTS,
+    );
+
+    y += 14.0;
+    y = draw_slot_section(
+        scene,
+        text_engine,
+        view,
+        layout,
+        ui_to_phys,
+        x,
+        y,
+        width,
         t.settings_local_section,
-        &ShortcutSlot::LOCAL_SLOTS,
+        &ShortcutSlot::PIN_AND_PICKER_SLOTS,
     );
 
     y += 12.0;
@@ -1721,12 +1735,6 @@ fn draw_slot_section(
             ui_to_phys,
         );
 
-        let pill_rect = RectF::new(
-            x + width - pill_w - 10.0,
-            row_y + (row_h - pill_h) * 0.5,
-            pill_w,
-            pill_h,
-        );
         let kind = SettingsButtonKind::SlotPill(slot);
         let is_recording = view.recording_slot == Some(slot);
         let is_hovered = view.hovered_button == Some(kind);
@@ -1757,16 +1765,25 @@ fn draw_slot_section(
             )
         };
 
+        // Mouse-gesture labels ("⌘ Double Right Click") run longer than key combos.
+        let (label_w, _) = text_engine.measure_text(&label, 12.0, None);
+        let pill_w = (label_w + 24.0).clamp(pill_w, (width * 0.5).max(pill_w));
+        let pill_rect = RectF::new(
+            x + width - pill_w - 10.0,
+            row_y + (row_h - pill_h) * 0.5,
+            pill_w,
+            pill_h,
+        );
+
         let rr = RoundedRect::from_rect(to_kurbo_rect(pill_rect), 6.0);
         scene.fill(Fill::NonZero, ui_to_phys, fill, None, &rr);
         scene.stroke(&Stroke::new(1.0), ui_to_phys, border, None, &rr);
 
-        let (tw, _) = text_engine.measure_text(&label, 12.0, None);
         text_engine.draw_text(
             scene,
             &label,
             PointF::new(
-                pill_rect.x + (pill_rect.width - tw) * 0.5,
+                pill_rect.x + (pill_rect.width - label_w) * 0.5,
                 pill_rect.y + 5.5,
             ),
             12.0,

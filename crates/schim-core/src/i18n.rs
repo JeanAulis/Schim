@@ -158,11 +158,18 @@ catalog! {
     slot_local_ocr => { zh: "进入/退出实况识字 (OCR)", en: "Enter / exit Live Text (OCR)" },
     slot_local_passthrough => { zh: "切换贴图鼠标穿透", en: "Toggle pin click-through" },
     slot_local_copy_color => { zh: "取色器复制像素色值", en: "Copy pixel color (picker)" },
+    slot_capture_copy => { zh: "复制选区并关闭", en: "Copy selection and close" },
+    slot_capture_save => { zh: "保存选区为图片并关闭", en: "Save selection to file and close" },
+    slot_capture_cancel => { zh: "取消截图并关闭", en: "Cancel capture and close" },
+    mouse_middle_click => { zh: "中键单击", en: "Middle Click" },
+    mouse_double_left_click => { zh: "左键双击", en: "Double Left Click" },
+    mouse_double_right_click => { zh: "右键双击", en: "Double Right Click" },
 
     // ── Shortcut errors ─────────────────────────────────────────────────────
     err_shortcut_parse => { zh: "快捷键格式无效: {}", en: "Invalid shortcut: {}" },
     err_shortcut_needs_modifier => { zh: "全局快捷键需包含 ⌘ / ⌃ / ⌥ 修饰键，或使用 F1~F12", en: "Global shortcuts need ⌘ / ⌃ / ⌥, or use F1–F12" },
-    err_shortcut_reserved => { zh: "不能覆盖内置保留键 (⌘C / ⌘S / ⌘Z)", en: "Can't override reserved keys (⌘C / ⌘S / ⌘Z)" },
+    err_shortcut_reserved => { zh: "不能覆盖内置保留键 (⌘C / ⌘S / ⌘Z / Esc)", en: "Can't override reserved keys (⌘C / ⌘S / ⌘Z / Esc)" },
+    err_shortcut_mouse_unsupported => { zh: "鼠标手势只能绑定到「截图后操作」", en: "Mouse gestures only work for after-capture actions" },
     err_shortcut_conflict => { zh: "与「{}」快捷键冲突", en: "Already used by “{}”" },
 
     // ── Config ──────────────────────────────────────────────────────────────
@@ -176,7 +183,8 @@ catalog! {
     settings_heading => { zh: "设置", en: "Settings" },
     settings_subtitle => { zh: "点击右侧按键胶囊直接按下新快捷键 · 实时热生效并保存至 config.toml", en: "Click a key pill and press the new shortcut · applies instantly and saves to config.toml" },
     settings_global_section => { zh: "全局快捷键 (需包含 ⌘ / ⌃ / ⌥ 或 F1~F12)", en: "Global shortcuts (need ⌘ / ⌃ / ⌥, or F1–F12)" },
-    settings_local_section => { zh: "截屏与贴图快捷键 (支持单键或组合键)", en: "Capture and pin shortcuts (single keys or combos)" },
+    settings_capture_section => { zh: "截图后操作 (按键，或中键单击 / 左键双击 / 右键双击)", en: "After capture (keys, or middle click / double left / double right click)" },
+    settings_local_section => { zh: "贴图与取色快捷键 (支持单键或组合键)", en: "Pin and color picker shortcuts (single keys or combos)" },
     settings_btn_reset => { zh: "恢复默认", en: "Restore Defaults" },
     settings_btn_reset_shortcuts => { zh: "恢复默认快捷键", en: "Reset Shortcuts" },
     settings_btn_reset_all => { zh: "恢复全部默认", en: "Reset All Defaults" },
@@ -189,6 +197,7 @@ catalog! {
     settings_status_register_failed => { zh: "[冲突] 系统热键注册失败（可能与系统或其它软件冲突）", en: "[Conflict] Couldn't register the hotkey (likely taken by the system or another app)" },
     settings_status_cancelled => { zh: "已取消快捷键录制", en: "Shortcut recording cancelled" },
     settings_status_recording => { zh: "正在录制「{}」：请按下组合键或功能键…", en: "Recording “{}”: press a key combination or function key…" },
+    settings_status_recording_mouse => { zh: "正在录制「{}」：请按下组合键，或在胶囊上左键双击、中键单击、右键双击…", en: "Recording “{}”: press keys, or on the pill double-click, middle-click or double right-click…" },
     settings_status_reset => { zh: "已恢复全部默认快捷键并实时生效", en: "All shortcuts restored to defaults and applied" },
     settings_status_reset_all => { zh: "已恢复全部默认配置并保存至 config.toml", en: "All settings restored to defaults and saved to config.toml" },
     settings_status_opened_config => { zh: "已打开 config.toml（编辑后点击「重载文件」生效）", en: "Opened config.toml (click “Reload File” after editing)" },

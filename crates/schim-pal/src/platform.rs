@@ -54,6 +54,19 @@ pub fn preferred_languages() -> Vec<String> {
         .collect()
 }
 
+/// The OS double-click interval, clamped to a sane range; falls back to
+/// [`schim_core::DEFAULT_DOUBLE_CLICK_INTERVAL`] where the OS doesn't report one.
+pub fn double_click_interval() -> std::time::Duration {
+    #[cfg(target_os = "macos")]
+    {
+        let secs = crate::macos::double_click_interval_secs();
+        if secs.is_finite() && secs > 0.0 {
+            return std::time::Duration::from_secs_f64(secs.clamp(0.15, 2.0));
+        }
+    }
+    schim_core::DEFAULT_DOUBLE_CLICK_INTERVAL
+}
+
 /// Hands memory the allocator is still caching after large frees (released screenshots,
 /// staging copies) back to the OS. Returns the number of bytes released. Cheap; call when the
 /// app goes idle.

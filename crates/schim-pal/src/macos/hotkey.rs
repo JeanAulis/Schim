@@ -147,6 +147,10 @@ pub fn shortcut_key_to_carbon_vk(key: ShortcutKey) -> Option<u32> {
         },
         ShortcutKey::Tab => Some(0x30),
         ShortcutKey::Space => Some(0x31),
+        ShortcutKey::Enter => Some(0x24),
+        ShortcutKey::Escape => Some(0x35),
+        // Mouse gestures are recognised in-app only, never registered system-wide.
+        ShortcutKey::Mouse(_) => None,
         ShortcutKey::F(n) => match n {
             1 => Some(0x7A),
             2 => Some(0x78),
