@@ -730,6 +730,7 @@ impl GpuContext {
                 }
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                tracing::debug!("surface not ready (timeout or occluded); frame skipped");
                 return Ok(());
             }
             other => {

@@ -775,6 +775,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.on_mouse_input(state, button)
                     }
                     WindowEvent::KeyboardInput { event, .. } => sw.on_key_input(&event),
+                    // The first frame can be skipped while the new window is still occluded;
+                    // redraw once it becomes visible or the window stays blank.
+                    WindowEvent::Occluded(false) => SettingsOutcome::Redraw,
                     WindowEvent::CloseRequested => SettingsOutcome::CloseWindow,
                     _ => SettingsOutcome::None,
                 }
