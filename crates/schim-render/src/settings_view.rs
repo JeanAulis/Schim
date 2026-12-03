@@ -368,7 +368,7 @@ fn draw_sidebar(
     );
     text_engine.draw_text(
         scene,
-        "macOS · v0.1.0",
+        concat!("macOS · v", env!("CARGO_PKG_VERSION")),
         PointF::new(18.0, 39.0),
         10.5,
         ColorRgba::new(113, 113, 122, 255),
