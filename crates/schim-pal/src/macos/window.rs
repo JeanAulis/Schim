@@ -63,6 +63,12 @@ pub fn configure_capture_overlay_window(
     if let Some(rect) = logical_rect {
         set_window_top_left_frame(&ns_win, rect);
     }
+    // Under `ActivationPolicy::Accessory` a global hotkey does not activate Schim, so without this
+    // the overlay only receives key events (e.g. Esc) after the first mouse click activates it.
+    if let Some(mtm) = MainThreadMarker::new() {
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    }
     ns_win.makeKeyAndOrderFront(None);
     Ok(())
 }
