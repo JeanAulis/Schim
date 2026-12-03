@@ -10,6 +10,7 @@ mod scratch;
 pub mod settings_view;
 pub mod text;
 pub mod toolbar;
+pub mod tooltip;
 
 use thiserror::Error;
 
@@ -34,6 +35,7 @@ pub use toolbar::{
     PIN_TOOLBAR_MIN_WIDTH, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
     estimate_pin_toolbar_height,
 };
+pub use tooltip::{ToolbarSurface, pin_action_tooltip, toolbar_tooltip};
 
 #[derive(Debug, Error)]
 pub enum RenderError {

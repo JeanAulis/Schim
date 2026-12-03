@@ -1,7 +1,9 @@
 //! Renderers for Live-Text OCR overlay, vector-sharp Pin windows, and Recording HUD.
 
 use schim_core::i18n;
-use schim_core::{ColorRgba, NodeId, OcrDocument, PointF, RectF, SchimDocument, ToolKind};
+use schim_core::{
+    ColorRgba, NodeId, OcrDocument, PointF, RectF, SchimDocument, ShortcutConfig, ToolKind,
+};
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -12,6 +14,7 @@ use crate::text::TextEngine;
 use crate::toolbar::{
     ToolbarButtonKind, ToolbarLayout, ToolbarState, draw_pin_action_bar, draw_pin_editing_toolbar,
 };
+use crate::tooltip::{ToolbarSurface, draw_tooltip, pin_action_tooltip, toolbar_tooltip};
 
 /// Draws recognized OCR line bounding highlights, active drag-selection highlights, and hint pill.
 pub fn draw_ocr_overlay(
@@ -116,6 +119,10 @@ pub struct PinWindowView<'a> {
     pub active_tool: ToolKind,
     pub active_color: ColorRgba,
     pub hidden_text_node: Option<NodeId>,
+    /// Label the button under the cursor (the hover delay has elapsed).
+    pub show_tooltip: bool,
+    /// Bindings named in tooltips.
+    pub shortcuts: &'a ShortcutConfig,
 }
 
 /// Where a pin's base layer (`base_w`×`base_h` physical pixels) lands in the pin window, in
@@ -209,6 +216,35 @@ pub fn draw_pin_window(
             &state,
             ui_to_phys,
         );
+    }
+
+    if view.show_tooltip
+        && let Some(hover) = view.hover_point
+    {
+        let action = layout
+            .action_buttons
+            .iter()
+            .find(|(_, r)| r.contains(hover))
+            .map(|&(kind, rect)| (pin_action_tooltip(kind, view.shortcuts), rect));
+        let tool = || {
+            let button = layout
+                .toolbar
+                .buttons
+                .iter()
+                .find(|b| b.rect.contains(hover))?;
+            let text = toolbar_tooltip(button.kind, ToolbarSurface::Pin, view.shortcuts)?;
+            Some((text, button.rect))
+        };
+        if let Some((text, anchor)) = action.or_else(tool) {
+            draw_tooltip(
+                scene,
+                text_engine,
+                &text,
+                anchor,
+                view.viewport_logical,
+                ui_to_phys,
+            );
+        }
     }
 
     layout

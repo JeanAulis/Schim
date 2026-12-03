@@ -26,6 +26,7 @@ use winit::window::Window;
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
+use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
 use crate::settings_window::key_event_to_binding;
 
@@ -91,6 +92,8 @@ pub struct PinWindow {
     save_dir: PathBuf,
     shortcuts: ShortcutConfig,
     scene: Scene,
+    /// Tooltip of the hovered button in either the action bar or the editing toolbar.
+    tooltip: HoverTooltip<(Option<PinActionKind>, Option<ToolbarButtonKind>)>,
 }
 
 impl PinWindow {
@@ -182,6 +185,7 @@ impl PinWindow {
             save_dir,
             shortcuts,
             scene: Scene::new(),
+            tooltip: HoverTooltip::default(),
         })
     }
 
@@ -250,6 +254,8 @@ impl PinWindow {
             active_tool: self.active_tool,
             active_color: self.active_color,
             hidden_text_node,
+            show_tooltip: self.is_hovered && self.tooltip.is_visible(),
+            shortcuts: &self.shortcuts,
         };
 
         self.layout = draw_pin_window(&mut self.scene, &view, text_engine);
@@ -280,6 +286,9 @@ impl PinWindow {
     }
 
     pub fn set_hovered(&mut self, hovered: bool) -> PinEventOutcome {
+        if !hovered {
+            self.tooltip.set_hovered(None, Instant::now());
+        }
         if self.is_hovered != hovered {
             self.is_hovered = hovered;
             PinEventOutcome::Redraw
@@ -289,6 +298,25 @@ impl PinWindow {
     }
 
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> PinEventOutcome {
+        let outcome = self.handle_cursor_moved(phys_x, phys_y);
+        let hovered = match self.drag_mode {
+            PinDragMode::None => Some(self.layout.hover_target(self.cursor_view))
+                .filter(|target| *target != (None, None)),
+            _ => None,
+        };
+        let hid_tooltip = self.tooltip.set_hovered(hovered, Instant::now());
+        match outcome {
+            PinEventOutcome::None if hid_tooltip => PinEventOutcome::Redraw,
+            outcome => outcome,
+        }
+    }
+
+    /// Advances the button tooltip's hover delay; see [`HoverTooltip::poll`].
+    pub fn poll_tooltip(&mut self, now: Instant) -> TooltipPoll {
+        self.tooltip.poll(now)
+    }
+
+    fn handle_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> PinEventOutcome {
         let s = f64::from(self.scale_factor.max(0.1));
         let pt_view = PointF::new((phys_x / s) as f32, (phys_y / s) as f32);
         let hover_changed =
@@ -374,6 +402,21 @@ impl PinWindow {
     }
 
     pub fn on_mouse_input(
+        &mut self,
+        state: ElementState,
+        button: MouseButton,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> PinEventOutcome {
+        let hid_tooltip = state == ElementState::Pressed && self.tooltip.dismiss();
+        match self.handle_mouse_input(state, button, gpu, filters, text_engine) {
+            PinEventOutcome::None if hid_tooltip => PinEventOutcome::Redraw,
+            outcome => outcome,
+        }
+    }
+
+    fn handle_mouse_input(
         &mut self,
         state: ElementState,
         button: MouseButton,

@@ -121,7 +121,7 @@ mod tests {
         use vello::{AaConfig, RenderParams};
 
         let mut engine = TextEngine::new();
-        let sample = "⇧⌘A ⌃⌥F5 ✕ ■ 区域截图 快捷键设置";
+        let sample = "⇧⌘A ⌃⌥F5 ↩ ✕ ■ 区域截图 快捷键设置";
         let layout = engine.build_layout(sample, 16.0, ColorRgba::WHITE, None);
 
         let mut glyph_count = 0usize;
