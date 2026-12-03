@@ -9,20 +9,21 @@ use schim_core::{
     GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
     LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
     STROKE_WIDTH_PRESETS, SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutModifiers,
-    ShortcutSlot,
+    ShortcutSlot, ThemeMode,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
 use schim_render::{
     DirectoryTarget, DropdownId, GpuContext, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
     SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH, Scene, SettingsButtonKind, SettingsLayout,
-    SettingsPanelView, SettingsValuesView, TextEngine, WindowSurface, draw_settings_panel, peniko,
+    SettingsPanelView, SettingsValuesView, TextEngine, WindowSurface, draw_settings_panel,
+    settings_window_bg,
 };
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::Window;
+use winit::window::{Theme, Window};
 
 use crate::config::{AppConfig, BootSnapshot};
 use crate::logging;
@@ -162,6 +163,14 @@ pub struct SettingsWindow {
     scene: Scene,
 }
 
+fn winit_theme(mode: ThemeMode) -> Option<Theme> {
+    match mode {
+        ThemeMode::System => None,
+        ThemeMode::Light => Some(Theme::Light),
+        ThemeMode::Dark => Some(Theme::Dark),
+    }
+}
+
 impl SettingsWindow {
     pub fn create(
         event_loop: &ActiveEventLoop,
@@ -172,6 +181,7 @@ impl SettingsWindow {
     ) -> Result<Self, String> {
         let attrs = Window::default_attributes()
             .with_title(i18n::t().settings_window_title)
+            .with_theme(winit_theme(config.theme))
             .with_resizable(true)
             .with_visible(true)
             .with_inner_size(LogicalSize::new(
@@ -188,6 +198,7 @@ impl SettingsWindow {
                 .create_window(attrs)
                 .map_err(|e| format!("failed to create settings window: {e}"))?,
         );
+        window.set_theme(winit_theme(config.theme));
         let _ = focus_regular_window(&*window);
 
         let scale_factor = window.scale_factor().max(1.0) as f32;
@@ -263,6 +274,7 @@ impl SettingsWindow {
         status_is_error: bool,
     ) {
         self.config = config;
+        self.window.set_theme(winit_theme(self.config.theme));
         self.os_conflict_slots = os_conflict_slots;
         self.recording_slot = None;
         self.open_dropdown = None;
@@ -298,6 +310,18 @@ impl SettingsWindow {
         self.modifiers = mods;
     }
 
+    pub fn on_theme_changed(&mut self, _theme: Theme) -> SettingsOutcome {
+        SettingsOutcome::Redraw
+    }
+
+    fn is_dark(&self) -> bool {
+        match self.config.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => !matches!(self.window.theme(), Some(Theme::Light)),
+        }
+    }
+
     pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
         if self.active_category == SettingsCategory::Logs {
             let log_gen = logging::generation();
@@ -311,6 +335,7 @@ impl SettingsWindow {
         let s = self.scale_factor.max(0.1);
         let vw = (phys.width as f32 / s).max(SETTINGS_WINDOW_MIN_WIDTH);
         let vh = (phys.height as f32 / s).max(SETTINGS_WINDOW_MIN_HEIGHT);
+        let dark = self.is_dark();
 
         let save_dir_display = pretty_display_path(&self.config.save_directory);
         let recording_dir_display = pretty_display_path(&self.config.recording_directory);
@@ -319,9 +344,11 @@ impl SettingsWindow {
         let view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
+            dark,
             active_category: self.active_category,
             values: SettingsValuesView {
                 language: self.config.language,
+                theme: self.config.theme,
                 show_in_dock: self.config.show_in_dock,
                 gpu_power_preference: self.config.gpu_power_preference,
                 default_color: self.config.default_color,
@@ -361,7 +388,7 @@ impl SettingsWindow {
         if let Err(e) = gpu.render_scene_to_surface(
             &mut self.win_surface,
             &self.scene,
-            peniko::Color::from_rgba8(24, 24, 27, 255),
+            settings_window_bg(dark),
             None,
         ) {
             tracing::error!(error = %e, "settings window render failed");
@@ -516,6 +543,7 @@ impl SettingsWindow {
             SettingsButtonKind::ResetAllDefaults => {
                 self.recording_slot = None;
                 self.config = AppConfig::default();
+                self.window.set_theme(winit_theme(self.config.theme));
                 self.status_message = if self.config.needs_restart_since(&self.boot) {
                     i18n::t().settings_status_pref_restart.to_string()
                 } else {
@@ -674,6 +702,14 @@ impl SettingsWindow {
             DropdownId::Language => {
                 if let Some(&lang) = Language::ALL.get(idx) {
                     self.config.language = lang;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::Appearance => {
+                if let Some(&mode) = ThemeMode::ALL.get(idx) {
+                    self.config.theme = mode;
+                    self.window.set_theme(winit_theme(mode));
                 } else {
                     changed = false;
                 }

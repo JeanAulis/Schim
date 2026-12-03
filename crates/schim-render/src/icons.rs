@@ -43,8 +43,11 @@ pub(crate) enum Icon {
     Sliders,
     Keyboard,
     LogDoc,
-    Folder,
     ChevronDown,
+    ModCmd,
+    ModShift,
+    ModAlt,
+    ModCtrl,
 }
 
 /// One painted layer of an icon: SVG path data plus how to paint it.
@@ -283,15 +286,19 @@ impl Icon {
                     ]
                 }
             }
-            Self::Folder => {
+            Self::ChevronDown => const { &[line("M6.5 9.5 L12 15 L17.5 9.5")] },
+            Self::ModCmd => {
                 const {
                     &[line(
-                        "M3.5 6.5 A2 2 0 0 1 5.5 4.5 H9.5 L11.5 6.8 H18.5 A2 2 0 0 1 20.5 8.8 \
-                         V17.5 A2 2 0 0 1 18.5 19.5 H5.5 A2 2 0 0 1 3.5 17.5 Z",
+                        "M9.5 16.85 A2.35 2.35 0 1 1 7.15 14.5 H16.85 \
+                         A2.35 2.35 0 1 1 14.5 16.85 V7.15 A2.35 2.35 0 1 1 16.85 9.5 \
+                         H7.15 A2.35 2.35 0 1 1 9.5 7.15 Z",
                     )]
                 }
             }
-            Self::ChevronDown => const { &[line("M6.5 9.5 L12 15 L17.5 9.5")] },
+            Self::ModShift => const { &[line("M12 4.0 L19.4 11.8 H14.8 V19.4 H9.2 V11.8 H4.6 Z")] },
+            Self::ModAlt => const { &[line("M4.8 6.8 H9.4 L14.6 17.2 H19.2 M14.2 6.8 H19.2")] },
+            Self::ModCtrl => const { &[line("M5.8 14.8 L12 8.2 L18.2 14.8")] },
         }
     }
 }
@@ -336,7 +343,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 26] = [
+    const ALL: [Icon; 29] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -361,8 +368,11 @@ mod tests {
         Icon::Sliders,
         Icon::Keyboard,
         Icon::LogDoc,
-        Icon::Folder,
         Icon::ChevronDown,
+        Icon::ModCmd,
+        Icon::ModShift,
+        Icon::ModAlt,
+        Icon::ModCtrl,
     ];
 
     #[test]

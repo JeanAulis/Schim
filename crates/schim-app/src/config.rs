@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use schim_core::i18n::{self, fill};
 use schim_core::{
     ColorFormat, ColorRgba, GpuPowerPreference, Language, LogLevel, OcrAccuracy,
-    RecordingFormatPref, ShortcutConfig,
+    RecordingFormatPref, ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
     config_file_path, default_log_dir, default_recording_dir, default_save_dir,
@@ -47,6 +47,9 @@ impl Default for LogConfig {
 pub struct AppConfig {
     /// UI language: `"auto"` (follow the system), `"zh-Hans"` or `"en"`.
     pub language: Language,
+    /// Settings window color theme: `"system"`, `"light"`, or `"dark"`.
+    #[serde(default)]
+    pub theme: ThemeMode,
     /// Whether Schim appears in the macOS Dock (`ActivationPolicy::Regular` vs `Accessory`).
     pub show_in_dock: bool,
     /// `wgpu` adapter power preference (`"high-performance"` or `"low-power"`).
@@ -74,6 +77,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             language: Language::Auto,
+            theme: ThemeMode::System,
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             default_color: ColorRgba::RED,
@@ -190,6 +194,7 @@ mod tests {
             .try_set(ShortcutSlot::LocalPassthrough, opt_p)
             .unwrap();
         cfg.language = Language::En;
+        cfg.theme = ThemeMode::Light;
         cfg.show_in_dock = true;
         cfg.gpu_power_preference = GpuPowerPreference::LowPower;
         cfg.default_color = ColorRgba::BLUE;
@@ -209,6 +214,7 @@ mod tests {
         let parsed: AppConfig = toml::from_str(&serialized).expect("deserialize AppConfig");
         assert_eq!(parsed.shortcuts, cfg.shortcuts);
         assert_eq!(parsed.language, Language::En);
+        assert_eq!(parsed.theme, ThemeMode::Light);
         assert!(parsed.show_in_dock);
         assert_eq!(parsed.gpu_power_preference, GpuPowerPreference::LowPower);
         assert_eq!(parsed.default_color, ColorRgba::BLUE);
@@ -235,6 +241,7 @@ global_capture = "Cmd+Shift+A"
         let mut parsed: AppConfig = toml::from_str(legacy).expect("parse legacy config");
         parsed.sanitize();
         assert_eq!(parsed.language, Language::ZhHans);
+        assert_eq!(parsed.theme, ThemeMode::System);
         assert!((parsed.stroke_width - 24.0).abs() < f32::EPSILON);
         assert!(!parsed.show_in_dock);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);

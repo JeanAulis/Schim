@@ -32,7 +32,7 @@ pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
 pub use settings::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, GpuPowerPreference, LOG_MAX_KB_PRESETS,
     LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref, STROKE_WIDTH_PRESETS,
-    SettingsCategory,
+    SettingsCategory, ThemeMode,
 };
 pub use shortcut::{
     HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,

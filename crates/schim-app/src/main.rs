@@ -788,6 +788,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.refresh_logs_if_needed();
                         SettingsOutcome::None
                     }
+                    WindowEvent::ThemeChanged(theme) => sw.on_theme_changed(theme),
                     WindowEvent::ModifiersChanged(mods) => {
                         sw.set_modifiers(mods.state());
                         SettingsOutcome::None

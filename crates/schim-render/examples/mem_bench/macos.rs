@@ -58,6 +58,7 @@ fn report_scratch(gpu: &GpuContext) {
 fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
     SettingsValuesView {
         language: Language::default(),
+        theme: ThemeMode::default(),
         show_in_dock: false,
         gpu_power_preference: GpuPowerPreference::default(),
         default_color: ColorRgba::RED,
@@ -104,6 +105,7 @@ fn render_settings(gpu: &GpuContext, te: &mut TextEngine) {
                 let view = SettingsPanelView {
                     viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
                     scale_factor: scale,
+                    dark: true,
                     active_category: cat,
                     values: settings_values(&shortcuts),
                     restart_needed: false,
