@@ -298,6 +298,8 @@ pub fn run() {
                         hidden_text_node: None,
                         ocr_mode: false,
                         ocr_selected_rects: &[],
+                        show_tooltip: false,
+                        shortcuts: &ShortcutConfig::default(),
                     };
                     draw_capture_overlay(&mut s.scene, &view, &mut te);
                     let full = RectF::new(0.0, 0.0, w as f32, h as f32);
@@ -365,6 +367,8 @@ pub fn run() {
                     active_tool: ToolKind::Select,
                     active_color: ColorRgba::RED,
                     hidden_text_node: None,
+                    show_tooltip: false,
+                    shortcuts: &ShortcutConfig::default(),
                 };
                 draw_pin_window(&mut pin_scene, &view, &mut te);
                 let (dest, src) = pin_base_dest_phys(&view, pw, ph);

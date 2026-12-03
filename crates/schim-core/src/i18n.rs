@@ -315,6 +315,32 @@ catalog! {
     // ── Capture overlay ─────────────────────────────────────────────────────
     picker_hint => { zh: "[C] 复制  [Shift] {}", en: "[C] Copy  [Shift] {}" },
 
+    // ── Toolbar tooltips (`{}` is the button's shortcut) ────────────────────
+    tip_tool_select => { zh: "选择", en: "Select" },
+    tip_tool_rect => { zh: "矩形", en: "Rectangle" },
+    tip_tool_ellipse => { zh: "椭圆", en: "Ellipse" },
+    tip_tool_arrow => { zh: "箭头", en: "Arrow" },
+    tip_tool_pen => { zh: "画笔", en: "Pen" },
+    tip_tool_highlighter => { zh: "荧光笔", en: "Highlighter" },
+    tip_tool_step => { zh: "序号", en: "Step Number" },
+    tip_tool_mosaic => { zh: "马赛克", en: "Mosaic" },
+    tip_tool_blur => { zh: "模糊", en: "Blur" },
+    tip_tool_text => { zh: "文字", en: "Text" },
+    tip_undo => { zh: "撤销  {}", en: "Undo  {}" },
+    tip_redo => { zh: "重做  {}", en: "Redo  {}" },
+    tip_pin => { zh: "贴到屏幕  {}", en: "Pin to Screen  {}" },
+    tip_ocr => { zh: "识字 (OCR)  {}", en: "Live Text (OCR)  {}" },
+    tip_record_mp4 => { zh: "录制 MP4", en: "Record MP4" },
+    tip_record_gif => { zh: "录制 GIF", en: "Record GIF" },
+    tip_save => { zh: "保存  {}", en: "Save  {}" },
+    tip_confirm => { zh: "复制并完成  {}", en: "Copy and Finish  {}" },
+    tip_cancel => { zh: "取消  {}", en: "Cancel  {}" },
+    tip_copy => { zh: "复制  {}", en: "Copy  {}" },
+    tip_done_editing => { zh: "完成编辑  {}", en: "Done Editing  {}" },
+    tip_pin_edit => { zh: "编辑标注  {}", en: "Annotate  {}" },
+    tip_pin_passthrough => { zh: "鼠标穿透  {}", en: "Click-Through  {}" },
+    tip_pin_close => { zh: "关闭贴图  {}", en: "Close Pin  {}" },
+
     // ── Pin window ──────────────────────────────────────────────────────────
     ocr_hint_empty => { zh: "未识别到文字 · Esc 退出识字", en: "No text found · Esc to exit" },
     ocr_hint_live => { zh: "实况选词：拖拽框选局部文字自动复制 · Esc 退出识字", en: "Live Text: drag over text to copy it · Esc to exit" },

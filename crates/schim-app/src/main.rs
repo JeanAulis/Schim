@@ -3,6 +3,7 @@
 mod capture_session;
 mod config;
 mod editor_helpers;
+mod hover_tooltip;
 #[cfg(target_os = "macos")]
 mod large_alloc;
 mod logging;
@@ -16,9 +17,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Instant;
 
 use capture_session::{CaptureIntent, CaptureSession, SessionAction};
 use config::{AppConfig, BootSnapshot};
+use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
@@ -620,6 +623,28 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             self.open_settings_on_start = false;
             self.open_or_focus_settings_window(event_loop);
         }
+    }
+
+    /// Wakes the loop when a hovered toolbar button's tooltip is due, and otherwise
+    /// sleeps until the next event: hovering never turns into a redraw loop.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let mut next_wake: Option<Instant> = None;
+        let mut handle = |poll: TooltipPoll, window: &Window| match poll {
+            TooltipPoll::Idle => {}
+            TooltipPoll::Show => window.request_redraw(),
+            TooltipPoll::At(at) => next_wake = Some(next_wake.map_or(at, |n| n.min(at))),
+        };
+        for session in self.capture_sessions.values_mut() {
+            handle(session.poll_tooltip(now), &session.window);
+        }
+        for pin in self.pins.values_mut() {
+            handle(pin.poll_tooltip(now), &pin.window);
+        }
+        event_loop.set_control_flow(match next_wake {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {

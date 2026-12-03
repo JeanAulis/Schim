@@ -1,0 +1,281 @@
+//! Hover tooltips naming the icon-only toolbar buttons.
+//!
+//! The text is resolved from the active i18n catalog every time it is drawn, so a
+//! language or shortcut change shows up on the next hover without any cache to reset.
+
+use schim_core::i18n::{self, Strings};
+use schim_core::{ColorRgba, PointF, RectF, ShortcutConfig, ToolKind};
+use vello::Scene;
+use vello::kurbo::{Affine, RoundedRect, Stroke};
+use vello::peniko::{Color, Fill};
+
+use crate::canvas::to_kurbo_rect;
+use crate::overlays::PinActionKind;
+use crate::text::TextEngine;
+use crate::toolbar::ToolbarButtonKind;
+
+/// Which toolbar a button sits in: a few buttons do different things in each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarSurface {
+    Capture,
+    Pin,
+}
+
+const UNDO: &str = "⌘Z";
+const REDO: &str = "⇧⌘Z";
+const SAVE: &str = "⌘S";
+const COPY: &str = "⌘C";
+const RETURN: &str = "↩";
+const ESCAPE: &str = "Esc";
+
+fn tool_name(t: &Strings, tool: ToolKind) -> &'static str {
+    match tool {
+        ToolKind::Select => t.tip_tool_select,
+        ToolKind::Rect => t.tip_tool_rect,
+        ToolKind::Ellipse => t.tip_tool_ellipse,
+        ToolKind::Arrow => t.tip_tool_arrow,
+        ToolKind::Pen => t.tip_tool_pen,
+        ToolKind::Highlighter => t.tip_tool_highlighter,
+        ToolKind::StepCounter => t.tip_tool_step,
+        ToolKind::Mosaic => t.tip_tool_mosaic,
+        ToolKind::Blur => t.tip_tool_blur,
+        ToolKind::Text => t.tip_tool_text,
+    }
+}
+
+fn color_name(t: &Strings, color: ColorRgba) -> Option<&'static str> {
+    [
+        (ColorRgba::RED, t.color_red),
+        (ColorRgba::ORANGE, t.color_orange),
+        (ColorRgba::YELLOW, t.color_yellow),
+        (ColorRgba::GREEN, t.color_green),
+        (ColorRgba::BLUE, t.color_blue),
+        (ColorRgba::PURPLE, t.color_purple),
+        (ColorRgba::WHITE, t.color_white),
+        (ColorRgba::BLACK, t.color_black),
+    ]
+    .into_iter()
+    .find_map(|(c, name)| (c == color).then_some(name))
+}
+
+/// Label for a button of the capture / Pin editing toolbar, with its shortcut if it has one.
+pub fn toolbar_tooltip(
+    kind: ToolbarButtonKind,
+    surface: ToolbarSurface,
+    shortcuts: &ShortcutConfig,
+) -> Option<String> {
+    let t = i18n::t();
+    let with_key = |template: &str, key: &str| i18n::fill(template, &[&key]);
+    Some(match kind {
+        ToolbarButtonKind::Tool(tool) => tool_name(t, tool).to_owned(),
+        ToolbarButtonKind::ColorSwatch(c) => color_name(t, c)?.to_owned(),
+        ToolbarButtonKind::Undo => with_key(t.tip_undo, UNDO),
+        ToolbarButtonKind::Redo => with_key(t.tip_redo, REDO),
+        ToolbarButtonKind::Pin => with_key(t.tip_pin, &shortcuts.local_pin.display_macos()),
+        ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_macos()),
+        ToolbarButtonKind::RecordMp4 => t.tip_record_mp4.to_owned(),
+        ToolbarButtonKind::RecordGif => t.tip_record_gif.to_owned(),
+        ToolbarButtonKind::Save => with_key(t.tip_save, SAVE),
+        ToolbarButtonKind::Copy => match surface {
+            ToolbarSurface::Capture => with_key(t.tip_confirm, RETURN),
+            ToolbarSurface::Pin => with_key(t.tip_copy, COPY),
+        },
+        ToolbarButtonKind::Cancel => match surface {
+            ToolbarSurface::Capture => with_key(t.tip_cancel, ESCAPE),
+            ToolbarSurface::Pin => with_key(
+                t.tip_done_editing,
+                &shortcuts.local_edit_pin.display_macos(),
+            ),
+        },
+    })
+}
+
+/// Label for a button of the Pin hover action bar, with its shortcut.
+pub fn pin_action_tooltip(kind: PinActionKind, shortcuts: &ShortcutConfig) -> String {
+    let t = i18n::t();
+    let (template, key) = match kind {
+        PinActionKind::EditToggle => (t.tip_pin_edit, shortcuts.local_edit_pin.display_macos()),
+        PinActionKind::OcrToggle => (t.tip_ocr, shortcuts.local_ocr.display_macos()),
+        PinActionKind::PassthroughToggle => (
+            t.tip_pin_passthrough,
+            shortcuts.local_passthrough.display_macos(),
+        ),
+        PinActionKind::Copy => (t.tip_copy, COPY.to_owned()),
+        PinActionKind::Close => (t.tip_pin_close, ESCAPE.to_owned()),
+    };
+    i18n::fill(template, &[&key])
+}
+
+const FONT_SIZE: f32 = 11.0;
+const PAD_X: f32 = 7.0;
+const PAD_Y: f32 = 4.0;
+/// Space between the button and the bubble.
+const OFFSET: f32 = 6.0;
+/// Closest the bubble gets to the viewport edge.
+const MARGIN: f32 = 4.0;
+
+/// Where a `size` bubble for the button at `anchor` goes: centred below it, above it
+/// when there is no room below, and always kept inside `viewport`.
+fn place(size: (f32, f32), anchor: RectF, viewport: (f32, f32)) -> RectF {
+    let (w, h) = size;
+    let (vw, vh) = viewport;
+    let x = (anchor.center().x - w * 0.5)
+        .min(vw - w - MARGIN)
+        .max(MARGIN);
+    let below = anchor.bottom() + OFFSET;
+    let above = anchor.y - OFFSET - h;
+    let y = if below + h <= vh - MARGIN {
+        below
+    } else if above >= MARGIN {
+        above
+    } else {
+        // Neither fits (a tiny Pin): stay on screen, overlapping the button if needed.
+        (vh - h - MARGIN).max(MARGIN)
+    };
+    RectF::new(x, y, w, h)
+}
+
+/// Draws the tooltip bubble for the button at `anchor`, in the same dark translucent
+/// style as the toolbars. Coordinates are logical; `transform` maps them to pixels.
+pub(crate) fn draw_tooltip(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    text: &str,
+    anchor: RectF,
+    viewport: (f32, f32),
+    transform: Affine,
+) -> RectF {
+    // Wrap only if a single line could not fit the viewport (very narrow Pins).
+    let max_text = (viewport.0 - 2.0 * (MARGIN + PAD_X)).max(40.0);
+    let (tw, th) = text_engine.measure_text(text, FONT_SIZE, None);
+    let wrap = (tw > max_text).then_some(max_text);
+    let (tw, th) = if wrap.is_some() {
+        text_engine.measure_text(text, FONT_SIZE, wrap)
+    } else {
+        (tw, th)
+    };
+
+    let rect = place(
+        (tw.ceil() + PAD_X * 2.0, th.ceil() + PAD_Y * 2.0),
+        anchor,
+        viewport,
+    );
+    let shape = RoundedRect::from_rect(to_kurbo_rect(rect), 5.0);
+    scene.fill(
+        Fill::NonZero,
+        transform,
+        Color::from_rgba8(24, 24, 27, 235),
+        None,
+        &shape,
+    );
+    scene.stroke(
+        &Stroke::new(1.0),
+        transform,
+        Color::from_rgba8(255, 255, 255, 42),
+        None,
+        &shape,
+    );
+    text_engine.draw_text(
+        scene,
+        text,
+        PointF::new(rect.x + PAD_X, rect.y + PAD_Y),
+        FONT_SIZE,
+        ColorRgba::new(255, 255, 255, 235),
+        wrap,
+        transform,
+    );
+    rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use schim_core::i18n::{Locale, set_locale};
+
+    #[test]
+    fn bubble_goes_below_then_above_and_stays_on_screen() {
+        let viewport = (400.0, 300.0);
+        let size = (120.0, 22.0);
+
+        let mid = RectF::new(140.0, 100.0, 28.0, 28.0);
+        let r = place(size, mid, viewport);
+        assert_eq!(r.y, mid.bottom() + OFFSET);
+        assert!((r.center().x - mid.center().x).abs() < 0.01);
+
+        let low = RectF::new(140.0, 270.0, 28.0, 28.0);
+        let r = place(size, low, viewport);
+        assert_eq!(r.bottom(), low.y - OFFSET);
+
+        for anchor in [
+            RectF::new(0.0, 0.0, 28.0, 28.0),
+            RectF::new(380.0, 280.0, 20.0, 20.0),
+            RectF::new(-30.0, 120.0, 28.0, 28.0),
+        ] {
+            let r = place(size, anchor, viewport);
+            assert!(r.x >= MARGIN && r.right() <= viewport.0 - MARGIN, "{r:?}");
+            assert!(r.y >= MARGIN && r.bottom() <= viewport.1 - MARGIN, "{r:?}");
+        }
+
+        // A Pin too short for either side still keeps the bubble inside the window.
+        let r = place(size, RectF::new(10.0, 5.0, 24.0, 22.0), (200.0, 40.0));
+        assert!(r.y >= MARGIN && r.bottom() <= 40.0 - MARGIN, "{r:?}");
+    }
+
+    #[test]
+    fn every_button_has_a_localized_label_with_its_shortcut() {
+        let shortcuts = ShortcutConfig::default();
+        let kinds = [
+            ToolbarButtonKind::Tool(ToolKind::Select),
+            ToolbarButtonKind::Tool(ToolKind::Text),
+            ToolbarButtonKind::ColorSwatch(ColorRgba::WHITE),
+            ToolbarButtonKind::Undo,
+            ToolbarButtonKind::Redo,
+            ToolbarButtonKind::Pin,
+            ToolbarButtonKind::Ocr,
+            ToolbarButtonKind::RecordMp4,
+            ToolbarButtonKind::RecordGif,
+            ToolbarButtonKind::Save,
+            ToolbarButtonKind::Copy,
+            ToolbarButtonKind::Cancel,
+        ];
+        let surfaces = [ToolbarSurface::Capture, ToolbarSurface::Pin];
+
+        let previous = i18n::locale();
+        let mut per_locale = Vec::new();
+        for locale in Locale::ALL {
+            set_locale(locale);
+            let mut labels = Vec::new();
+            for kind in kinds {
+                for surface in surfaces {
+                    let label = toolbar_tooltip(kind, surface, &shortcuts)
+                        .unwrap_or_else(|| panic!("no label for {kind:?}"));
+                    assert!(!label.contains("{}"), "unfilled placeholder in {label:?}");
+                    labels.push(label);
+                }
+            }
+            labels.push(pin_action_tooltip(
+                PinActionKind::PassthroughToggle,
+                &shortcuts,
+            ));
+            per_locale.push(labels);
+        }
+        set_locale(previous);
+
+        let [zh, en] = &per_locale[..] else {
+            unreachable!()
+        };
+        assert_ne!(zh, en, "Chinese and English labels should differ");
+        assert!(zh.contains(&"贴到屏幕  T".to_owned()), "{zh:?}");
+        assert!(en.contains(&"Click-Through  P".to_owned()), "{en:?}");
+        assert!(en.contains(&"Copy and Finish  ↩".to_owned()), "{en:?}");
+        assert!(en.contains(&"Done Editing  E".to_owned()), "{en:?}");
+        assert!(
+            toolbar_tooltip(
+                ToolbarButtonKind::ColorSwatch(ColorRgba::new(1, 2, 3, 255)),
+                ToolbarSurface::Pin,
+                &shortcuts
+            )
+            .is_none()
+        );
+    }
+}

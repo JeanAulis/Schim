@@ -3,7 +3,7 @@
 use schim_core::i18n;
 use schim_core::{
     AnnotationNode, ColorFormat, ColorRgba, NodeId, PointF, RectF, RgbaFrame, SchimDocument,
-    ToolKind, WindowRectInfo,
+    ShortcutConfig, ToolKind, WindowRectInfo,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Circle, Ellipse, Join, Rect, RoundedRect, Stroke};
@@ -13,6 +13,7 @@ use crate::filters::{FilterImage, ResolvedFilters};
 use crate::overlays::draw_ocr_overlay;
 use crate::text::TextEngine;
 use crate::toolbar::{ToolbarLayout, ToolbarState, draw_capture_toolbar};
+use crate::tooltip::{ToolbarSurface, draw_tooltip, toolbar_tooltip};
 
 /// View parameters passed by the capture overlay window each frame.
 pub struct CaptureOverlayView<'a> {
@@ -34,6 +35,10 @@ pub struct CaptureOverlayView<'a> {
     pub hidden_text_node: Option<NodeId>,
     pub ocr_mode: bool,
     pub ocr_selected_rects: &'a [RectF],
+    /// Label the toolbar button under the cursor (the hover delay has elapsed).
+    pub show_tooltip: bool,
+    /// Bindings named in toolbar tooltips.
+    pub shortcuts: &'a ShortcutConfig,
 }
 
 /// Renders all vector and filter annotations of `doc` into `scene` under `base_transform`.
@@ -541,7 +546,26 @@ pub fn draw_capture_overlay(
             view.ocr_mode,
             Some(view.cursor_logical),
         );
-        return draw_capture_toolbar(scene, (vw, vh), sel.normalized(), &state, logical_to_phys);
+        let layout =
+            draw_capture_toolbar(scene, (vw, vh), sel.normalized(), &state, logical_to_phys);
+        if view.show_tooltip
+            && let Some(button) = layout
+                .buttons
+                .iter()
+                .find(|b| b.rect.contains(view.cursor_logical))
+            && let Some(text) =
+                toolbar_tooltip(button.kind, ToolbarSurface::Capture, view.shortcuts)
+        {
+            draw_tooltip(
+                scene,
+                text_engine,
+                &text,
+                button.rect,
+                (vw, vh),
+                logical_to_phys,
+            );
+        }
+        return layout;
     }
 
     ToolbarLayout::default()

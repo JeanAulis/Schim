@@ -31,6 +31,7 @@ const SELECTION_CORNER_GRAB: f32 = 12.0;
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
+use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
 use crate::settings_window::key_event_to_binding;
 
@@ -127,6 +128,7 @@ pub struct CaptureSession {
     scene: Scene,
     /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
     cursor_icon: CursorIcon,
+    tooltip: HoverTooltip<ToolbarButtonKind>,
 }
 
 impl CaptureSession {
@@ -206,6 +208,7 @@ impl CaptureSession {
             shortcuts,
             scene: Scene::new(),
             cursor_icon: CursorIcon::Default,
+            tooltip: HoverTooltip::default(),
         })
     }
 
@@ -267,6 +270,8 @@ impl CaptureSession {
             hidden_text_node,
             ocr_mode: self.ocr_mode,
             ocr_selected_rects: &self.ocr_selected_rects,
+            show_tooltip: self.tooltip.is_visible(),
+            shortcuts: &self.shortcuts,
         };
 
         self.toolbar_layout = draw_capture_overlay(&mut self.scene, &view, text_engine);
@@ -297,8 +302,19 @@ impl CaptureSession {
 
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
         let action = self.handle_cursor_moved(phys_x, phys_y);
+        let hovered = match self.drag_mode {
+            DragMode::None => self.toolbar_layout.hit_test(self.cursor_logical),
+            _ => None,
+        };
+        // Every move already repaints this overlay, so a hidden tooltip needs no extra frame.
+        self.tooltip.set_hovered(hovered, Instant::now());
         self.refresh_cursor();
         action
+    }
+
+    /// Advances the toolbar tooltip's hover delay; see [`HoverTooltip::poll`].
+    pub fn poll_tooltip(&mut self, now: Instant) -> TooltipPoll {
+        self.tooltip.poll(now)
     }
 
     fn handle_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
@@ -397,9 +413,13 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
+        let hid_tooltip = state == ElementState::Pressed && self.tooltip.dismiss();
         let action = self.handle_mouse_input(state, button, gpu, filters, text_engine);
         self.refresh_cursor();
-        action
+        match action {
+            SessionAction::None if hid_tooltip => SessionAction::Redraw,
+            action => action,
+        }
     }
 
     /// Resize handle of the confirmed selection under `pt`, if any.
