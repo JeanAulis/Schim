@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use parley::{FontContext, FontFamily, Layout, LayoutContext, PositionedLayoutItem, StyleProperty};
+use parley::{
+    FontContext, FontFamily, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty,
+};
 use schim_core::{ColorRgba, PointF};
 use vello::kurbo::Affine;
 use vello::peniko::{Color, Fill};
@@ -11,6 +13,42 @@ use vello::{Glyph, Scene};
 /// Ordered fallback stack ensuring CJK, Latin, UI geometric symbols (`✕`, `■`),
 /// and Apple shortcut symbols (`⌘`, `⇧`, `⌥`, `⌃`) resolve to outline vector glyphs.
 const UI_FONT_STACK: &str = "PingFang SC, Hiragino Sans GB, STHeiti, Helvetica Neue, Lucida Grande, Menlo, Apple Symbols, Noto Sans CJK SC, sans-serif";
+
+/// Monospace-first fallback stack for aligned diagnostic logs and keycap labels.
+const MONO_FONT_STACK: &str =
+    "SF Mono, Menlo, Monaco, PingFang SC, Hiragino Sans GB, Apple Symbols, monospace";
+
+/// Typographic parameters for structured UI hierarchy.
+#[derive(Debug, Clone, Copy)]
+pub struct TextStyle {
+    pub size: f32,
+    pub weight: u16,
+    pub color: ColorRgba,
+    pub letter_spacing: f32,
+    pub monospace: bool,
+}
+
+impl TextStyle {
+    pub const fn new(size: f32, weight: u16, color: ColorRgba) -> Self {
+        Self {
+            size,
+            weight,
+            color,
+            letter_spacing: 0.0,
+            monospace: false,
+        }
+    }
+
+    pub const fn with_letter_spacing(mut self, letter_spacing: f32) -> Self {
+        self.letter_spacing = letter_spacing;
+        self
+    }
+
+    pub const fn monospaced(mut self) -> Self {
+        self.monospace = true;
+        self
+    }
+}
 
 /// Reusable text shaper supporting macOS CJK + Latin + shortcut symbol font fallback.
 pub struct TextEngine {
@@ -39,14 +77,39 @@ impl TextEngine {
         color: ColorRgba,
         max_width: Option<f32>,
     ) -> Layout<[u8; 4]> {
+        self.build_styled_layout(text, TextStyle::new(font_size, 400, color), max_width)
+    }
+
+    pub fn build_styled_layout(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        max_width: Option<f32>,
+    ) -> Layout<[u8; 4]> {
+        let stack = if style.monospace {
+            MONO_FONT_STACK
+        } else {
+            UI_FONT_STACK
+        };
         let mut builder = self
             .layout_cx
             .ranged_builder(&mut self.font_cx, text, 1.0, true);
         builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
-            Cow::Borrowed(UI_FONT_STACK),
+            Cow::Borrowed(stack),
         )));
-        builder.push_default(StyleProperty::FontSize(font_size.max(8.0)));
-        builder.push_default(StyleProperty::Brush([color.r, color.g, color.b, color.a]));
+        builder.push_default(StyleProperty::FontSize(style.size.max(8.0)));
+        builder.push_default(StyleProperty::FontWeight(FontWeight::new(f32::from(
+            style.weight,
+        ))));
+        if style.letter_spacing.abs() > 0.001 {
+            builder.push_default(StyleProperty::LetterSpacing(style.letter_spacing));
+        }
+        builder.push_default(StyleProperty::Brush([
+            style.color.r,
+            style.color.g,
+            style.color.b,
+            style.color.a,
+        ]));
         let mut layout = builder.build(text);
         layout.break_all_lines(max_width);
         layout
@@ -58,8 +121,21 @@ impl TextEngine {
         font_size: f32,
         max_width: Option<f32>,
     ) -> (f32, f32) {
-        let layout = self.build_layout(text, font_size, ColorRgba::WHITE, max_width);
-        (layout.width().max(1.0), layout.height().max(font_size))
+        self.measure_styled_text(
+            text,
+            TextStyle::new(font_size, 400, ColorRgba::WHITE),
+            max_width,
+        )
+    }
+
+    pub fn measure_styled_text(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let layout = self.build_styled_layout(text, style, max_width);
+        (layout.width().max(1.0), layout.height().max(style.size))
     }
 
     pub fn draw_text(
@@ -72,10 +148,29 @@ impl TextEngine {
         max_width: Option<f32>,
         base_transform: Affine,
     ) {
+        self.draw_styled_text(
+            scene,
+            text,
+            origin,
+            TextStyle::new(font_size, 400, color),
+            max_width,
+            base_transform,
+        );
+    }
+
+    pub fn draw_styled_text(
+        &mut self,
+        scene: &mut Scene,
+        text: &str,
+        origin: PointF,
+        style: TextStyle,
+        max_width: Option<f32>,
+        base_transform: Affine,
+    ) {
         if text.is_empty() {
             return;
         }
-        let layout = self.build_layout(text, font_size, color, max_width);
+        let layout = self.build_styled_layout(text, style, max_width);
         let transform =
             base_transform * Affine::translate((f64::from(origin.x), f64::from(origin.y)));
 
@@ -83,8 +178,8 @@ impl TextEngine {
             for item in line.items() {
                 if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
                     let run = glyph_run.run();
-                    let style = glyph_run.style();
-                    let [r, g, b, a] = style.brush;
+                    let glyph_style = glyph_run.style();
+                    let [r, g, b, a] = glyph_style.brush;
                     let peniko_color = Color::from_rgba8(r, g, b, a);
                     let norm_coords: Vec<i16> = run
                         .normalized_coords()

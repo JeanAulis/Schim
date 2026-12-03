@@ -28,7 +28,7 @@ pub use scratch::ScratchStats;
 pub use settings_view::{
     DirectoryTarget, DropdownId, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
     SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH, SettingsButtonKind, SettingsLayout,
-    SettingsPanelView, SettingsValuesView, draw_settings_panel,
+    SettingsPanelView, SettingsValuesView, draw_settings_panel, settings_window_bg,
 };
 pub use text::TextEngine;
 pub use toolbar::{

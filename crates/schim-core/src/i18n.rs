@@ -234,6 +234,12 @@ catalog! {
     opt_lang_zh => { zh: "简体中文", en: "Simplified Chinese" },
     opt_lang_en => { zh: "English", en: "English" },
 
+    pref_appearance => { zh: "外观", en: "Appearance" },
+    pref_appearance_desc => { zh: "设置窗口浅色或深色外观，切换后立即生效", en: "Light or dark appearance for Settings, applies immediately" },
+    opt_theme_system => { zh: "跟随系统 (Auto)", en: "Follow System (Auto)" },
+    opt_theme_light => { zh: "浅色", en: "Light" },
+    opt_theme_dark => { zh: "深色", en: "Dark" },
+
     pref_dock => { zh: "程序坞图标", en: "Dock Icon" },
     pref_dock_desc => { zh: "仅菜单栏常驻或同时在程序坞显示图标", en: "Keep menu bar only or also show in macOS Dock" },
     opt_dock_menubar_only => { zh: "仅菜单栏常驻", en: "Menu Bar Only" },
