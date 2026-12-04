@@ -1,7 +1,8 @@
 //! Shared vector annotation construction, drag updating, and native IME helpers.
 
 use schim_core::{
-    AnnotationNode, ColorRgba, NodeId, PointF, RectF, SchimDocument, TextStyle, ToolKind,
+    AnnotationNode, ColorRgba, FilterMode, NodeId, PointF, RectF, SchimDocument, TextStyle,
+    ToolKind,
 };
 use schim_pal::platform::PlatformImeSession;
 use winit::window::Window;
@@ -18,8 +19,9 @@ pub fn create_initial_node(
     anchor: PointF,
     color: ColorRgba,
     stroke_width: f32,
+    filter_mode: FilterMode,
 ) -> AnnotationNode {
-    AnnotationNode::new_interactive(tool, anchor, color, stroke_width)
+    AnnotationNode::new_interactive(tool, anchor, color, stroke_width, filter_mode)
 }
 
 pub fn update_drawing_node(node: &mut AnnotationNode, anchor: PointF, pt: PointF) {

@@ -2,8 +2,8 @@
 
 use schim_core::i18n;
 use schim_core::{
-    AnnotationNode, ColorFormat, ColorRgba, NodeId, PointF, RectF, RgbaFrame, SchimDocument,
-    ShortcutConfig, ToolKind, WindowRectInfo,
+    AnnotationNode, ColorFormat, ColorRgba, FilterMode, NodeId, PointF, RectF, RgbaFrame,
+    SchimDocument, ShortcutConfig, ToolKind, WindowRectInfo, filter_brush_radius,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Circle, Ellipse, Join, Rect, RoundedRect, Stroke};
@@ -28,7 +28,9 @@ pub struct CaptureOverlayView<'a> {
     pub selection_confirmed: bool,
     pub hovered_window: Option<&'a WindowRectInfo>,
     pub active_tool: ToolKind,
+    pub filter_mode: FilterMode,
     pub active_color: ColorRgba,
+    pub stroke_width: f32,
     pub cursor_logical: PointF,
     pub color_format: ColorFormat,
     pub show_loupe: bool,
@@ -542,12 +544,25 @@ pub fn draw_capture_overlay(
         let state = ToolbarState::new(
             view.doc,
             view.active_tool,
+            view.filter_mode,
             view.active_color,
             view.ocr_mode,
             Some(view.cursor_logical),
         );
         let layout =
             draw_capture_toolbar(scene, (vw, vh), sel.normalized(), &state, logical_to_phys);
+        if !view.ocr_mode
+            && matches!(view.active_tool, ToolKind::Mosaic | ToolKind::Blur)
+            && view.filter_mode == FilterMode::Brush
+            && !layout.contains(view.cursor_logical)
+        {
+            draw_brush_cursor_ring(
+                scene,
+                view.cursor_logical,
+                filter_brush_radius(view.stroke_width),
+                logical_to_phys,
+            );
+        }
         if view.show_tooltip
             && let Some(button) = layout
                 .buttons
@@ -569,6 +584,32 @@ pub fn draw_capture_overlay(
     }
 
     ToolbarLayout::default()
+}
+
+pub(crate) fn draw_brush_cursor_ring(
+    scene: &mut Scene,
+    center: PointF,
+    radius: f32,
+    transform: Affine,
+) {
+    let c = Circle::new(
+        (f64::from(center.x), f64::from(center.y)),
+        f64::from(radius),
+    );
+    scene.stroke(
+        &Stroke::new(2.0),
+        transform,
+        Color::from_rgba8(0, 0, 0, 145),
+        None,
+        &c,
+    );
+    scene.stroke(
+        &Stroke::new(1.1),
+        transform,
+        Color::from_rgba8(255, 255, 255, 220),
+        None,
+        &c,
+    );
 }
 
 fn draw_loupe(

@@ -54,6 +54,19 @@ impl StrokePoint {
     }
 }
 
+/// How `Mosaic` and `Blur` regions are drawn: freehand brush stroke or rectangle marquee.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FilterMode {
+    #[default]
+    Brush,
+    Rect,
+}
+
+/// Brush radius in logical pixels derived from the active stroke width.
+pub fn filter_brush_radius(stroke_width: f32) -> f32 {
+    (stroke_width * 3.5 + 4.0).clamp(8.0, 48.0)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FilterRegion {
     Rect(RectF),
@@ -430,6 +443,20 @@ impl AnnotationNode {
                 }
                 _ => {}
             },
+            Self::Mosaic {
+                region: FilterRegion::Brush { points, .. },
+                ..
+            }
+            | Self::Blur {
+                region: FilterRegion::Brush { points, .. },
+                ..
+            } if kind == ControlHandleKind::Move => {
+                let dx = new_pt.x - current_bounds.center().x;
+                let dy = new_pt.y - current_bounds.center().y;
+                for p in points {
+                    *p = p.offset(dx, dy);
+                }
+            }
             _ => {}
         }
     }
@@ -498,7 +525,15 @@ impl AnnotationNode {
         anchor: PointF,
         color: ColorRgba,
         stroke_width: f32,
+        filter_mode: FilterMode,
     ) -> Self {
+        let filter_region = || match filter_mode {
+            FilterMode::Brush => FilterRegion::Brush {
+                points: vec![anchor],
+                radius: filter_brush_radius(stroke_width),
+            },
+            FilterMode::Rect => FilterRegion::Rect(RectF::new(anchor.x, anchor.y, 0.0, 0.0)),
+        };
         match tool {
             ToolKind::Rect => Self::Rect {
                 id: 0,
@@ -544,12 +579,12 @@ impl AnnotationNode {
             },
             ToolKind::Mosaic => Self::Mosaic {
                 id: 0,
-                region: FilterRegion::Rect(RectF::new(anchor.x, anchor.y, 0.0, 0.0)),
+                region: filter_region(),
                 block_size: 10,
             },
             ToolKind::Blur => Self::Blur {
                 id: 0,
-                region: FilterRegion::Rect(RectF::new(anchor.x, anchor.y, 0.0, 0.0)),
+                region: filter_region(),
                 sigma: 8.0,
             },
             ToolKind::StepCounter => Self::StepCounter {
@@ -611,10 +646,17 @@ impl AnnotationNode {
                 }
             }
             Self::Highlighter { points, .. }
-                if points
-                    .last()
-                    .map(|last| last.distance_to(pt) >= 2.0)
-                    .unwrap_or(true) =>
+            | Self::Mosaic {
+                region: FilterRegion::Brush { points, .. },
+                ..
+            }
+            | Self::Blur {
+                region: FilterRegion::Brush { points, .. },
+                ..
+            } if points
+                .last()
+                .map(|last| last.distance_to(pt) >= 2.0)
+                .unwrap_or(true) =>
             {
                 points.push(pt);
             }
@@ -633,8 +675,20 @@ impl AnnotationNode {
             Self::Pen { width, .. } => *width = w,
             Self::Highlighter { width, .. } => *width = (w * 4.0).max(12.0),
             Self::StepCounter { radius, .. } => *radius = (w * 3.0 + 6.0).clamp(10.0, 28.0),
-            Self::Mosaic { block_size, .. } => *block_size = (w as u32 * 3).clamp(4, 32),
-            Self::Blur { sigma, .. } => *sigma = (w * 2.5).clamp(2.0, 24.0),
+            Self::Mosaic {
+                region, block_size, ..
+            } => {
+                *block_size = (w as u32 * 3).clamp(4, 32);
+                if let FilterRegion::Brush { radius, .. } = region {
+                    *radius = filter_brush_radius(w);
+                }
+            }
+            Self::Blur { region, sigma, .. } => {
+                *sigma = (w * 2.5).clamp(2.0, 24.0);
+                if let FilterRegion::Brush { radius, .. } = region {
+                    *radius = filter_brush_radius(w);
+                }
+            }
             Self::Text { font, .. } => font.font_size = (w * 4.0 + 8.0).clamp(12.0, 72.0),
         }
     }
@@ -865,5 +919,43 @@ mod tests {
         arrow.apply_handle_drag(ControlHandleKind::ControlPoint, PointF::new(50.0, 80.0));
         assert!(arrow.hit_test_node(PointF::new(50.0, 40.0), 5.0));
         assert!(!arrow.hit_test_node(PointF::new(50.0, 0.0), 4.0));
+    }
+
+    #[test]
+    fn filter_tools_support_both_brush_and_rect_modes() {
+        let anchor = PointF::new(20.0, 20.0);
+        let mut mosaic_brush = AnnotationNode::new_interactive(
+            ToolKind::Mosaic,
+            anchor,
+            ColorRgba::RED,
+            3.0,
+            FilterMode::Brush,
+        );
+        mosaic_brush.update_interactive_drag(anchor, PointF::new(40.0, 30.0));
+        mosaic_brush.update_interactive_drag(anchor, PointF::new(60.0, 50.0));
+        match &mosaic_brush {
+            AnnotationNode::Mosaic {
+                region: FilterRegion::Brush { points, radius },
+                ..
+            } => {
+                assert_eq!(points.len(), 3);
+                assert!(*radius >= 8.0);
+            }
+            other => panic!("expected brush mosaic, got {other:?}"),
+        }
+        assert!(mosaic_brush.hit_test_node(PointF::new(40.0, 30.0), 4.0));
+
+        let mut blur_rect = AnnotationNode::new_interactive(
+            ToolKind::Blur,
+            anchor,
+            ColorRgba::RED,
+            3.0,
+            FilterMode::Rect,
+        );
+        blur_rect.update_interactive_drag(anchor, PointF::new(120.0, 80.0));
+        assert_eq!(
+            blur_rect.bounding_rect(),
+            RectF::new(20.0, 20.0, 100.0, 60.0)
+        );
     }
 }

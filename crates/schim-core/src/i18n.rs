@@ -341,6 +341,8 @@ catalog! {
     tip_tool_mosaic => { zh: "马赛克", en: "Mosaic" },
     tip_tool_blur => { zh: "模糊", en: "Blur" },
     tip_tool_text => { zh: "文字", en: "Text" },
+    tip_filter_mode_brush => { zh: "自由涂抹", en: "Freehand Brush" },
+    tip_filter_mode_rect => { zh: "框选区域", en: "Box Select" },
     tip_undo => { zh: "撤销  {}", en: "Undo  {}" },
     tip_redo => { zh: "重做  {}", en: "Redo  {}" },
     tip_pin => { zh: "贴到屏幕  {}", en: "Pin to Screen  {}" },

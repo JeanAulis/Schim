@@ -4,7 +4,7 @@
 //! language or shortcut change shows up on the next hover without any cache to reset.
 
 use schim_core::i18n::{self, Strings};
-use schim_core::{ColorRgba, PointF, RectF, ShortcutConfig, ToolKind};
+use schim_core::{ColorRgba, FilterMode, PointF, RectF, ShortcutConfig, ToolKind};
 use vello::Scene;
 use vello::kurbo::{Affine, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -67,6 +67,8 @@ pub fn toolbar_tooltip(
     let with_key = |template: &str, key: &str| i18n::fill(template, &[&key]);
     Some(match kind {
         ToolbarButtonKind::Tool(tool) => tool_name(t, tool).to_owned(),
+        ToolbarButtonKind::FilterMode(FilterMode::Brush) => t.tip_filter_mode_brush.to_owned(),
+        ToolbarButtonKind::FilterMode(FilterMode::Rect) => t.tip_filter_mode_rect.to_owned(),
         ToolbarButtonKind::ColorSwatch(c) => color_name(t, c)?.to_owned(),
         ToolbarButtonKind::Undo => with_key(t.tip_undo, UNDO),
         ToolbarButtonKind::Redo => with_key(t.tip_redo, REDO),

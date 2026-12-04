@@ -28,6 +28,8 @@ pub(crate) enum Icon {
     Step,
     Mosaic,
     Blur,
+    Freehand,
+    Marquee,
     Text,
     Undo,
     Redo,
@@ -164,6 +166,26 @@ impl Icon {
                         line(
                             "M12 3.5 C9 6.8 5.8 10.8 5.8 14.4 A6.2 6.2 0 0 0 18.2 14.4 \
                          C18.2 10.8 15 6.8 12 3.5 Z",
+                        ),
+                    ]
+                }
+            }
+            Self::Freehand => {
+                const {
+                    &[line(
+                        "M4.5 16.5 C7.5 7.5 10.5 7.5 12 12.5 C13.5 17.5 16.5 17.5 19.5 7.5",
+                    )]
+                }
+            }
+            Self::Marquee => {
+                const {
+                    &[
+                        line(
+                            "M4.5 9 V5.5 H8 M16 5.5 H19.5 V9 \
+                         M19.5 15 V18.5 H16 M8 18.5 H4.5 V15",
+                        ),
+                        ghost_line(
+                            "M10.5 5.5 H13.5 M10.5 18.5 H13.5 M4.5 11.5 V12.5 M19.5 11.5 V12.5",
                         ),
                     ]
                 }
@@ -343,7 +365,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 29] = [
+    const ALL: [Icon; 31] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -353,6 +375,8 @@ mod tests {
         Icon::Step,
         Icon::Mosaic,
         Icon::Blur,
+        Icon::Freehand,
+        Icon::Marquee,
         Icon::Text,
         Icon::Undo,
         Icon::Redo,
