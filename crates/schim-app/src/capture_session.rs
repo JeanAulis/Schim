@@ -8,9 +8,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
     AnnotationNode, ClickButton, ClickTracker, ColorFormat, ColorRgba, ControlHandleKind,
-    DOUBLE_CLICK_SLOP, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId, PhysicalRect,
-    PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, ShortcutKey, ShortcutSlot, TextStyle,
-    ToolKind, WindowRectInfo,
+    DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId,
+    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, ShortcutKey,
+    ShortcutSlot, TextStyle, ToolKind, WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
 };
 use schim_pal::RecordingFormat;
@@ -115,6 +115,7 @@ pub struct CaptureSession {
     hovered_window: Option<WindowRectInfo>,
 
     active_tool: ToolKind,
+    filter_mode: FilterMode,
     active_color: ColorRgba,
     stroke_width: f32,
     color_format: ColorFormat,
@@ -202,6 +203,7 @@ impl CaptureSession {
             selection_confirmed: false,
             hovered_window: None,
             active_tool: ToolKind::Select,
+            filter_mode: FilterMode::default(),
             active_color: default_color,
             stroke_width,
             color_format,
@@ -276,7 +278,9 @@ impl CaptureSession {
             selection_confirmed: self.selection_confirmed,
             hovered_window: self.hovered_window.as_ref(),
             active_tool: self.active_tool,
+            filter_mode: self.filter_mode,
             active_color: self.active_color,
+            stroke_width: self.stroke_width,
             cursor_logical: self.cursor_logical,
             color_format: self.color_format,
             show_loupe,
@@ -656,8 +660,13 @@ impl CaptureSession {
                         SessionAction::Redraw
                     }
                     tool => {
-                        let node =
-                            create_initial_node(tool, pt, self.active_color, self.stroke_width);
+                        let node = create_initial_node(
+                            tool,
+                            pt,
+                            self.active_color,
+                            self.stroke_width,
+                            self.filter_mode,
+                        );
                         let id = self.doc.add_node(node);
                         self.drag_mode = DragMode::DrawingNode {
                             node_id: id,
@@ -1000,6 +1009,10 @@ impl CaptureSession {
             ToolbarButtonKind::Tool(t) => {
                 self.exit_ocr_mode();
                 self.active_tool = t;
+                SessionAction::Redraw
+            }
+            ToolbarButtonKind::FilterMode(mode) => {
+                self.filter_mode = mode;
                 SessionAction::Redraw
             }
             ToolbarButtonKind::ColorSwatch(c) => {

@@ -3,7 +3,7 @@
 //! Layout is a pure function of the button list and the available width, so the
 //! height a Pin window reserves and the bar that gets drawn can never disagree.
 
-use schim_core::{ColorRgba, PointF, RectF, SchimDocument, ToolKind};
+use schim_core::{ColorRgba, FilterMode, PointF, RectF, SchimDocument, ToolKind};
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Line, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -16,6 +16,7 @@ use crate::overlays::PinActionKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolbarButtonKind {
     Tool(ToolKind),
+    FilterMode(FilterMode),
     ColorSwatch(ColorRgba),
     Undo,
     Redo,
@@ -105,9 +106,23 @@ fn icons<const N: usize>(items: [(ToolbarButtonKind, Icon); N]) -> Group {
         .collect()
 }
 
-/// Groups shared by both toolbars: drawing tools, colors, history.
-fn editing_groups() -> Vec<Group> {
-    use ToolbarButtonKind::{Redo, Tool, Undo};
+/// Groups shared by both toolbars: drawing tools, contextual options (filter mode or colors), history.
+fn editing_groups(active_tool: ToolKind) -> Vec<Group> {
+    use ToolbarButtonKind::{FilterMode as Mode, Redo, Tool, Undo};
+    let options_group = if matches!(active_tool, ToolKind::Mosaic | ToolKind::Blur) {
+        icons([
+            (Mode(FilterMode::Brush), Icon::Freehand),
+            (Mode(FilterMode::Rect), Icon::Marquee),
+        ])
+    } else {
+        SWATCHES
+            .iter()
+            .map(|&c| Item {
+                kind: ToolbarButtonKind::ColorSwatch(c),
+                icon: None,
+            })
+            .collect()
+    };
     vec![
         icons([
             (Tool(ToolKind::Select), Icon::Select),
@@ -121,20 +136,14 @@ fn editing_groups() -> Vec<Group> {
             (Tool(ToolKind::Blur), Icon::Blur),
             (Tool(ToolKind::Text), Icon::Text),
         ]),
-        SWATCHES
-            .iter()
-            .map(|&c| Item {
-                kind: ToolbarButtonKind::ColorSwatch(c),
-                icon: None,
-            })
-            .collect(),
+        options_group,
         icons([(Undo, Icon::Undo), (Redo, Icon::Redo)]),
     ]
 }
 
-fn capture_groups() -> Vec<Group> {
+fn capture_groups(active_tool: ToolKind) -> Vec<Group> {
     use ToolbarButtonKind::{Cancel, Copy, Ocr, Pin, RecordGif, RecordMp4, Save};
-    let mut groups = editing_groups();
+    let mut groups = editing_groups(active_tool);
     groups.push(icons([
         (Pin, Icon::Pin),
         (Ocr, Icon::Ocr),
@@ -150,9 +159,9 @@ fn capture_groups() -> Vec<Group> {
     groups
 }
 
-fn pin_groups() -> Vec<Group> {
+fn pin_groups(active_tool: ToolKind) -> Vec<Group> {
     use ToolbarButtonKind::{Cancel, Copy, Ocr, Save};
-    let mut groups = editing_groups();
+    let mut groups = editing_groups(active_tool);
     groups.push(icons([(Ocr, Icon::Ocr)]));
     // In a Pin, copying keeps the window open; `Cancel` means "done editing".
     groups.push(icons([
@@ -234,6 +243,7 @@ fn arrange(groups: &[Group], max_width: f32) -> Arrangement {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ToolbarState {
     pub active_tool: ToolKind,
+    pub filter_mode: FilterMode,
     pub active_color: ColorRgba,
     pub ocr_mode: bool,
     pub can_undo: bool,
@@ -246,12 +256,14 @@ impl ToolbarState {
     pub fn new(
         doc: &SchimDocument,
         active_tool: ToolKind,
+        filter_mode: FilterMode,
         active_color: ColorRgba,
         ocr_mode: bool,
         hover: Option<PointF>,
     ) -> Self {
         Self {
             active_tool,
+            filter_mode,
             active_color,
             ocr_mode,
             can_undo: doc.history.can_undo(),
@@ -271,7 +283,7 @@ pub(crate) fn draw_capture_toolbar(
     logical_to_phys: Affine,
 ) -> ToolbarLayout {
     let (vw, vh) = viewport;
-    let arrangement = arrange(&capture_groups(), vw - 16.0);
+    let arrangement = arrange(&capture_groups(state.active_tool), vw - 16.0);
     let (w, h) = (arrangement.width, arrangement.height);
 
     let x = if selection.x > 8.0 && selection.x + w <= vw - 8.0 {
@@ -308,13 +320,13 @@ pub(crate) fn draw_pin_editing_toolbar(
     state: &ToolbarState,
     logical_to_phys: Affine,
 ) -> ToolbarLayout {
-    let arrangement = arrange(&pin_groups(), max_width);
+    let arrangement = arrange(&pin_groups(state.active_tool), max_width);
     paint(scene, arrangement, origin, state, logical_to_phys)
 }
 
 /// Height the Pin editing toolbar occupies at `max_width`.
 pub fn estimate_pin_toolbar_height(max_width: f32) -> f32 {
-    arrange(&pin_groups(), max_width).height
+    arrange(&pin_groups(ToolKind::Select), max_width).height
 }
 
 fn bar_background(scene: &mut Scene, rect: RectF, radius: f64, transform: Affine) {
@@ -408,6 +420,7 @@ fn paint(
                 _ => true,
             };
             let active = matches!(kind, ToolbarButtonKind::Tool(t) if t == state.active_tool)
+                || matches!(kind, ToolbarButtonKind::FilterMode(m) if m == state.filter_mode)
                 || (kind == ToolbarButtonKind::Ocr && state.ocr_mode);
             let fill = if active {
                 Some(ACTIVE_FILL)
@@ -527,19 +540,31 @@ mod tests {
 
     #[test]
     fn toolbars_lay_out_without_overlap_at_any_width() {
-        for width in [
-            100.0, 220.0, 300.0, 340.0, 420.0, 640.0, 730.0, 1200.0, 3000.0,
-        ] {
-            assert_well_formed(&capture_groups(), width);
-            assert_well_formed(&pin_groups(), width);
+        for tool in [ToolKind::Select, ToolKind::Mosaic, ToolKind::Blur] {
+            for width in [
+                100.0, 220.0, 300.0, 340.0, 420.0, 640.0, 730.0, 1200.0, 3000.0,
+            ] {
+                assert_well_formed(&capture_groups(tool), width);
+                assert_well_formed(&pin_groups(tool), width);
+            }
         }
     }
 
     #[test]
     fn wide_screens_get_a_single_row_and_narrow_pins_get_two() {
         let one_row = BUTTON + PAD_Y * 2.0;
-        assert_eq!(arrange(&capture_groups(), 1280.0).height, one_row);
-        assert_eq!(arrange(&pin_groups(), 1280.0).height, one_row);
+        assert_eq!(
+            arrange(&capture_groups(ToolKind::Select), 1280.0).height,
+            one_row
+        );
+        assert_eq!(
+            arrange(&pin_groups(ToolKind::Select), 1280.0).height,
+            one_row
+        );
+        assert_eq!(
+            arrange(&capture_groups(ToolKind::Mosaic), 1280.0).height,
+            one_row
+        );
         assert_eq!(
             estimate_pin_toolbar_height(PIN_TOOLBAR_MIN_WIDTH),
             one_row + ROW_STEP
@@ -550,6 +575,7 @@ mod tests {
     fn drawn_pin_toolbar_matches_its_estimate_and_hit_tests_every_button() {
         let state = ToolbarState {
             active_tool: ToolKind::Select,
+            filter_mode: FilterMode::Brush,
             active_color: ColorRgba::RED,
             ocr_mode: false,
             can_undo: false,
@@ -573,9 +599,42 @@ mod tests {
     }
 
     #[test]
+    fn filter_tools_expose_brush_and_rect_mode_buttons() {
+        let state = ToolbarState {
+            active_tool: ToolKind::Mosaic,
+            filter_mode: FilterMode::Brush,
+            active_color: ColorRgba::RED,
+            ocr_mode: false,
+            can_undo: false,
+            can_redo: false,
+            hover: None,
+        };
+        let layout = draw_capture_toolbar(
+            &mut Scene::new(),
+            (1440.0, 900.0),
+            RectF::new(100.0, 100.0, 300.0, 200.0),
+            &state,
+            Affine::IDENTITY,
+        );
+        assert!(
+            layout
+                .buttons
+                .iter()
+                .any(|b| b.kind == ToolbarButtonKind::FilterMode(FilterMode::Brush))
+        );
+        assert!(
+            layout
+                .buttons
+                .iter()
+                .any(|b| b.kind == ToolbarButtonKind::FilterMode(FilterMode::Rect))
+        );
+    }
+
+    #[test]
     fn capture_toolbar_stays_on_screen_and_clears_the_selection() {
         let state = ToolbarState {
             active_tool: ToolKind::Select,
+            filter_mode: FilterMode::Brush,
             active_color: ColorRgba::RED,
             ocr_mode: false,
             can_undo: false,

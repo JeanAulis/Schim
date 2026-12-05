@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    AnnotationNode, ColorRgba, ControlHandleKind, LogicalRect, MonitorInfo, NodeId, PointF, RectF,
-    SchimDocument, ShortcutConfig, TextStyle, ToolKind,
+    AnnotationNode, ColorRgba, ControlHandleKind, FilterMode, LogicalRect, MonitorInfo, NodeId,
+    PointF, RectF, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
 };
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
@@ -80,6 +80,7 @@ pub struct PinWindow {
     /// Recognition to start; the app takes it after each event (see `take_ocr_request`).
     ocr_request: Option<OcrRequest>,
     active_tool: ToolKind,
+    filter_mode: FilterMode,
     active_color: ColorRgba,
     stroke_width: f32,
     ocr_accurate: bool,
@@ -173,6 +174,7 @@ impl PinWindow {
             ocr_pending: OcrPending::default(),
             ocr_request: None,
             active_tool: ToolKind::Select,
+            filter_mode: FilterMode::default(),
             active_color: default_color,
             stroke_width,
             ocr_accurate,
@@ -252,7 +254,9 @@ impl PinWindow {
             ocr_mode: self.ocr_mode,
             ocr_selected_rects: &self.ocr_selected_rects,
             active_tool: self.active_tool,
+            filter_mode: self.filter_mode,
             active_color: self.active_color,
+            stroke_width: self.stroke_width,
             hidden_text_node,
             show_tooltip: self.is_hovered && self.tooltip.is_visible(),
             shortcuts: &self.shortcuts,
@@ -324,9 +328,14 @@ impl PinWindow {
         self.cursor_view = pt_view;
         let pt_doc = self.view_to_doc(pt_view);
 
+        let brush_preview = self.is_editing
+            && !self.ocr_mode
+            && matches!(self.active_tool, ToolKind::Mosaic | ToolKind::Blur)
+            && self.filter_mode == FilterMode::Brush;
+
         match &mut self.drag_mode {
-            // Idle moves only repaint when the button highlight has to change.
-            PinDragMode::None if hover_changed => PinEventOutcome::Redraw,
+            // Idle moves only repaint when the button highlight or brush cursor moves.
+            PinDragMode::None if hover_changed || brush_preview => PinEventOutcome::Redraw,
             PinDragMode::None => PinEventOutcome::None,
             PinDragMode::OcrSelecting { anchor_doc } => {
                 if let Some(ocr_doc) = &self.doc.ocr_cache {
@@ -570,8 +579,13 @@ impl PinWindow {
                         PinEventOutcome::Redraw
                     }
                     tool => {
-                        let node =
-                            create_initial_node(tool, pt_doc, self.active_color, self.stroke_width);
+                        let node = create_initial_node(
+                            tool,
+                            pt_doc,
+                            self.active_color,
+                            self.stroke_width,
+                            self.filter_mode,
+                        );
                         let id = self.doc.add_node(node);
                         self.drag_mode = PinDragMode::DrawingNode {
                             node_id: id,
@@ -737,6 +751,10 @@ impl PinWindow {
             ToolbarButtonKind::Tool(t) => {
                 self.exit_ocr_mode();
                 self.active_tool = t;
+                PinEventOutcome::Redraw
+            }
+            ToolbarButtonKind::FilterMode(mode) => {
+                self.filter_mode = mode;
                 PinEventOutcome::Redraw
             }
             ToolbarButtonKind::ColorSwatch(c) => {

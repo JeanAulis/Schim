@@ -15,8 +15,8 @@ pub mod shortcut;
 use thiserror::Error;
 
 pub use annotation::{
-    AnnotationNode, ArrowStyle, ControlHandle, ControlHandleKind, FilterRegion, NodeId,
-    StrokeFillStyle, StrokePoint, TextStyle, ToolKind,
+    AnnotationNode, ArrowStyle, ControlHandle, ControlHandleKind, FilterMode, FilterRegion, NodeId,
+    StrokeFillStyle, StrokePoint, TextStyle, ToolKind, filter_brush_radius,
 };
 pub use color::{ColorFormat, ColorRgba};
 pub use document::{DocId, SchimDocument};
