@@ -5,7 +5,7 @@
 <h1 align="center">Schim</h1>
 
 <p align="center">
-  Capture, pin, OCR and record, in one 7 MB pure-Rust binary.
+  Capture, pin, OCR and record
 </p>
 
 <p align="center">
@@ -34,7 +34,6 @@ It's written entirely in Rust. Rendering runs on the GPU through `wgpu` (Metal) 
 | **Lossless pins** | Pins share one `SchimDocument` with the capture, so vector annotations stay sharp at any zoom. Idle pins compress their source with `QOI + LZ4` (about 70% less memory) and return to editing in under 2 ms with `E` |
 | **Offline OCR** | Uses the system `Vision.framework` at zero extra size. Copy all text at once, or drag over part of a pin to copy it, Live Text style |
 | **Hardware recording** | H.264 MP4 through `SCRecordingOutput` + `VideoToolbox`, system audio included, or streamed GIF export. The floating control bar is hidden from the recording |
-| **Small** | About **7 MB** as a single Thin-LTO release binary |
 | **Bilingual UI** | Simplified Chinese and English, following the system by default or set in `config.toml` |
 
 ## Getting started
@@ -59,25 +58,12 @@ Schim then lives in the menu bar. Flags jump straight to a feature:
 
 > [!NOTE]
 > The first capture or recording triggers a macOS permission prompt. Enable `schim-app` under System Settings → Privacy & Security → Screen Recording (or your terminal, if you launched it from one).
+>
+> Remove the app from the permissions section and add it again when update.
 
 ## Keyboard shortcuts
 
 Every shortcut can be re-recorded from the menu bar under Keyboard Shortcuts…: click a key pill on the right and press the new combination or `F1`–`F12`. Conflicts are detected automatically and changes apply instantly.
-
-| Context | Shortcut | Action |
-| :--- | :--- | :--- |
-| Global | `⇧⌘A` | Capture area / snap to window |
-| Global | `⇧⌘O` | OCR a selection and copy |
-| Global | `⇧⌘R` | Start / stop area recording |
-| Global | `⇧⌘U` | Turn off click-through on all pins |
-| Capture editing | `↩` / `⌘C` / double-click | Copy at 1:1 Retina resolution |
-| Capture editing | `⌘S` | Save PNG to `~/Pictures/Schim/` |
-| Capture editing | `T` / `O` | Pin the selection / enter Live Text |
-| Color picker | `C` / `⇧` | Copy the color / cycle `HEX · RGB · HSL · OKLCH` |
-| Pin | Scroll / `⌥` + scroll | Zoom / adjust opacity |
-| Pin | `E` / `Space` / double-click | Edit the pin in place |
-| Pin | `O` / `P` / `S` | Live Text / click-through / toggle shadow |
-| Editing | `⌘Z` / `⇧⌘Z` / `⌫` | Undo / redo / delete the selected shape |
 
 ## Configuration
 
