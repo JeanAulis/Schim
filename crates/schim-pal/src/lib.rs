@@ -33,6 +33,8 @@ pub enum PalError {
     OcrFailed(String),
     #[error("recording failed: {0}")]
     RecordingFailed(String),
+    #[error("update failed: {0}")]
+    UpdateFailed(String),
 }
 
 /// Captured display pixel snapshot bound to a display ID.
@@ -125,5 +127,6 @@ pub enum SystemAction {
     OpenShortcutSettings,
     ReloadConfig,
     OpenPreferencesHint,
+    CheckForUpdates,
     Quit,
 }

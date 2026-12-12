@@ -12,12 +12,14 @@ mod ocr_worker;
 mod pin_window;
 mod recording_session;
 mod settings_window;
+mod updater;
 
 use std::collections::HashMap;
 use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use capture_session::{CaptureIntent, CaptureSession, SessionAction};
 use config::{AppConfig, BootSnapshot};
@@ -25,8 +27,9 @@ use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
-    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, PhysicalRect, PointF, RecordingFormatPref,
-    RectF, RgbaFrame, SchimDocument, ShortcutError, ShortcutSlot, StrokeFillStyle, TextStyle, i18n,
+    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, GITHUB_RELEASES_PAGE_URL, PhysicalRect,
+    PointF, RecordingFormatPref, RectF, RgbaFrame, SchimDocument, ShortcutError, ShortcutSlot,
+    StrokeFillStyle, TextStyle, UpdateStatus, i18n,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
@@ -34,7 +37,7 @@ use schim_pal::platform::{
     PlatformGlobalHotkeys, PlatformStatusBar, choose_directory_dialog,
     configure_capture_overlay_window, default_capturer, default_clipboard,
     has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    release_free_heap_memory,
+    open_url_in_browser, release_free_heap_memory,
 };
 use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
@@ -81,6 +84,8 @@ enum AppUserEvent {
     TickRecordingHud,
     /// A background OCR run finished (see `ocr_job`).
     OcrDone(Box<ocr_job::OcrDone>),
+    /// Progress or completion from the background update checker / installer.
+    Update(Box<updater::UpdateEvent>),
 }
 
 fn main() -> ExitCode {
@@ -141,6 +146,10 @@ struct SchimApp {
     pins: HashMap<WindowId, PinWindow>,
     recording: Option<RecordingSession>,
     settings_win: Option<SettingsWindow>,
+    app_version: String,
+    update_status: UpdateStatus,
+    update_cancel: Option<Arc<AtomicBool>>,
+    startup_update_checked: bool,
     next_doc_id: u64,
 }
 
@@ -169,6 +178,10 @@ impl SchimApp {
             pins: HashMap::new(),
             recording: None,
             settings_win: None,
+            app_version: updater::current_runtime_version().to_string(),
+            update_status: UpdateStatus::Idle,
+            update_cancel: None,
+            startup_update_checked: false,
             next_doc_id: 1,
         }
     }
@@ -516,6 +529,8 @@ impl SchimApp {
             &gpu,
             self.config.clone(),
             self.boot_config,
+            self.app_version.clone(),
+            self.update_status.clone(),
             self.hotkey_conflicts.clone(),
         ) {
             Ok(win) => {
@@ -572,6 +587,192 @@ impl SchimApp {
         event_loop.exit();
     }
 
+    fn set_update_status(&mut self, status: UpdateStatus) {
+        self.update_status = status.clone();
+        if let Some(sw) = &mut self.settings_win {
+            sw.set_update_status(status);
+        }
+    }
+
+    fn start_update_check(&mut self, silent: bool, delay: Option<Duration>) {
+        if self.update_status.is_busy() {
+            return;
+        }
+        if !silent {
+            self.set_update_status(UpdateStatus::Checking);
+        }
+        let proxy = self.proxy.clone();
+        let include_pre = self.config.include_prereleases;
+        let spawned = updater::spawn_check(include_pre, silent, delay, move |ev| {
+            let _ = proxy.send_event(AppUserEvent::Update(Box::new(ev)));
+        });
+        if let Err(e) = spawned {
+            tracing::error!(error = %e, "failed to start update check thread");
+            if !silent {
+                self.set_update_status(UpdateStatus::Failed {
+                    message: e.to_string(),
+                    release_url: Some(GITHUB_RELEASES_PAGE_URL.to_string()),
+                });
+            }
+        }
+    }
+
+    fn start_update_install(&mut self) {
+        let Some(update) = self.update_status.available().cloned() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update_cancel = Some(Arc::clone(&cancel));
+        self.set_update_status(UpdateStatus::Downloading {
+            version: update.version.clone(),
+            downloaded_bytes: 0,
+            total_bytes: update.dmg_size,
+        });
+        let proxy = self.proxy.clone();
+        let spawned = updater::spawn_install(update, cancel, move |ev| {
+            let _ = proxy.send_event(AppUserEvent::Update(Box::new(ev)));
+        });
+        if let Err(e) = spawned {
+            self.update_cancel = None;
+            tracing::error!(error = %e, "failed to start update installer thread");
+            self.set_update_status(UpdateStatus::Failed {
+                message: e.to_string(),
+                release_url: Some(GITHUB_RELEASES_PAGE_URL.to_string()),
+            });
+        }
+    }
+
+    fn cancel_update_install(&mut self) {
+        if let Some(flag) = &self.update_cancel {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn on_update_event(&mut self, event_loop: &ActiveEventLoop, ev: updater::UpdateEvent) {
+        let is_installing = matches!(
+            self.update_status,
+            UpdateStatus::Downloading { .. }
+                | UpdateStatus::Verifying { .. }
+                | UpdateStatus::Installing { .. }
+        );
+        match ev {
+            updater::UpdateEvent::CheckUpToDate {
+                silent,
+                latest_version,
+            } => {
+                if is_installing {
+                    return;
+                }
+                if let Some(tray) = &mut self.tray {
+                    tray.set_update_available(None);
+                }
+                self.set_update_status(UpdateStatus::UpToDate { latest_version });
+                if !silent && let Some(sw) = &mut self.settings_win {
+                    sw.set_status(i18n::t().update_status_uptodate.to_string(), false);
+                }
+            }
+            updater::UpdateEvent::CheckAvailable { silent, update } => {
+                if is_installing {
+                    return;
+                }
+                let ver = update.version.clone();
+                if let Some(tray) = &mut self.tray {
+                    tray.set_update_available(Some(&ver));
+                }
+                self.set_update_status(UpdateStatus::Available(update));
+                if !silent && let Some(sw) = &mut self.settings_win {
+                    sw.set_status(
+                        i18n::fill(i18n::t().update_status_available, &[&ver]),
+                        false,
+                    );
+                }
+            }
+            updater::UpdateEvent::CheckFailed { silent, message } => {
+                if is_installing {
+                    return;
+                }
+                if !silent {
+                    self.set_update_status(UpdateStatus::Failed {
+                        message: message.clone(),
+                        release_url: Some(GITHUB_RELEASES_PAGE_URL.to_string()),
+                    });
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.set_status(
+                            i18n::fill(i18n::t().pref_update_failed_desc, &[&message]),
+                            true,
+                        );
+                    }
+                }
+            }
+            updater::UpdateEvent::DownloadProgress {
+                version,
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                self.set_update_status(UpdateStatus::Downloading {
+                    version,
+                    downloaded_bytes,
+                    total_bytes,
+                });
+            }
+            updater::UpdateEvent::Verifying { version } => {
+                self.set_update_status(UpdateStatus::Verifying { version });
+            }
+            updater::UpdateEvent::Installing { version } => {
+                self.set_update_status(UpdateStatus::Installing { version });
+            }
+            updater::UpdateEvent::Cancelled { update } => {
+                self.update_cancel = None;
+                self.set_update_status(UpdateStatus::Available(update));
+                if let Some(sw) = &mut self.settings_win {
+                    sw.set_status(i18n::t().update_status_cancelled.to_string(), false);
+                }
+            }
+            updater::UpdateEvent::InstallFailed {
+                message,
+                release_url,
+            } => {
+                self.update_cancel = None;
+                self.set_update_status(UpdateStatus::Failed {
+                    message: message.clone(),
+                    release_url,
+                });
+                if let Some(sw) = &mut self.settings_win {
+                    sw.set_status(
+                        i18n::fill(i18n::t().pref_update_failed_desc, &[&message]),
+                        true,
+                    );
+                }
+            }
+            updater::UpdateEvent::InstalledReadyToRestart {
+                version,
+                app_bundle,
+            } => {
+                self.update_cancel = None;
+                self.config.save_best_effort();
+                if let Err(err) = updater::schedule_relaunch_app(&app_bundle) {
+                    tracing::error!(error = %err, "failed to schedule relaunch after update");
+                    self.set_update_status(UpdateStatus::Failed {
+                        message: err,
+                        release_url: Some(GITHUB_RELEASES_PAGE_URL.to_string()),
+                    });
+                    return;
+                }
+                if let Some(sw) = &mut self.settings_win {
+                    sw.set_status(
+                        i18n::fill(i18n::t().update_status_restarting, &[&version]),
+                        false,
+                    );
+                }
+                self.stop_recording_session();
+                self.close_all_capture_sessions();
+                self.pins.clear();
+                self.settings_win = None;
+                event_loop.exit();
+            }
+        }
+    }
+
     fn target_dir_ref(&self, target: DirectoryTarget) -> &std::path::Path {
         match target {
             DirectoryTarget::SaveScreenshot => &self.config.save_directory,
@@ -623,6 +824,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             self.open_settings_on_start = false;
             self.open_or_focus_settings_window(event_loop);
         }
+
+        if self.config.auto_check_updates && !self.startup_update_checked {
+            self.startup_update_checked = true;
+            self.start_update_check(true, Some(Duration::from_secs(3)));
+        }
     }
 
     /// Wakes the loop when a hovered toolbar button's tooltip is due, and otherwise
@@ -650,6 +856,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
             AppUserEvent::OcrDone(done) => self.on_ocr_done(*done),
+            AppUserEvent::Update(ev) => self.on_update_event(event_loop, *ev),
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
                     rec.window.request_redraw();
@@ -702,6 +909,15 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         record = %self.config.shortcuts.global_record.display_macos(),
                         "Screen Recording permission granted"
                     );
+                }
+            }
+            AppUserEvent::Action(SystemAction::CheckForUpdates) => {
+                self.open_or_focus_settings_window(event_loop);
+                if let Some(sw) = &mut self.settings_win {
+                    sw.focus_general();
+                }
+                if !self.update_status.is_busy() && self.update_status.available().is_none() {
+                    self.start_update_check(false, None);
                 }
             }
             AppUserEvent::Action(SystemAction::Quit) => {
@@ -819,6 +1035,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
                 SettingsOutcome::ConfigUpdated(new_cfg) => {
                     let lang_changed = new_cfg.language != self.config.language;
+                    let channel_changed =
+                        new_cfg.include_prereleases != self.config.include_prereleases;
                     let conflicts = self.apply_config(new_cfg, true);
                     tracing::info!("settings updated and saved to config.toml");
                     if let Some(sw) = &mut self.settings_win {
@@ -829,6 +1047,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.set_os_conflicts(conflicts);
                         sw.refresh_logs_if_needed();
                         sw.window.request_redraw();
+                    }
+                    if channel_changed && !self.update_status.is_busy() {
+                        self.start_update_check(false, None);
                     }
                 }
                 SettingsOutcome::ChooseDirectoryRequested(target) => {
@@ -889,6 +1110,22 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     if let Some(sw) = &self.settings_win {
                         sw.window.request_redraw();
                     }
+                }
+                SettingsOutcome::CheckForUpdatesRequested => {
+                    self.start_update_check(false, None);
+                }
+                SettingsOutcome::InstallUpdateRequested => {
+                    self.start_update_install();
+                }
+                SettingsOutcome::CancelUpdateRequested => {
+                    self.cancel_update_install();
+                }
+                SettingsOutcome::OpenReleasePageRequested => {
+                    let url = self
+                        .update_status
+                        .release_url()
+                        .unwrap_or(GITHUB_RELEASES_PAGE_URL);
+                    open_url_in_browser(url);
                 }
                 SettingsOutcome::RestartAppRequested => {
                     self.restart_app(event_loop);

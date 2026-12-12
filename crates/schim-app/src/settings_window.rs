@@ -9,7 +9,7 @@ use schim_core::{
     GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
     LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
     STROKE_WIDTH_PRESETS, SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutModifiers,
-    ShortcutSlot, ThemeMode,
+    ShortcutSlot, ThemeMode, UpdateStatus,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -133,6 +133,10 @@ pub enum SettingsOutcome {
     ClearLogsRequested,
     ReloadRequested,
     OpenConfigRequested,
+    CheckForUpdatesRequested,
+    InstallUpdateRequested,
+    CancelUpdateRequested,
+    OpenReleasePageRequested,
     RestartAppRequested,
     CloseWindow,
 }
@@ -144,6 +148,8 @@ pub struct SettingsWindow {
     scale_factor: f32,
     config: AppConfig,
     boot: BootSnapshot,
+    app_version: String,
+    update_status: UpdateStatus,
     active_category: SettingsCategory,
     open_dropdown: Option<DropdownId>,
     recording_slot: Option<ShortcutSlot>,
@@ -177,6 +183,8 @@ impl SettingsWindow {
         gpu: &GpuContext,
         config: AppConfig,
         boot: BootSnapshot,
+        app_version: String,
+        update_status: UpdateStatus,
         os_conflict_slots: Vec<ShortcutSlot>,
     ) -> Result<Self, String> {
         let attrs = Window::default_attributes()
@@ -221,6 +229,8 @@ impl SettingsWindow {
             scale_factor,
             config,
             boot,
+            app_version,
+            update_status,
             active_category: SettingsCategory::General,
             open_dropdown: None,
             recording_slot: None,
@@ -242,6 +252,17 @@ impl SettingsWindow {
 
     pub fn focus(&self) {
         let _ = focus_regular_window(&*self.window);
+        self.window.request_redraw();
+    }
+
+    pub fn focus_general(&mut self) {
+        self.switch_category(SettingsCategory::General);
+        let _ = focus_regular_window(&*self.window);
+        self.window.request_redraw();
+    }
+
+    pub fn set_update_status(&mut self, status: UpdateStatus) {
+        self.update_status = status;
         self.window.request_redraw();
     }
 
@@ -351,6 +372,8 @@ impl SettingsWindow {
                 theme: self.config.theme,
                 show_in_dock: self.config.show_in_dock,
                 gpu_power_preference: self.config.gpu_power_preference,
+                auto_check_updates: self.config.auto_check_updates,
+                include_prereleases: self.config.include_prereleases,
                 default_color: self.config.default_color,
                 stroke_width: self.config.stroke_width,
                 color_format: self.config.color_format,
@@ -368,6 +391,8 @@ impl SettingsWindow {
                 log_max_file_size_kb: self.config.logging.max_file_size_kb,
                 log_dir_display: &log_dir_display,
             },
+            app_version: &self.app_version,
+            update_status: &self.update_status,
             restart_needed: self.config.needs_restart_since(&self.boot),
             dock_restart_pending: self.config.show_in_dock != self.boot.show_in_dock,
             gpu_restart_pending: self.config.gpu_power_preference != self.boot.gpu_power_preference,
@@ -562,6 +587,22 @@ impl SettingsWindow {
                 self.recording_slot = None;
                 SettingsOutcome::ReloadRequested
             }
+            SettingsButtonKind::CheckForUpdates => {
+                self.recording_slot = None;
+                SettingsOutcome::CheckForUpdatesRequested
+            }
+            SettingsButtonKind::InstallUpdate => {
+                self.recording_slot = None;
+                SettingsOutcome::InstallUpdateRequested
+            }
+            SettingsButtonKind::CancelUpdate => {
+                self.recording_slot = None;
+                SettingsOutcome::CancelUpdateRequested
+            }
+            SettingsButtonKind::OpenReleasePage => {
+                self.recording_slot = None;
+                SettingsOutcome::OpenReleasePageRequested
+            }
             SettingsButtonKind::OpenLogFile => SettingsOutcome::OpenLogFileRequested,
             SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,
             SettingsButtonKind::ClearLogs => SettingsOutcome::ClearLogsRequested,
@@ -726,6 +767,20 @@ impl SettingsWindow {
                 if let Some(&pref) = GpuPowerPreference::ALL.get(idx) {
                     self.config.gpu_power_preference = pref;
                     restart_item = true;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::AutoCheckUpdates => {
+                if let Some(&enabled) = [true, false].get(idx) {
+                    self.config.auto_check_updates = enabled;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::UpdateChannel => {
+                if let Some(&pre) = [false, true].get(idx) {
+                    self.config.include_prereleases = pre;
                 } else {
                     changed = false;
                 }

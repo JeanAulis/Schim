@@ -1,0 +1,365 @@
+//! Platform-independent background update coordinator.
+//!
+//! Orchestrates release polling, download progress, SHA-256 verification, and restart handoff
+//! off the UI thread. All OS-specific transfer, package mounting, bundle replacement, and
+//! relaunch operations live behind [`schim_pal::platform`].
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use schim_core::i18n;
+use schim_core::{
+    AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, ReleaseCheckResult, evaluate_releases,
+    parse_github_releases_json, parse_sha256sums, sha256_file,
+};
+use schim_pal::PalError;
+use schim_pal::platform::{
+    current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
+    fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable,
+    schedule_relaunch_app as pal_schedule_relaunch_app,
+};
+
+/// Message sent from background update threads back to `SchimApp`.
+#[derive(Debug, Clone)]
+pub enum UpdateEvent {
+    CheckUpToDate {
+        silent: bool,
+        latest_version: Option<String>,
+    },
+    CheckAvailable {
+        silent: bool,
+        update: AvailableUpdate,
+    },
+    CheckFailed {
+        silent: bool,
+        message: String,
+    },
+    DownloadProgress {
+        version: String,
+        downloaded_bytes: u64,
+        total_bytes: u64,
+    },
+    Verifying {
+        version: String,
+    },
+    Installing {
+        version: String,
+    },
+    Cancelled {
+        update: AvailableUpdate,
+    },
+    InstalledReadyToRestart {
+        version: String,
+        app_bundle: PathBuf,
+    },
+    InstallFailed {
+        message: String,
+        release_url: Option<String>,
+    },
+}
+
+/// Reads the running application version (preferring OS bundle metadata when packaged,
+/// falling back to `CARGO_PKG_VERSION`).
+pub fn current_runtime_version() -> AppVersion {
+    if let Some(raw) = current_bundle_short_version()
+        && let Ok(ver) = AppVersion::parse(&raw)
+    {
+        return ver;
+    }
+    AppVersion::parse(env!("CARGO_PKG_VERSION")).expect("CARGO_PKG_VERSION must be valid SemVer")
+}
+
+/// Spawns a background thread that checks GitHub Releases for a newer version.
+pub fn spawn_check<F>(
+    include_prereleases: bool,
+    silent: bool,
+    initial_delay: Option<Duration>,
+    on_event: F,
+) -> std::io::Result<()>
+where
+    F: Fn(UpdateEvent) + Send + 'static,
+{
+    thread::Builder::new()
+        .name("schim-update-check".into())
+        .spawn(move || {
+            if let Some(delay) = initial_delay {
+                thread::sleep(delay);
+            }
+            let current = current_runtime_version();
+            let api_url = std::env::var("SCHIM_UPDATE_API_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| GITHUB_RELEASES_API_URL.to_string());
+
+            tracing::info!(
+                current = %current,
+                include_prereleases,
+                silent,
+                "checking for Schim updates"
+            );
+
+            let user_agent = format!("Schim/{current}");
+            let body = match fetch_secure_text(&api_url, &user_agent, 25) {
+                Ok(text) => text,
+                Err(err) => {
+                    tracing::warn!(error = %err, silent, "update check request failed");
+                    on_event(UpdateEvent::CheckFailed {
+                        silent,
+                        message: err,
+                    });
+                    return;
+                }
+            };
+
+            let releases = match parse_github_releases_json(&body) {
+                Ok(list) => list,
+                Err(err) => {
+                    tracing::warn!(error = %err, silent, "failed to parse releases JSON");
+                    on_event(UpdateEvent::CheckFailed {
+                        silent,
+                        message: err.to_string(),
+                    });
+                    return;
+                }
+            };
+
+            match evaluate_releases(&releases, &current, include_prereleases) {
+                ReleaseCheckResult::UpdateAvailable(rel) => {
+                    let update = AvailableUpdate::from_release(rel, std::env::consts::ARCH);
+                    tracing::info!(
+                        latest = %update.version,
+                        dmg = ?update.dmg_name,
+                        "new Schim version available"
+                    );
+                    on_event(UpdateEvent::CheckAvailable { silent, update });
+                }
+                ReleaseCheckResult::UpToDate { latest } => {
+                    let latest_version = latest.map(|r| r.version.to_string());
+                    tracing::info!(?latest_version, "Schim is up to date");
+                    on_event(UpdateEvent::CheckUpToDate {
+                        silent,
+                        latest_version,
+                    });
+                }
+            }
+        })
+        .map(|_| ())
+}
+
+/// Spawns a background thread that downloads the package, verifies SHA-256, delegates OS-level
+/// bundle replacement to `schim-pal`, and notifies the main loop when ready to restart.
+pub fn spawn_install<F>(
+    update: AvailableUpdate,
+    cancel: Arc<AtomicBool>,
+    on_event: F,
+) -> std::io::Result<()>
+where
+    F: Fn(UpdateEvent) + Send + 'static,
+{
+    thread::Builder::new()
+        .name("schim-update-install".into())
+        .spawn(move || {
+            let release_url = Some(update.html_url.clone());
+            match run_install(&update, &cancel, &on_event) {
+                Ok(InstallOutcome::Cancelled) => {
+                    tracing::info!(version = %update.version, "update download cancelled by user");
+                    on_event(UpdateEvent::Cancelled { update });
+                }
+                Ok(InstallOutcome::Installed(app_bundle)) => {
+                    tracing::info!(
+                        version = %update.version,
+                        app = %app_bundle.display(),
+                        "update installed; ready to restart"
+                    );
+                    on_event(UpdateEvent::InstalledReadyToRestart {
+                        version: update.version,
+                        app_bundle,
+                    });
+                }
+                Err(message) => {
+                    tracing::error!(version = %update.version, error = %message, "update installation failed");
+                    on_event(UpdateEvent::InstallFailed {
+                        message,
+                        release_url,
+                    });
+                }
+            }
+        })
+        .map(|_| ())
+}
+
+/// Schedules relaunching `app_bundle` after the current process exits.
+pub fn schedule_relaunch_app(app_bundle: &Path) -> Result<(), String> {
+    pal_schedule_relaunch_app(app_bundle).map_err(pal_err_message)
+}
+
+enum InstallOutcome {
+    Installed(PathBuf),
+    Cancelled,
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_install<F>(
+    update: &AvailableUpdate,
+    cancel: &AtomicBool,
+    on_event: &F,
+) -> Result<InstallOutcome, String>
+where
+    F: Fn(UpdateEvent),
+{
+    let t = i18n::t();
+
+    let Some(target_app) = current_app_bundle_path() else {
+        return Err(t.update_err_not_app_bundle.to_string());
+    };
+    if !is_update_target_writable(&target_app) {
+        return Err(t.update_err_no_write_perm.to_string());
+    }
+
+    let (Some(dmg_name), Some(dmg_url)) = (&update.dmg_name, &update.dmg_url) else {
+        return Err(t.update_err_no_dmg.to_string());
+    };
+    validate_download_url(dmg_url)?;
+
+    let work_dir = create_unique_work_dir()?;
+    let _work_guard = TempDirGuard(work_dir.clone());
+    let tmp_dmg = work_dir.join(dmg_name);
+
+    // 1. Download package with periodic progress reporting and cancellation.
+    let user_agent = format!("Schim/{}", current_runtime_version());
+    on_event(UpdateEvent::DownloadProgress {
+        version: update.version.clone(),
+        downloaded_bytes: 0,
+        total_bytes: update.dmg_size,
+    });
+    let completed = download_file_with_progress(
+        dmg_url,
+        &tmp_dmg,
+        &user_agent,
+        update.dmg_size,
+        cancel,
+        &|downloaded, total| {
+            on_event(UpdateEvent::DownloadProgress {
+                version: update.version.clone(),
+                downloaded_bytes: downloaded,
+                total_bytes: total,
+            });
+        },
+    )
+    .map_err(pal_err_message)?;
+    if !completed || cancel.load(Ordering::Relaxed) {
+        return Ok(InstallOutcome::Cancelled);
+    }
+
+    // 2. Verify SHA-256 checksum (prefer SHA256SUMS.txt, fallback to GitHub asset digest).
+    on_event(UpdateEvent::Verifying {
+        version: update.version.clone(),
+    });
+    let expected_sha = resolve_expected_sha256(update, dmg_name, &user_agent)?;
+    let actual_sha =
+        sha256_file(&tmp_dmg).map_err(|e| format!("failed to read downloaded DMG: {e}"))?;
+    if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+        tracing::error!(
+            expected = %expected_sha,
+            actual = %actual_sha,
+            "SHA-256 mismatch for downloaded DMG"
+        );
+        return Err(t.update_err_checksum_mismatch.to_string());
+    }
+    tracing::info!(sha256 = %actual_sha, "verified downloaded DMG SHA-256");
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(InstallOutcome::Cancelled);
+    }
+
+    // 3. Delegate OS-specific package mount, signature verification, and atomic swap to PAL.
+    on_event(UpdateEvent::Installing {
+        version: update.version.clone(),
+    });
+    install_dmg_into_app_bundle(&tmp_dmg, &work_dir, &target_app).map_err(pal_err_message)?;
+
+    Ok(InstallOutcome::Installed(target_app))
+}
+
+fn resolve_expected_sha256(
+    update: &AvailableUpdate,
+    dmg_name: &str,
+    user_agent: &str,
+) -> Result<String, String> {
+    if let Some(sums_url) = &update.sha256sums_url {
+        validate_download_url(sums_url)?;
+        match fetch_secure_text(sums_url, user_agent, 25) {
+            Ok(text) => {
+                if let Some(hash) = parse_sha256sums(&text, dmg_name) {
+                    return Ok(hash);
+                }
+                tracing::warn!(dmg_name, "SHA256SUMS.txt did not contain entry for DMG");
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to download SHA256SUMS.txt");
+            }
+        }
+    }
+    if let Some(digest) = &update.asset_digest_sha256 {
+        return Ok(digest.clone());
+    }
+    Err(i18n::t().update_err_no_checksum.to_string())
+}
+
+fn fetch_secure_text(url: &str, user_agent: &str, max_secs: u32) -> Result<String, String> {
+    validate_download_url(url)?;
+    fetch_text_url(url, user_agent, max_secs).map_err(pal_err_message)
+}
+
+fn validate_download_url(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") {
+        return Ok(());
+    }
+    // Allow local loopback override only when `SCHIM_UPDATE_API_URL` is explicitly set for testing.
+    if std::env::var_os("SCHIM_UPDATE_API_URL").is_some()
+        && (url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost"))
+    {
+        return Ok(());
+    }
+    Err(format!("refusing insecure download URL: {url}"))
+}
+
+fn pal_err_message(err: PalError) -> String {
+    match err {
+        PalError::UpdateFailed(msg) => msg,
+        other => other.to_string(),
+    }
+}
+
+fn create_unique_work_dir() -> Result<PathBuf, String> {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("schim-update-{pid}-{nanos}"));
+    fs::create_dir_all(&dir).map_err(|e| format!("failed to create temp update dir: {e}"))?;
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_plain_http_download_urls_by_default() {
+        assert!(validate_download_url("https://github.com/JeanAulis/Schim/releases").is_ok());
+        assert!(validate_download_url("http://example.com/Schim.dmg").is_err());
+    }
+}
