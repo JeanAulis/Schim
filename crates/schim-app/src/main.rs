@@ -23,14 +23,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use capture_session::{CaptureIntent, CaptureSession, SessionAction};
-use config::{AppConfig, BootSnapshot};
+use config::{AppConfig, BootSnapshot, ConfigChange};
 use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
     AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, GITHUB_RELEASES_PAGE_URL, PhysicalRect,
-    PointF, RecordingFormatPref, RectF, RgbaFrame, SchimDocument, ShortcutError, ShortcutSlot,
-    StrokeFillStyle, TextStyle, UpdateStatus, i18n,
+    PointF, RecordingFormatPref, RectF, RgbaFrame, SchimDocument, SettingsCategory, ShortcutError,
+    ShortcutSlot, StrokeFillStyle, TextStyle, UpdateStatus, i18n,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
@@ -683,14 +683,21 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
-    fn apply_config(&mut self, mut new_cfg: AppConfig, persist: bool) -> Vec<ShortcutSlot> {
+    fn apply_config(&mut self, mut new_cfg: AppConfig, change: ConfigChange) -> Vec<ShortcutSlot> {
         new_cfg.sanitize();
         let old_lang = self.config.language;
-        let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts;
+        let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts
+            || matches!(
+                change,
+                ConfigChange::ResetAll | ConfigChange::ResetPage(SettingsCategory::Shortcuts)
+            );
         self.config = new_cfg;
         self.config.apply_language();
-        logging::apply_config(&self.config.logging);
-        if persist {
+        logging::apply_config(
+            &self.config.logging,
+            matches!(change, ConfigChange::Edit | ConfigChange::Reload),
+        );
+        if !matches!(change, ConfigChange::Reload) {
             self.config.save_best_effort();
         }
 
@@ -760,7 +767,7 @@ impl SchimApp {
     fn reload_config_from_disk(&mut self) {
         match AppConfig::load_strict() {
             Ok(new_cfg) => {
-                let conflicts = self.apply_config(new_cfg, false);
+                let conflicts = self.apply_config(new_cfg, ConfigChange::Reload);
                 let t = i18n::t();
                 let (msg, is_err) = if conflicts.is_empty() {
                     (t.config_reloaded.to_string(), false)
@@ -1320,20 +1327,32 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.window.request_redraw();
                     }
                 }
-                SettingsOutcome::ConfigUpdated(new_cfg) => {
-                    let retention_changed =
-                        new_cfg.logging.retention_days != self.config.logging.retention_days;
+                SettingsOutcome::ConfigUpdated(new_cfg, change) => {
+                    let logging_changed = new_cfg.logging != self.config.logging;
                     let lang_changed = new_cfg.language != self.config.language;
                     let channel_changed =
                         new_cfg.include_prereleases != self.config.include_prereleases;
-                    let conflicts = self.apply_config(new_cfg, true);
-                    tracing::info!("settings updated and saved to config.toml");
+                    let conflicts = self.apply_config(new_cfg, change);
+                    if matches!(change, ConfigChange::Edit) {
+                        tracing::info!("settings updated and saved to config.toml");
+                    }
                     if let Some(sw) = &mut self.settings_win {
                         if lang_changed {
                             sw.refresh_title();
                             sw.set_status(i18n::t().settings_status_pref_saved.to_string(), false);
                         }
-                        if retention_changed {
+                        if matches!(change, ConfigChange::ResetAll | ConfigChange::ResetPage(_)) {
+                            let t = i18n::t();
+                            let status = if self.config.needs_restart_since(&self.boot_config) {
+                                t.settings_status_pref_restart
+                            } else if matches!(change, ConfigChange::ResetAll) {
+                                t.settings_status_reset_all
+                            } else {
+                                t.settings_status_reset
+                            };
+                            sw.set_status(status.to_string(), false);
+                        }
+                        if logging_changed {
                             sw.refresh_usage();
                         }
                         sw.set_os_conflicts(conflicts);
@@ -1348,7 +1367,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     let initial = self.target_dir_ref(target).to_path_buf();
                     if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
                         self.set_target_dir(target, chosen.clone());
-                        let conflicts = self.apply_config(self.config.clone(), true);
+                        let conflicts = self.apply_config(self.config.clone(), ConfigChange::Edit);
                         let msg = i18n::fill(
                             i18n::t().settings_status_dir_updated,
                             &[&pretty_display_path(&chosen)],

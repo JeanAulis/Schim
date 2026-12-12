@@ -56,7 +56,7 @@ impl LogHub {
         }
     }
 
-    fn apply_config(&self, cfg: &LogConfig) {
+    fn apply_config(&self, cfg: &LogConfig, cleanup: bool) {
         self.level.store(cfg.level as u8, Ordering::Relaxed);
         self.file_enabled.store(cfg.file_enabled, Ordering::Relaxed);
         self.max_file_bytes.store(
@@ -71,8 +71,13 @@ impl LogHub {
                 guard.active_file = None;
             }
             guard.retention_days = cfg.retention_days;
+            // Restoring preferences must never remove existing log files.
             if changed || guard.last_cleanup.is_none() {
-                guard.expire();
+                if cleanup {
+                    guard.expire();
+                } else {
+                    guard.last_cleanup = Some(Instant::now());
+                }
             }
         }
     }
@@ -371,15 +376,15 @@ fn truncate_utf8(mut s: String, max_bytes: usize) -> String {
 /// Initializes the global bounded ring-buffer + rotating-file `tracing` subscriber once.
 pub fn init(cfg: &LogConfig) {
     let hub = HUB.get_or_init(|| LogHub::new(cfg));
-    hub.apply_config(cfg);
+    hub.apply_config(cfg, true);
     let _ = tracing_subscriber::registry()
         .with(SchimLogLayer)
         .try_init();
 }
 
-pub fn apply_config(cfg: &LogConfig) {
+pub fn apply_config(cfg: &LogConfig, cleanup: bool) {
     if let Some(hub) = HUB.get() {
-        hub.apply_config(cfg);
+        hub.apply_config(cfg, cleanup);
     }
 }
 
@@ -469,7 +474,7 @@ mod tests {
             file.set_len(128).unwrap();
             file.set_modified(old).unwrap();
         }
-        hub.apply_config(&cfg);
+        hub.apply_config(&cfg, true);
         assert_eq!(disk_usage(&dir), 256);
         hub.record(LogLevel::Info, "schim", "live".into());
         File::open(dir.join(ACTIVE))
@@ -477,7 +482,12 @@ mod tests {
             .set_modified(old)
             .unwrap();
         cfg.retention_days = 1;
-        hub.apply_config(&cfg);
+        hub.apply_config(&cfg, false);
+        assert!(dir.join(BACKUP).exists());
+        cfg.retention_days = 7;
+        hub.apply_config(&cfg, true);
+        cfg.retention_days = 1;
+        hub.apply_config(&cfg, true);
         assert!(dir.join(ACTIVE).exists());
         assert!(!dir.join(BACKUP).exists());
         fs::write(dir.join(BACKUP), b"backup").unwrap();

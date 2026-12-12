@@ -80,7 +80,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         capture_microphone: false,
         shortcuts,
         log_bytes: 0,
-        confirm_clear: false,
+        pending_confirmation: None,
         retention_days: 7,
         log_level: LogLevel::default(),
         log_file_enabled: true,

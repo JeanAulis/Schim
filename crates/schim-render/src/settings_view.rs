@@ -352,7 +352,7 @@ pub enum SettingsButtonKind {
     ChooseDirectory(DirectoryTarget),
     OpenDirectory(DirectoryTarget),
     SlotPill(ShortcutSlot),
-    ResetShortcuts,
+    ResetPageDefaults,
     ResetAllDefaults,
     OpenConfigFile,
     ReloadFromDisk,
@@ -422,7 +422,7 @@ pub struct SettingsValuesView<'a> {
     pub capture_microphone: bool,
     pub shortcuts: &'a ShortcutConfig,
     pub log_bytes: u64,
-    pub confirm_clear: bool,
+    pub pending_confirmation: Option<SettingsButtonKind>,
     pub retention_days: u32,
     pub log_level: LogLevel,
     pub log_file_enabled: bool,
@@ -493,7 +493,16 @@ pub fn draw_settings_panel(
 
     let main_x = SIDEBAR_W;
     let main_w = (vw - main_x).max(260.0);
-    draw_content_header(scene, text_engine, view, &pal, ui_to_phys, main_x, main_w);
+    draw_content_header(
+        scene,
+        text_engine,
+        view,
+        &pal,
+        &mut layout,
+        ui_to_phys,
+        main_x,
+        main_w,
+    );
 
     let mut body_top = HEADER_H;
     if view.restart_needed {
@@ -776,11 +785,13 @@ fn draw_sidebar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_content_header(
     scene: &mut Scene,
     text_engine: &mut TextEngine,
     view: &SettingsPanelView<'_>,
     pal: &Palette,
+    layout: &mut SettingsLayout,
     ui_to_phys: Affine,
     main_x: f32,
     main_w: f32,
@@ -810,6 +821,40 @@ fn draw_content_header(
         Some((main_w - CONTENT_PAD_X * 2.0).max(160.0)),
         ui_to_phys,
     );
+
+    let mut right = main_x + main_w - CONTENT_PAD_X;
+    let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
+    for (kind, label, confirm) in [
+        (
+            SettingsButtonKind::ResetAllDefaults,
+            t.settings_btn_reset_all,
+            t.settings_confirm_all,
+        ),
+        (
+            SettingsButtonKind::ResetPageDefaults,
+            t.settings_btn_reset_page,
+            t.settings_confirm_page,
+        ),
+    ] {
+        let pending = view.values.pending_confirmation == Some(kind);
+        let label = if pending { confirm } else { label };
+        let width = text_engine.measure_styled_text(label, style, None).0 + 20.0;
+        right -= width;
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            RectF::new(right, 6.0, width, CONTROL_H),
+            kind,
+            label,
+            pending,
+            view.hovered_button,
+            None,
+        );
+        right -= 6.0;
+    }
 
     let sep = Rect::new(
         f64::from(main_x),
@@ -1108,13 +1153,9 @@ fn draw_general_tab(
             t.settings_btn_open_config,
         ),
         (SettingsButtonKind::ReloadFromDisk, t.settings_btn_reload),
-        (
-            SettingsButtonKind::ResetAllDefaults,
-            t.settings_btn_reset_all,
-        ),
     ];
     let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control);
-    let mut btn_widths = [0.0f32; 3];
+    let mut btn_widths = [0.0f32; 2];
     let mut total_btns_w = 0.0f32;
     for (idx, (_, label)) in specs.iter().enumerate() {
         let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
@@ -2071,26 +2112,7 @@ fn draw_shortcuts_tab(
         &ShortcutSlot::PIN_AND_PICKER_SLOTS,
     );
 
-    y += 12.0;
-    let label = t.settings_btn_reset_shortcuts;
-    let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control);
-    let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
-    let bw = (tw + 22.0).max(116.0);
-    let btn_rect = RectF::new(x + width - bw, y, bw, CONTROL_H);
-    draw_compact_button(
-        scene,
-        text_engine,
-        pal,
-        layout,
-        ui_to_phys,
-        btn_rect,
-        SettingsButtonKind::ResetShortcuts,
-        label,
-        false,
-        view.hovered_button,
-        Some(layout.body_rect),
-    );
-    btn_rect.bottom()
+    y
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2297,7 +2319,7 @@ fn draw_logs_tab(
     for (kind, label) in [
         (
             SettingsButtonKind::ClearLogs,
-            if view.values.confirm_clear {
+            if view.values.pending_confirmation == Some(SettingsButtonKind::ClearLogs) {
                 t.btn_confirm_clear_logs
             } else {
                 t.btn_clear_logs
@@ -3749,7 +3771,7 @@ mod tests {
             capture_microphone: false,
             shortcuts,
             log_bytes: 0,
-            confirm_clear: false,
+            pending_confirmation: None,
             retention_days: 7,
             log_level: LogLevel::Info,
             log_file_enabled: true,
@@ -3880,6 +3902,13 @@ mod tests {
                     };
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
 
+                    for kind in [
+                        SettingsButtonKind::ResetPageDefaults,
+                        SettingsButtonKind::ResetAllDefaults,
+                    ] {
+                        let (_, rect) = layout.buttons.iter().find(|(k, _)| *k == kind).unwrap();
+                        assert_eq!(layout.hit_test(rect.center()), Some(kind));
+                    }
                     let (_, close_rect) = layout
                         .buttons
                         .iter()

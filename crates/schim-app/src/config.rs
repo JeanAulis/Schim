@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use schim_core::i18n::{self, fill};
 use schim_core::{
     ColorFormat, ColorRgba, GpuPowerPreference, Language, LogLevel, OcrAccuracy,
-    RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, ShortcutConfig, ThemeMode,
+    RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
+    ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
     config_file_path, default_log_dir, default_recording_dir, default_save_dir,
@@ -113,7 +114,53 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum ConfigChange {
+    Reload,
+    Edit,
+    ResetPage(SettingsCategory),
+    ResetAll,
+}
+
 impl AppConfig {
+    pub fn reset_page(&mut self, page: SettingsCategory) {
+        let defaults = Self::default();
+        match page {
+            SettingsCategory::General => {
+                self.language = defaults.language;
+                self.theme = defaults.theme;
+                self.show_in_dock = defaults.show_in_dock;
+                self.gpu_power_preference = defaults.gpu_power_preference;
+                self.auto_check_updates = defaults.auto_check_updates;
+                self.include_prereleases = defaults.include_prereleases;
+            }
+            SettingsCategory::Capture => {
+                self.default_color = defaults.default_color;
+                self.stroke_width = defaults.stroke_width;
+                self.color_format = defaults.color_format;
+                self.ocr_accuracy = defaults.ocr_accuracy;
+                self.scroll_capture_rate_mode = defaults.scroll_capture_rate_mode;
+                self.scroll_capture_speed = defaults.scroll_capture_speed;
+                self.save_directory = defaults.save_directory;
+            }
+            SettingsCategory::Recording => {
+                self.recording_directory = defaults.recording_directory;
+                self.default_recording_format = defaults.default_recording_format;
+                self.mp4 = defaults.mp4;
+                self.mp4_fps = defaults.mp4_fps;
+                self.gif_fps = defaults.gif_fps;
+                self.capture_system_audio = defaults.capture_system_audio;
+                self.capture_microphone = defaults.capture_microphone;
+            }
+            SettingsCategory::Shortcuts => {
+                self.shortcuts = defaults.shortcuts;
+            }
+            SettingsCategory::Logs => {
+                self.logging = defaults.logging;
+            }
+        }
+    }
+
     pub fn config_path() -> PathBuf {
         config_file_path()
     }
@@ -199,6 +246,43 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_resets_are_isolated() {
+        let mut cfg = AppConfig {
+            show_in_dock: true,
+            stroke_width: 8.,
+            gif_fps: 15,
+            ..Default::default()
+        };
+        cfg.logging.file_enabled = false;
+        cfg.shortcuts.capture_copy = cfg.shortcuts.capture_save;
+        let defaults = AppConfig::default();
+        for page in SettingsCategory::ALL {
+            let mut reset = cfg.clone();
+            reset.reset_page(page);
+            assert_eq!(
+                reset.show_in_dock == defaults.show_in_dock,
+                page == SettingsCategory::General
+            );
+            assert_eq!(
+                reset.stroke_width == defaults.stroke_width,
+                page == SettingsCategory::Capture
+            );
+            assert_eq!(
+                reset.gif_fps == defaults.gif_fps,
+                page == SettingsCategory::Recording
+            );
+            assert_eq!(
+                reset.shortcuts == defaults.shortcuts,
+                page == SettingsCategory::Shortcuts
+            );
+            assert_eq!(
+                reset.logging == defaults.logging,
+                page == SettingsCategory::Logs
+            );
+        }
+    }
     use schim_core::{HotkeyBinding, ShortcutSlot};
 
     #[test]

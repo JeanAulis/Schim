@@ -8,8 +8,8 @@ use schim_core::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, DOUBLE_CLICK_SLOP,
     GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
     LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
-    STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
-    ShortcutConfig, ShortcutKey, ShortcutModifiers, ShortcutSlot, ThemeMode, UpdateStatus,
+    STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutKey,
+    ShortcutModifiers, ShortcutSlot, ThemeMode, UpdateStatus,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -25,7 +25,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Theme, Window};
 
-use crate::config::{AppConfig, BootSnapshot};
+use crate::config::{AppConfig, BootSnapshot, ConfigChange};
 use crate::logging;
 
 /// Maps physical ANSI keys (ignoring macOS `Option` dead-key layout transforms) to `ShortcutKey`.
@@ -125,7 +125,7 @@ pub fn key_event_to_binding(
 pub enum SettingsOutcome {
     None,
     Redraw,
-    ConfigUpdated(AppConfig),
+    ConfigUpdated(AppConfig, ConfigChange),
     ChooseDirectoryRequested(DirectoryTarget),
     OpenDirectoryRequested(DirectoryTarget),
     OpenLogFileRequested,
@@ -162,7 +162,7 @@ pub struct SettingsWindow {
     cached_logs: Vec<LogEntry>,
     cached_log_gen: u64,
     log_bytes: u64,
-    confirm_clear: bool,
+    pending_confirmation: Option<SettingsButtonKind>,
     status_message: String,
     status_is_error: bool,
     cursor_logical: PointF,
@@ -244,7 +244,7 @@ impl SettingsWindow {
             cached_logs: Vec::new(),
             cached_log_gen: 0,
             log_bytes: 0,
-            confirm_clear: false,
+            pending_confirmation: None,
             status_message,
             status_is_error,
             cursor_logical: PointF::new(0.0, 0.0),
@@ -283,7 +283,7 @@ impl SettingsWindow {
 
     pub fn refresh_usage(&mut self) {
         self.log_bytes = logging::disk_usage(&self.config.logging.directory);
-        self.confirm_clear = false;
+        self.pending_confirmation = None;
     }
 
     pub fn current_logs(&self) -> &[LogEntry] {
@@ -303,6 +303,7 @@ impl SettingsWindow {
         status_message: String,
         status_is_error: bool,
     ) {
+        self.pending_confirmation = None;
         self.config = config;
         self.window.set_theme(winit_theme(self.config.theme));
         self.os_conflict_slots = os_conflict_slots;
@@ -408,7 +409,7 @@ impl SettingsWindow {
                 capture_microphone: self.config.capture_microphone,
                 shortcuts: &self.config.shortcuts,
                 log_bytes: self.log_bytes,
-                confirm_clear: self.confirm_clear,
+                pending_confirmation: self.pending_confirmation,
                 retention_days: self.config.logging.retention_days,
                 log_level: self.config.logging.level,
                 log_file_enabled: self.config.logging.file_enabled,
@@ -505,8 +506,8 @@ impl SettingsWindow {
         }
 
         let hit = self.layout.hit_test(self.cursor_logical);
-        if hit != Some(SettingsButtonKind::ClearLogs) && self.confirm_clear {
-            self.confirm_clear = false;
+        if self.pending_confirmation.is_some() && self.pending_confirmation != hit {
+            self.pending_confirmation = None;
             self.window.request_redraw();
         }
 
@@ -586,24 +587,27 @@ impl SettingsWindow {
                 }
                 SettingsOutcome::Redraw
             }
-            SettingsButtonKind::ResetShortcuts => {
+            SettingsButtonKind::ResetPageDefaults
+            | SettingsButtonKind::ResetAllDefaults
+            | SettingsButtonKind::ClearLogs => {
                 self.recording_slot = None;
-                self.config.shortcuts = ShortcutConfig::default();
-                self.status_message = i18n::t().settings_status_reset.to_string();
-                self.status_is_error = false;
-                SettingsOutcome::ConfigUpdated(self.config.clone())
-            }
-            SettingsButtonKind::ResetAllDefaults => {
-                self.recording_slot = None;
-                self.config = AppConfig::default();
-                self.window.set_theme(winit_theme(self.config.theme));
-                self.status_message = if self.config.needs_restart_since(&self.boot) {
-                    i18n::t().settings_status_pref_restart.to_string()
+                if self.pending_confirmation.take() != Some(btn) {
+                    self.pending_confirmation = Some(btn);
+                    self.status_message.clear();
+                    return SettingsOutcome::Redraw;
+                }
+                if btn == SettingsButtonKind::ClearLogs {
+                    return SettingsOutcome::ClearLogsRequested;
+                }
+                let change = if btn == SettingsButtonKind::ResetAllDefaults {
+                    self.config = AppConfig::default();
+                    ConfigChange::ResetAll
                 } else {
-                    i18n::t().settings_status_reset_all.to_string()
+                    self.config.reset_page(self.active_category);
+                    ConfigChange::ResetPage(self.active_category)
                 };
-                self.status_is_error = false;
-                SettingsOutcome::ConfigUpdated(self.config.clone())
+                self.window.set_theme(winit_theme(self.config.theme));
+                SettingsOutcome::ConfigUpdated(self.config.clone(), change)
             }
             SettingsButtonKind::OpenConfigFile => {
                 self.recording_slot = None;
@@ -637,14 +641,6 @@ impl SettingsWindow {
                 self.refresh_usage();
                 SettingsOutcome::Redraw
             }
-            SettingsButtonKind::ClearLogs => {
-                self.confirm_clear = !self.confirm_clear;
-                if self.confirm_clear {
-                    SettingsOutcome::Redraw
-                } else {
-                    SettingsOutcome::ClearLogsRequested
-                }
-            }
             SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
             SettingsButtonKind::Close => SettingsOutcome::CloseWindow,
         }
@@ -655,6 +651,11 @@ impl SettingsWindow {
             return SettingsOutcome::None;
         }
 
+        if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape))
+            && self.pending_confirmation.take().is_some()
+        {
+            return SettingsOutcome::Redraw;
+        }
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
                 self.recording_slot = None;
@@ -750,7 +751,7 @@ impl SettingsWindow {
                     &[&slot.label(), &binding.display_macos()],
                 );
                 self.status_is_error = false;
-                SettingsOutcome::ConfigUpdated(self.config.clone())
+                SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit)
             }
             Err(err) => {
                 self.status_message = err.to_string();
@@ -761,6 +762,7 @@ impl SettingsWindow {
     }
 
     fn switch_category(&mut self, cat: SettingsCategory) {
+        self.pending_confirmation = None;
         if self.active_category != cat {
             self.active_category = cat;
             self.body_scroll_y = 0.0;
@@ -964,13 +966,14 @@ impl SettingsWindow {
             i18n::t().settings_status_pref_saved.to_string()
         };
         self.status_is_error = false;
-        SettingsOutcome::ConfigUpdated(self.config.clone())
+        SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use schim_core::ShortcutConfig;
 
     #[test]
     fn enter_and_escape_map_to_bindable_keys() {
