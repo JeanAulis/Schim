@@ -16,7 +16,7 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "Apache-2.0"
 
