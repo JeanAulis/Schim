@@ -129,7 +129,9 @@ pub fn set_window_top_left_frame(ns_win: &NSWindow, rect: LogicalRect) {
         CGPoint::new(rect.x, ns_y),
         CGSize::new(rect.width.max(1.0), rect.height.max(1.0)),
     );
-    ns_win.setFrame_display(frame, true);
+    if ns_win.frame() != frame {
+        ns_win.setFrame_display(frame, true);
+    }
 }
 
 /// Brings a standard titled window (such as Shortcut Settings) to the foreground and focuses it,
@@ -207,9 +209,6 @@ pub struct MacScrollFrameOverlay {
 
 impl MacScrollFrameOverlay {
     pub fn open(global_rect: LogicalRect) -> Result<Self, PalError> {
-        let mtm = MainThreadMarker::new().ok_or_else(|| {
-            PalError::WindowFailed("scroll frame overlay must be created on main thread".into())
-        })?;
         // Pad outward by border thickness so the stroke frames the region cleanly from outside.
         let pad = 2.5;
         let padded = LogicalRect::new(
@@ -219,6 +218,26 @@ impl MacScrollFrameOverlay {
             global_rect.height + pad * 2.0,
         );
 
+        let overlay = Self::create(padded)?;
+        let window = &overlay.window;
+        if let Some(view) = window.contentView() {
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                layer.setBorderWidth(2.5);
+                layer.setCornerRadius(3.0);
+                let color = NSColor::colorWithSRGBRed_green_blue_alpha(0.133, 0.773, 0.369, 0.95);
+                layer.setBorderColor(Some(&color.CGColor()));
+            }
+        }
+
+        window.orderFrontRegardless();
+        Ok(overlay)
+    }
+
+    fn create(padded: LogicalRect) -> Result<Self, PalError> {
+        let mtm = MainThreadMarker::new().ok_or_else(|| {
+            PalError::WindowFailed("capture frame overlay must be created on main thread".into())
+        })?;
         let initial_frame = CGRect::new(
             CGPoint::new(0.0, 0.0),
             CGSize::new(padded.width.max(16.0), padded.height.max(16.0)),
@@ -248,17 +267,6 @@ impl MacScrollFrameOverlay {
         window.setSharingType(NSWindowSharingType::None);
         set_window_top_left_frame(&window, padded);
 
-        if let Some(view) = window.contentView() {
-            view.setWantsLayer(true);
-            if let Some(layer) = view.layer() {
-                layer.setBorderWidth(2.5);
-                layer.setCornerRadius(3.0);
-                let color = NSColor::colorWithSRGBRed_green_blue_alpha(0.133, 0.773, 0.369, 0.95);
-                layer.setBorderColor(Some(&color.CGColor()));
-            }
-        }
-
-        window.orderFrontRegardless();
         Ok(Self { window })
     }
 
@@ -281,5 +289,128 @@ impl Drop for MacScrollFrameOverlay {
     fn drop(&mut self) {
         self.window.orderOut(None);
         self.window.close();
+    }
+}
+
+/// Uses the same click-through window and teardown as scrolling capture.
+pub struct RecordingFrame {
+    overlay: MacScrollFrameOverlay,
+    stroke: Retained<objc2_quartz_core::CALayer>,
+    display: schim_core::DisplayId,
+    region: Option<LogicalRect>,
+}
+
+fn recording_bounds(
+    display: schim_core::DisplayId,
+    region: Option<LogicalRect>,
+) -> Option<LogicalRect> {
+    let bounds = objc2_core_graphics::CGDisplayBounds(display.0);
+    let screen = LogicalRect::new(
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    );
+    recording_frame_rect(screen, region)
+}
+
+fn recording_frame_rect(screen: LogicalRect, region: Option<LogicalRect>) -> Option<LogicalRect> {
+    // Match SCStream's display-local source rect and minimum size. Only the
+    // intersection with the recorded display is actually captured.
+    let source = match region {
+        Some(r) => LogicalRect::new(
+            screen.x + r.x.max(0.),
+            screen.y + r.y.max(0.),
+            r.width.max(16.),
+            r.height.max(16.),
+        ),
+        None => screen,
+    };
+    let r = source.intersect(&screen)?;
+    // Keep the stroke outside except at physical screen edges where it would disappear.
+    let left = (r.x.floor() - 3.).max(screen.x);
+    let top = (r.y.floor() - 3.).max(screen.y);
+    let right = (r.right().ceil() + 3.).min(screen.right());
+    let bottom = (r.bottom().ceil() + 3.).min(screen.bottom());
+    Some(LogicalRect::new(left, top, right - left, bottom - top))
+}
+
+impl RecordingFrame {
+    pub fn open(
+        display: schim_core::DisplayId,
+        region: Option<LogicalRect>,
+    ) -> Result<Self, PalError> {
+        use objc2_quartz_core::{CAAutoresizingMask, CALayer};
+        let rect = recording_bounds(display, region)
+            .ok_or_else(|| PalError::WindowFailed("recording region outside display".into()))?;
+        let overlay = MacScrollFrameOverlay::create(rect)?;
+        let view = overlay
+            .window
+            .contentView()
+            .ok_or_else(|| PalError::WindowFailed("missing recording frame view".into()))?;
+        view.setWantsLayer(true);
+        let layer = view
+            .layer()
+            .ok_or_else(|| PalError::WindowFailed("missing recording frame layer".into()))?;
+        layer.setBorderWidth(1.);
+        layer.setBorderColor(Some(&NSColor::blackColor().CGColor()));
+        // A dark outer keyline preserves contrast on light backgrounds.
+        let outline = CALayer::layer();
+        outline.setFrame(layer.bounds());
+        outline.setAutoresizingMask(
+            CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable,
+        );
+        outline.setBorderWidth(3.);
+        layer.addSublayer(&outline);
+        let frame = Self {
+            overlay,
+            stroke: outline,
+            display,
+            region,
+        };
+        frame.set_paused(false);
+        frame.overlay.window.orderFrontRegardless();
+        Ok(frame)
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        let color = if paused {
+            NSColor::colorWithSRGBRed_green_blue_alpha(1., 0.76, 0.12, 1.)
+        } else {
+            NSColor::colorWithSRGBRed_green_blue_alpha(1., 0.22, 0.25, 1.)
+        };
+        self.stroke.setBorderColor(Some(&color.CGColor()));
+    }
+
+    pub fn refresh(&self) {
+        let window = &self.overlay.window;
+        if let Some(rect) = recording_bounds(self.display, self.region) {
+            set_window_top_left_frame(window, rect);
+            if !window.isVisible() {
+                window.orderFrontRegardless();
+            }
+        } else if window.isVisible() {
+            window.orderOut(None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recording_frame_tracks_display_and_clips_at_edges() {
+        let local = Some(LogicalRect::new(20., 40., 100., 60.));
+        let display = LogicalRect::new(-800., -100., 800., 600.);
+        assert_eq!(
+            recording_frame_rect(display, local),
+            Some(LogicalRect::new(-783., -63., 106., 66.))
+        );
+        let resized = LogicalRect::new(-100., 0., 100., 100.);
+        assert_eq!(
+            recording_frame_rect(resized, local),
+            Some(LogicalRect::new(-83., 37., 83., 63.))
+        );
+        assert_eq!(recording_frame_rect(display, None), Some(display));
     }
 }

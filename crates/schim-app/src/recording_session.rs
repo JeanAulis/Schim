@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{DisplayId, LogicalRect, MonitorInfo, PointF};
-use schim_pal::platform::{configure_capture_overlay_window, default_recorder};
+use schim_pal::platform::{RecordingFrame, configure_capture_overlay_window, default_recorder};
 use schim_pal::{MediaRecorder, RecordingConfig, RecordingFormat};
 use schim_render::{
     GpuContext, HudButtonKind, HudLayout, RecordingHudView, Scene, TextEngine, WindowSurface,
@@ -27,6 +27,7 @@ pub enum RecordingHudOutcome {
 
 #[derive(Debug, Clone, Copy)]
 pub struct RecordingPrefs {
+    pub mp4: schim_core::recording::Mp4Settings,
     pub mp4_fps: u32,
     pub gif_fps: u32,
     pub capture_system_audio: bool,
@@ -36,6 +37,7 @@ pub struct RecordingPrefs {
 /// Active screen recording controller + floating HUD excluded from OS capture.
 pub struct RecordingSession {
     pub window: Arc<Window>,
+    pub frame: RecordingFrame,
     win_surface: WindowSurface<'static>,
     recorder: Option<Box<dyn MediaRecorder>>,
     format: RecordingFormat,
@@ -126,6 +128,7 @@ impl RecordingSession {
             region_logical: region_local,
             format,
             output_path: output_path.clone(),
+            mp4: prefs.mp4,
             fps: if format == RecordingFormat::Gif {
                 prefs.gif_fps
             } else {
@@ -135,6 +138,8 @@ impl RecordingSession {
             capture_microphone: format == RecordingFormat::Mp4 && prefs.capture_microphone,
             excluded_window_ids: Vec::new(),
         };
+        let frame =
+            RecordingFrame::open(cfg.display_id, region_local).map_err(|e| e.to_string())?;
         recorder.start(cfg).map_err(|e| e.to_string())?;
 
         let ticker_stop = Arc::new(AtomicBool::new(false));
@@ -151,6 +156,7 @@ impl RecordingSession {
         window.request_redraw();
         Ok(Self {
             window,
+            frame,
             win_surface,
             recorder: Some(recorder),
             format,
@@ -216,6 +222,7 @@ impl RecordingSession {
                     };
                     if res.is_ok() {
                         self.is_paused = !self.is_paused;
+                        self.frame.set_paused(self.is_paused);
                         return RecordingHudOutcome::Redraw;
                     }
                 }
