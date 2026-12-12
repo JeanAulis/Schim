@@ -27,6 +27,7 @@ pub enum RecordingHudOutcome {
 
 #[derive(Debug, Clone, Copy)]
 pub struct RecordingPrefs {
+    pub mp4: schim_core::recording::Mp4Settings,
     pub mp4_fps: u32,
     pub gif_fps: u32,
     pub capture_system_audio: bool,
@@ -127,6 +128,7 @@ impl RecordingSession {
             region_logical: region_local,
             format,
             output_path: output_path.clone(),
+            mp4: prefs.mp4,
             fps: if format == RecordingFormat::Gif {
                 prefs.gif_fps
             } else {

@@ -114,6 +114,7 @@ pub struct RecordingConfig {
     pub region_logical: Option<LogicalRect>,
     pub format: RecordingFormat,
     pub output_path: PathBuf,
+    pub mp4: schim_core::recording::Mp4Settings,
     pub fps: u32,
     pub capture_system_audio: bool,
     pub capture_microphone: bool,

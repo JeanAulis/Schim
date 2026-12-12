@@ -72,6 +72,8 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         save_dir_display: "~/Pictures/Schim",
         recording_dir_display: "~/Movies/Schim",
         default_recording_format: RecordingFormatPref::default(),
+        preview_size: (1920, 1080),
+        mp4: Default::default(),
         mp4_fps: 60,
         gif_fps: 10,
         capture_system_audio: true,

@@ -73,6 +73,7 @@ pub struct AppConfig {
     #[serde(default = "default_recording_dir")]
     pub recording_directory: PathBuf,
     pub default_recording_format: RecordingFormatPref,
+    pub mp4: schim_core::recording::Mp4Settings,
     pub mp4_fps: u32,
     pub gif_fps: u32,
     pub capture_system_audio: bool,
@@ -101,6 +102,7 @@ impl Default for AppConfig {
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             default_recording_format: RecordingFormatPref::Mp4,
+            mp4: Default::default(),
             mp4_fps: 60,
             gif_fps: 10,
             capture_system_audio: true,
@@ -222,6 +224,7 @@ mod tests {
         cfg.ocr_accuracy = OcrAccuracy::Fast;
         cfg.default_recording_format = RecordingFormatPref::Gif;
         cfg.mp4_fps = 30;
+        cfg.mp4.quality = schim_core::recording::Quality::High;
         cfg.gif_fps = 15;
         cfg.capture_system_audio = false;
         cfg.capture_microphone = true;
@@ -245,6 +248,7 @@ mod tests {
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Fast);
         assert_eq!(parsed.default_recording_format, RecordingFormatPref::Gif);
         assert_eq!(parsed.mp4_fps, 30);
+        assert_eq!(parsed.mp4, cfg.mp4);
         assert_eq!(parsed.gif_fps, 15);
         assert!(!parsed.capture_system_audio);
         assert!(parsed.capture_microphone);
@@ -261,6 +265,7 @@ stroke_width = 99.0
 global_capture = "Cmd+Shift+A"
 "#;
         let mut parsed: AppConfig = toml::from_str(legacy).expect("parse legacy config");
+        assert_eq!(parsed.mp4, Default::default());
         parsed.sanitize();
         assert_eq!(parsed.language, Language::ZhHans);
         assert_eq!(parsed.theme, ThemeMode::System);

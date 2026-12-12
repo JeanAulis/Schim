@@ -537,6 +537,7 @@ impl SchimApp {
         };
         let proxy = self.proxy.clone();
         let prefs = RecordingPrefs {
+            mp4: self.config.mp4,
             mp4_fps: self.config.mp4_fps,
             gif_fps: self.config.gif_fps,
             capture_system_audio: self.config.capture_system_audio,

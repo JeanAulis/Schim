@@ -393,6 +393,15 @@ impl SettingsWindow {
                 save_dir_display: &save_dir_display,
                 recording_dir_display: &recording_dir_display,
                 default_recording_format: self.config.default_recording_format,
+                preview_size: self
+                    .window
+                    .current_monitor()
+                    .map(|m| {
+                        let s = m.size();
+                        (s.width, s.height)
+                    })
+                    .unwrap_or((1920, 1080)),
+                mp4: self.config.mp4,
                 mp4_fps: self.config.mp4_fps,
                 gif_fps: self.config.gif_fps,
                 capture_system_audio: self.config.capture_system_audio,
@@ -862,6 +871,27 @@ impl SettingsWindow {
             DropdownId::DefaultRecordingFormat => {
                 if let Some(&fmt) = RecordingFormatPref::ALL.get(idx) {
                     self.config.default_recording_format = fmt;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::Mp4Resolution => {
+                if let Some(&value) = schim_core::recording::Resolution::ALL.get(idx) {
+                    self.config.mp4.resolution = value;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::Mp4Quality => {
+                if let Some(&value) = schim_core::recording::Quality::ALL.get(idx) {
+                    self.config.mp4.quality = value;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::Mp4Codec => {
+                if let Some(&value) = schim_core::recording::Codec::ALL.get(idx) {
+                    self.config.mp4.codec = value;
                 } else {
                     changed = false;
                 }
