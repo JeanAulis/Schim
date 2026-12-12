@@ -1302,6 +1302,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
                 SettingsOutcome::ConfigUpdated(new_cfg) => {
+                    let retention_changed =
+                        new_cfg.logging.retention_days != self.config.logging.retention_days;
                     let lang_changed = new_cfg.language != self.config.language;
                     let channel_changed =
                         new_cfg.include_prereleases != self.config.include_prereleases;
@@ -1311,6 +1313,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         if lang_changed {
                             sw.refresh_title();
                             sw.set_status(i18n::t().settings_status_pref_saved.to_string(), false);
+                        }
+                        if retention_changed {
+                            sw.refresh_usage();
                         }
                         sw.set_os_conflicts(conflicts);
                         sw.refresh_logs_if_needed();
@@ -1363,10 +1368,16 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
                 SettingsOutcome::ClearLogsRequested => {
-                    logging::clear();
+                    let success = logging::clear();
                     if let Some(sw) = &mut self.settings_win {
+                        sw.refresh_usage();
                         sw.refresh_logs_if_needed();
-                        sw.set_status(i18n::t().settings_status_logs_cleared.to_string(), false);
+                        let msg = if success {
+                            i18n::t().settings_status_logs_cleared
+                        } else {
+                            i18n::t().settings_status_logs_failed
+                        };
+                        sw.set_status(msg.to_string(), !success);
                     }
                 }
                 SettingsOutcome::ReloadRequested => {

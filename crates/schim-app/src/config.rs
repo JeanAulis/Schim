@@ -26,6 +26,7 @@ pub struct BootSnapshot {
 pub struct LogConfig {
     pub level: LogLevel,
     pub file_enabled: bool,
+    pub retention_days: u32,
     pub max_file_size_kb: u32,
     #[serde(default = "default_log_dir")]
     pub directory: PathBuf,
@@ -36,6 +37,7 @@ impl Default for LogConfig {
         Self {
             level: LogLevel::Info,
             file_enabled: true,
+            retention_days: 7,
             max_file_size_kb: 512,
             directory: default_log_dir(),
         }
@@ -145,6 +147,9 @@ impl AppConfig {
         }
         self.mp4_fps = self.mp4_fps.clamp(1, 120);
         self.gif_fps = self.gif_fps.clamp(1, 30);
+        if !schim_core::LOG_RETENTION_DAYS.contains(&self.logging.retention_days) {
+            self.logging.retention_days = LogConfig::default().retention_days;
+        }
         self.logging.max_file_size_kb = self.logging.max_file_size_kb.clamp(64, 16384);
         for slot in self.shortcuts.sanitize() {
             tracing::warn!(
@@ -222,6 +227,7 @@ mod tests {
         cfg.capture_microphone = true;
         cfg.logging.level = LogLevel::Debug;
         cfg.logging.file_enabled = false;
+        cfg.logging.retention_days = 14;
         cfg.logging.max_file_size_kb = 1024;
 
         let serialized = toml::to_string_pretty(&cfg).expect("serialize AppConfig");
@@ -264,6 +270,7 @@ global_capture = "Cmd+Shift+A"
         assert!(!parsed.include_prereleases);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
         assert_eq!(parsed.logging.level, LogLevel::Info);
+        assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
         // After-capture actions missing from older files keep today's keys.
         assert_eq!(parsed.shortcuts.capture_copy, "Enter".parse().unwrap());

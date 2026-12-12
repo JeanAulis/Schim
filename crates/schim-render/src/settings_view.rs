@@ -331,6 +331,7 @@ pub enum DropdownId {
     LogLevel,
     LogToFile,
     LogMaxFileSize,
+    LogRetention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,6 +360,7 @@ pub enum SettingsButtonKind {
     OpenLogFile,
     CopyLogs,
     ClearLogs,
+    RefreshLogs,
     RestartApp,
     Close,
 }
@@ -414,6 +416,9 @@ pub struct SettingsValuesView<'a> {
     pub capture_system_audio: bool,
     pub capture_microphone: bool,
     pub shortcuts: &'a ShortcutConfig,
+    pub log_bytes: u64,
+    pub confirm_clear: bool,
+    pub retention_days: u32,
     pub log_level: LogLevel,
     pub log_file_enabled: bool,
     pub log_max_file_size_kb: u32,
@@ -2070,6 +2075,7 @@ fn draw_logs_tab(
             DropdownId::LogLevel,
             DropdownId::LogToFile,
             DropdownId::LogMaxFileSize,
+            DropdownId::LogRetention,
         ],
         &view.values,
     );
@@ -2083,7 +2089,9 @@ fn draw_logs_tab(
         width,
         t.btn_open_log,
     );
-    let card1_h = r1_h + r2_h + r3_h + r4_h;
+    let retention_h =
+        measure_dropdown_row_h(text_engine, t.pref_log_retention_desc, width, card1_dd_w);
+    let card1_h = r1_h + r2_h + r3_h + r4_h + retention_h;
 
     let card1_y = draw_section_card(
         scene,
@@ -2167,6 +2175,29 @@ fn draw_logs_tab(
     ry += r3_h;
     draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
 
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, retention_h),
+        card1_dd_w,
+        RowText {
+            title: t.pref_log_retention,
+            desc: t.pref_log_retention_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::LogRetention,
+        &retention_label(view.values.retention_days),
+        None,
+    );
+    ry += retention_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+
     draw_directory_row(
         scene,
         text_engine,
@@ -2183,6 +2214,24 @@ fn draw_logs_tab(
 
     y = card1_y + card1_h + 16.0;
 
+    let usage = i18n::fill(t.log_usage, &[&usage_label(view.values.log_bytes)]);
+    draw_section_heading(scene, text_engine, pal, ui_to_phys, x, y + 3.0, &usage);
+    let refresh = SettingsButtonKind::RefreshLogs;
+    draw_compact_button(
+        scene,
+        text_engine,
+        pal,
+        layout,
+        ui_to_phys,
+        RectF::new(x + width - 76.0, y - 1.0, 76.0, SMALL_BTN_H),
+        refresh,
+        t.btn_refresh_logs,
+        false,
+        view.hovered_button,
+        Some(layout.body_rect),
+    );
+    y += 32.0;
+
     // Header row for log viewer
     let header_title = i18n::fill(t.sec_log_viewer, &[&view.logs.len()]);
     draw_section_heading(
@@ -2198,7 +2247,14 @@ fn draw_logs_tab(
     let btn_style = TextStyle::new(11.0, WEIGHT_REGULAR, pal.text_control);
     let mut bx = x + width;
     for (kind, label) in [
-        (SettingsButtonKind::ClearLogs, t.btn_clear_logs),
+        (
+            SettingsButtonKind::ClearLogs,
+            if view.values.confirm_clear {
+                t.btn_confirm_clear_logs
+            } else {
+                t.btn_clear_logs
+            },
+        ),
         (SettingsButtonKind::CopyLogs, t.btn_copy_logs),
     ] {
         let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
@@ -3393,6 +3449,14 @@ fn build_dropdown_options(
                 selected: values.log_file_enabled == enabled,
             })
             .collect(),
+        DropdownId::LogRetention => schim_core::LOG_RETENTION_DAYS
+            .into_iter()
+            .map(|days| DropdownOption {
+                label: retention_label(days),
+                swatch: None,
+                selected: values.retention_days == days,
+            })
+            .collect(),
         DropdownId::LogMaxFileSize => LOG_MAX_KB_PRESETS
             .into_iter()
             .map(|kb| DropdownOption {
@@ -3530,6 +3594,33 @@ fn log_level_label(level: LogLevel) -> &'static str {
     }
 }
 
+fn retention_label(days: u32) -> String {
+    let t = i18n::t();
+    if days == 1 {
+        t.log_one_day.to_string()
+    } else {
+        i18n::fill(t.log_days, &[&days])
+    }
+}
+
+fn usage_label(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB", "EB"] {
+        if value < 1024.0 {
+            return format!("{} {unit}", format!("{value:.1}").trim_end_matches(".0"));
+        }
+        value /= 1024.0;
+    }
+    unreachable!()
+}
+
+#[test]
+fn log_usage_units() {
+    assert_eq!(usage_label(0), "0 B");
+    assert_eq!(usage_label(131072), "128 KB");
+    assert_eq!(usage_label(3565158), "3.4 MB");
+}
+
 fn log_size_label(kb: u32) -> String {
     if kb >= 1024 && kb.is_multiple_of(1024) {
         format!("{} MB", kb / 1024)
@@ -3564,6 +3655,9 @@ mod tests {
             capture_system_audio: true,
             capture_microphone: false,
             shortcuts,
+            log_bytes: 0,
+            confirm_clear: false,
+            retention_days: 7,
             log_level: LogLevel::Info,
             log_file_enabled: true,
             log_max_file_size_kb: 512,

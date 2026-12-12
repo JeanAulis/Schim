@@ -161,6 +161,8 @@ pub struct SettingsWindow {
     log_scroll_y: f32,
     cached_logs: Vec<LogEntry>,
     cached_log_gen: u64,
+    log_bytes: u64,
+    confirm_clear: bool,
     status_message: String,
     status_is_error: bool,
     cursor_logical: PointF,
@@ -241,6 +243,8 @@ impl SettingsWindow {
             log_scroll_y: 0.0,
             cached_logs: Vec::new(),
             cached_log_gen: 0,
+            log_bytes: 0,
+            confirm_clear: false,
             status_message,
             status_is_error,
             cursor_logical: PointF::new(0.0, 0.0),
@@ -277,6 +281,11 @@ impl SettingsWindow {
         }
     }
 
+    pub fn refresh_usage(&mut self) {
+        self.log_bytes = logging::disk_usage(&self.config.logging.directory);
+        self.confirm_clear = false;
+    }
+
     pub fn current_logs(&self) -> &[LogEntry] {
         &self.cached_logs
     }
@@ -302,6 +311,7 @@ impl SettingsWindow {
         self.status_message = status_message;
         self.status_is_error = status_is_error;
         if self.active_category == SettingsCategory::Logs {
+            self.refresh_usage();
             self.cached_logs = logging::snapshot_entries();
             self.cached_log_gen = logging::generation();
         }
@@ -388,6 +398,9 @@ impl SettingsWindow {
                 capture_system_audio: self.config.capture_system_audio,
                 capture_microphone: self.config.capture_microphone,
                 shortcuts: &self.config.shortcuts,
+                log_bytes: self.log_bytes,
+                confirm_clear: self.confirm_clear,
+                retention_days: self.config.logging.retention_days,
                 log_level: self.config.logging.level,
                 log_file_enabled: self.config.logging.file_enabled,
                 log_max_file_size_kb: self.config.logging.max_file_size_kb,
@@ -483,6 +496,10 @@ impl SettingsWindow {
         }
 
         let hit = self.layout.hit_test(self.cursor_logical);
+        if hit != Some(SettingsButtonKind::ClearLogs) && self.confirm_clear {
+            self.confirm_clear = false;
+            self.window.request_redraw();
+        }
 
         // Dismiss open dropdown if clicking outside it unless clicking an option or its trigger.
         if let Some(open_id) = self.open_dropdown {
@@ -607,7 +624,18 @@ impl SettingsWindow {
             }
             SettingsButtonKind::OpenLogFile => SettingsOutcome::OpenLogFileRequested,
             SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,
-            SettingsButtonKind::ClearLogs => SettingsOutcome::ClearLogsRequested,
+            SettingsButtonKind::RefreshLogs => {
+                self.refresh_usage();
+                SettingsOutcome::Redraw
+            }
+            SettingsButtonKind::ClearLogs => {
+                self.confirm_clear = !self.confirm_clear;
+                if self.confirm_clear {
+                    SettingsOutcome::Redraw
+                } else {
+                    SettingsOutcome::ClearLogsRequested
+                }
+            }
             SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
             SettingsButtonKind::Close => SettingsOutcome::CloseWindow,
         }
@@ -732,6 +760,7 @@ impl SettingsWindow {
         self.recording_slot = None;
         self.open_dropdown = None;
         if cat == SettingsCategory::Logs {
+            self.refresh_usage();
             self.cached_logs = logging::snapshot_entries();
             self.cached_log_gen = logging::generation();
         }
@@ -875,6 +904,13 @@ impl SettingsWindow {
             DropdownId::LogToFile => {
                 if let Some(&enabled) = [true, false].get(idx) {
                     self.config.logging.file_enabled = enabled;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::LogRetention => {
+                if let Some(&days) = schim_core::LOG_RETENTION_DAYS.get(idx) {
+                    self.config.logging.retention_days = days;
                 } else {
                     changed = false;
                 }

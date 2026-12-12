@@ -4,9 +4,10 @@ use std::collections::VecDeque;
 use std::fmt::{self, Write as FmtWrite};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use schim_core::{LogEntry, LogLevel};
 use schim_pal::platform::local_timestamp_now;
@@ -25,6 +26,8 @@ static HUB: OnceLock<LogHub> = OnceLock::new();
 struct LogInner {
     ring: VecDeque<LogEntry>,
     log_dir: PathBuf,
+    retention_days: u32,
+    last_cleanup: Option<Instant>,
     active_file: Option<(File, u64)>,
 }
 
@@ -46,6 +49,8 @@ impl LogHub {
             inner: Mutex::new(LogInner {
                 ring: VecDeque::with_capacity(MAX_RING_ENTRIES),
                 log_dir: cfg.directory.clone(),
+                retention_days: cfg.retention_days,
+                last_cleanup: None,
                 active_file: None,
             }),
         }
@@ -58,11 +63,17 @@ impl LogHub {
             (cfg.max_file_size_kb as usize).max(64) * 1024,
             Ordering::Relaxed,
         );
-        if let Ok(mut guard) = self.inner.lock()
-            && (guard.log_dir != cfg.directory || !cfg.file_enabled)
-        {
-            guard.log_dir = cfg.directory.clone();
-            guard.active_file = None;
+        if let Ok(mut guard) = self.inner.lock() {
+            let changed =
+                guard.log_dir != cfg.directory || guard.retention_days != cfg.retention_days;
+            if guard.log_dir != cfg.directory || !cfg.file_enabled {
+                guard.log_dir.clone_from(&cfg.directory);
+                guard.active_file = None;
+            }
+            guard.retention_days = cfg.retention_days;
+            if changed || guard.last_cleanup.is_none() {
+                guard.expire();
+            }
         }
     }
 
@@ -110,41 +121,140 @@ impl LogHub {
         }
     }
 
-    fn clear(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.ring.clear();
-            guard.active_file = None;
-            let path = guard.log_dir.join("schim.log");
-            if path.exists() {
-                let _ = fs::write(path, b"");
-            }
-            self.generation.fetch_add(1, Ordering::Relaxed);
-        }
+    fn clear(&self) -> bool {
+        let Ok(mut guard) = self.inner.lock() else {
+            return false;
+        };
+        guard.ring.clear();
+        guard.active_file = None;
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        guard.remove_logs(None)
     }
 }
 
+// Rotation owns exactly two paths. Never enumerate a potentially large shared directory.
+const ACTIVE: &str = "schim.log";
+const BACKUP: &str = "schim.log.1";
+const LOG_NAMES: [&str; 2] = [ACTIVE, BACKUP];
+
+fn regular_file(path: &Path) -> std::io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(Some(m)),
+        Ok(_) => Err(std::io::ErrorKind::InvalidInput.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn safe_dir(dir: &Path) -> bool {
+    match fs::symlink_metadata(dir) {
+        Ok(m) => m.is_dir(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+impl LogInner {
+    fn expire(&mut self) {
+        self.last_cleanup = Some(Instant::now());
+        self.remove_logs(Some(Duration::from_secs(
+            u64::from(self.retention_days) * 86400,
+        )));
+    }
+
+    fn remove_logs(&self, retention: Option<Duration>) -> bool {
+        let mut success = safe_dir(&self.log_dir);
+        if success {
+            for name in LOG_NAMES {
+                if name == ACTIVE && self.active_file.is_some() {
+                    continue;
+                }
+                let path = self.log_dir.join(name);
+                match regular_file(&path) {
+                    Ok(Some(meta)) => {
+                        if let Some(limit) = retention
+                            && meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.elapsed().ok())
+                                .is_none_or(|age| age <= limit)
+                        {
+                            continue;
+                        }
+                        if let Err(e) = fs::remove_file(path)
+                            && e.kind() != std::io::ErrorKind::NotFound
+                        {
+                            success = false;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(_) => success = false,
+                }
+            }
+        }
+        if !success {
+            // Tracing would re-enter the hub while its mutex is held.
+            let _ = writeln!(
+                std::io::stderr(),
+                "[WARN] Schim could not clean all log files"
+            );
+        }
+        success
+    }
+}
+
+pub fn disk_usage(dir: &Path) -> u64 {
+    if !safe_dir(dir) {
+        return 0;
+    }
+    LOG_NAMES
+        .into_iter()
+        .filter_map(|name| regular_file(&dir.join(name)).ok().flatten())
+        .fold(0u64, |sum, m| sum.saturating_add(m.len()))
+}
+
 fn write_rotating_line(inner: &mut LogInner, line: &str, max_bytes: u64) {
-    let log_path = inner.log_dir.join("schim.log");
+    if inner
+        .last_cleanup
+        .is_none_or(|last| last.elapsed() >= Duration::from_secs(3600))
+    {
+        inner.expire();
+    }
+    let log_path = inner.log_dir.join(ACTIVE);
     let incoming = line.len() as u64;
 
     let needs_rotate = match &inner.active_file {
         Some((_, size)) => *size + incoming > max_bytes,
-        None => fs::metadata(&log_path)
-            .map(|m| m.len() + incoming > max_bytes)
-            .unwrap_or(false),
+        None => {
+            if !safe_dir(&inner.log_dir) {
+                return;
+            }
+            let Ok(meta) = regular_file(&log_path) else {
+                return;
+            };
+            meta.is_some_and(|m| m.len() + incoming > max_bytes)
+        }
     };
 
     if needs_rotate {
         inner.active_file = None;
-        let backup = inner.log_dir.join("schim.log.1");
-        let _ = fs::rename(&log_path, backup);
+        let backup = inner.log_dir.join(BACKUP);
+        if !safe_dir(&inner.log_dir)
+            || regular_file(&log_path).is_err()
+            || regular_file(&backup).is_err()
+            || fs::rename(&log_path, backup).is_err()
+        {
+            return;
+        }
     }
 
     if inner.active_file.is_none() {
         if fs::create_dir_all(&inner.log_dir).is_err() {
             return;
         }
-        let existing_len = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
+        let Ok(meta) = regular_file(&log_path) else {
+            return;
+        };
+        let existing_len = meta.map_or(0, |m| m.len());
         if let Ok(file) = OpenOptions::new().create(true).append(true).open(&log_path) {
             inner.active_file = Some((file, existing_len));
         }
@@ -298,10 +408,8 @@ pub fn snapshot_entries() -> Vec<LogEntry> {
         .unwrap_or_default()
 }
 
-pub fn clear() {
-    if let Some(hub) = HUB.get() {
-        hub.clear();
-    }
+pub fn clear() -> bool {
+    HUB.get().is_some_and(LogHub::clear)
 }
 
 pub fn format_entries_plain(entries: &[LogEntry]) -> String {
@@ -330,6 +438,7 @@ mod tests {
         let cfg = LogConfig {
             level: LogLevel::Debug,
             file_enabled: false,
+            retention_days: 7,
             max_file_size_kb: 256,
             directory: dir,
         };
@@ -345,12 +454,49 @@ mod tests {
     }
 
     #[test]
+    fn retention_and_clear_only_manage_owned_files() {
+        let dir = std::env::temp_dir().join(format!("schim-clean-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut cfg = LogConfig {
+            directory: dir.clone(),
+            file_enabled: true,
+            ..Default::default()
+        };
+        let hub = LogHub::new(&cfg);
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86400);
+        for name in [ACTIVE, BACKUP, "schim.log.old"] {
+            let file = File::create(dir.join(name)).unwrap();
+            file.set_len(128).unwrap();
+            file.set_modified(old).unwrap();
+        }
+        hub.apply_config(&cfg);
+        assert_eq!(disk_usage(&dir), 256);
+        hub.record(LogLevel::Info, "schim", "live".into());
+        File::open(dir.join(ACTIVE))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        cfg.retention_days = 1;
+        hub.apply_config(&cfg);
+        assert!(dir.join(ACTIVE).exists());
+        assert!(!dir.join(BACKUP).exists());
+        fs::write(dir.join(BACKUP), b"backup").unwrap();
+        assert!(hub.clear());
+        assert_eq!(disk_usage(&dir), 0);
+        assert!(dir.join("schim.log.old").exists());
+        hub.record(LogLevel::Info, "schim", "again".into());
+        assert!(disk_usage(&dir) > 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rotates_log_file_when_exceeding_max_size() {
         let dir = std::env::temp_dir().join(format!("schim-log-test-rot-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let cfg = LogConfig {
             level: LogLevel::Info,
             file_enabled: true,
+            retention_days: 7,
             max_file_size_kb: 1, // test exercises tiny threshold directly via hub
             directory: dir.clone(),
         };

@@ -209,7 +209,7 @@ catalog! {
     settings_status_pref_restart => { zh: "已保存至 config.toml，重启 Schim 后生效", en: "Saved to config.toml — restart Schim to apply" },
     settings_status_dir_updated => { zh: "已更新目录为 {}（已写入 config.toml）", en: "Directory set to {} (saved to config.toml)" },
     settings_status_logs_copied => { zh: "已复制最近日志到剪贴板", en: "Recent logs copied to clipboard" },
-    settings_status_logs_cleared => { zh: "已清空当前日志缓冲与日志文件", en: "Cleared log buffer and log file" },
+    settings_status_logs_cleared => { zh: "已清空日志缓冲和所有日志文件", en: "Cleared log buffer and all log files" },
 
     cat_general => { zh: "通用", en: "General" },
     cat_general_sub => { zh: "语言、菜单栏外观、GPU 功耗、软件更新与配置文件", en: "Language, appearance, GPU power, updates, and config file" },
@@ -372,7 +372,15 @@ catalog! {
 
     btn_open_log => { zh: "打开日志", en: "Open Log" },
     btn_copy_logs => { zh: "复制", en: "Copy" },
-    btn_clear_logs => { zh: "清空", en: "Clear" },
+    btn_clear_logs => { zh: "清除所有日志", en: "Clear All Logs" },
+    btn_confirm_clear_logs => { zh: "确认清除", en: "Confirm Clear" },
+    settings_status_logs_failed => { zh: "未能清除全部日志，请检查目录和权限", en: "Some logs could not be cleared. Check the directory and permissions." },
+    btn_refresh_logs => { zh: "刷新", en: "Refresh" },
+    log_usage => { zh: "日志占用 {}", en: "Log storage {}" },
+    pref_log_retention => { zh: "日志保留时间", en: "Log Retention" },
+    pref_log_retention_desc => { zh: "按最后修改时间清理过期文件，保留正在写入的日志", en: "Delete older files by modification time, keeping the active log" },
+    log_one_day => { zh: "1 天", en: "1 day" },
+    log_days => { zh: "{} 天", en: "{} days" },
     logs_empty => { zh: "当前暂无日志记录", en: "No log entries recorded yet" },
 
     badge_restart_needed => { zh: "需重启", en: "Restart" },
