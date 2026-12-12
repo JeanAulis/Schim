@@ -140,6 +140,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           PRE=()
-          [[ "$GITHUB_REF_NAME" == *-pre ]] && PRE=(--prerelease)
+          [[ "$GITHUB_REF_NAME" == *-pre || "$GITHUB_REF_NAME" == *-rc.* ]] && PRE=(--prerelease)
           gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/SHA256SUMS.txt \
             --verify-tag --generate-notes "${PRE[@]}"
