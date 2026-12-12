@@ -62,6 +62,7 @@ jobs:
       - name: Sign and package
         if: github.event_name == 'push' || inputs.sign
         shell: bash
+        timeout-minutes: 3
         env:
           SIGNING_P12_BASE64: ${{ secrets.SCHIM_SIGNING_P12_BASE64 }}
           SIGNING_P12_PASSWORD: ${{ secrets.SCHIM_SIGNING_P12_PASSWORD }}
@@ -83,7 +84,8 @@ jobs:
           trusted=false
           cleanup() {
             if [[ "$trusted" == true ]]; then
-              sudo -n /usr/bin/security remove-trusted-cert -d "$certificate" || true
+              sudo -n /usr/bin/perl -e 'alarm 15; exec @ARGV' \
+                /usr/bin/security remove-trusted-cert -d "$certificate" || true
             fi
             security delete-keychain "$keychain" || true
             rm -rf "$signing_dir"
@@ -98,7 +100,8 @@ jobs:
           security import "$p12" -f pkcs12 -P "$SIGNING_P12_PASSWORD" -T /usr/bin/codesign -k "$keychain"
           unset SIGNING_P12_BASE64 SIGNING_P12_PASSWORD
           rm -f "$p12"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
 
           security find-certificate -p "$keychain" > "$certificate"
           actual_fingerprint=$(openssl x509 -in "$certificate" -noout -sha1 -fingerprint | cut -d= -f2 | tr -d ':')
@@ -107,8 +110,16 @@ jobs:
             exit 1
           fi
           # 只在这台 GitHub 托管 runner 上为代码签名信任该证书。
-          sudo -n /usr/bin/security add-trusted-cert -d -r trustRoot -p codeSign -k "$keychain" "$certificate"
+          sudo -n /usr/bin/perl -e 'alarm 20; exec @ARGV' \
+            /usr/bin/security add-trusted-cert -d -r trustRoot -p codeSign "$certificate"
           trusted=true
+
+          identities=$(security find-identity -v -p codesigning "$keychain")
+          if [[ "$identities" != *"$fingerprint"* ]]; then
+            security find-identity -p codesigning "$keychain"
+            echo '::error::runner 无法使用导入的 Schim 代码签名身份'
+            exit 1
+          fi
 
           SIGN_IDENTITY="$fingerprint" SIGN_KEYCHAIN="$keychain" \
             bash scripts/package-macos.sh "$VERSION" "$RUNNER_TEMP/schim-app" dist
