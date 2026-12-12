@@ -8,6 +8,7 @@ pub mod ocr;
 pub mod permissions;
 pub mod recorder;
 pub mod tray;
+pub mod updater;
 pub mod window;
 
 pub use capture::{
@@ -23,9 +24,13 @@ pub use permissions::{
 };
 pub use recorder::MacMediaRecorder;
 pub use tray::{MacStatusBar, preferred_languages};
+pub use updater::{
+    current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
+    fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable, schedule_relaunch_app,
+};
 pub use window::{
     MacScrollFrameOverlay, appkit_view_and_window, choose_directory_dialog,
     configure_capture_overlay_window, configure_pin_window, double_click_interval_secs,
-    focus_regular_window, open_file_in_default_app, place_and_configure_pin_window,
-    set_window_top_left_frame,
+    focus_regular_window, open_file_in_default_app, open_url_in_browser,
+    place_and_configure_pin_window, set_window_top_left_frame,
 };

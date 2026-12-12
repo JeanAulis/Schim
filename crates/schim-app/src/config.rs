@@ -54,6 +54,10 @@ pub struct AppConfig {
     pub show_in_dock: bool,
     /// `wgpu` adapter power preference (`"high-performance"` or `"low-power"`).
     pub gpu_power_preference: GpuPowerPreference,
+    /// Silently check GitHub Releases on launch.
+    pub auto_check_updates: bool,
+    /// Include `-pre` / pre-release builds when checking for updates.
+    pub include_prereleases: bool,
     pub default_color: ColorRgba,
     pub stroke_width: f32,
     pub color_format: ColorFormat,
@@ -84,6 +88,8 @@ impl Default for AppConfig {
             theme: ThemeMode::System,
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
+            auto_check_updates: true,
+            include_prereleases: false,
             default_color: ColorRgba::RED,
             stroke_width: 3.0,
             color_format: ColorFormat::Hex,
@@ -203,6 +209,8 @@ mod tests {
         cfg.theme = ThemeMode::Light;
         cfg.show_in_dock = true;
         cfg.gpu_power_preference = GpuPowerPreference::LowPower;
+        cfg.auto_check_updates = false;
+        cfg.include_prereleases = true;
         cfg.default_color = ColorRgba::BLUE;
         cfg.stroke_width = 5.0;
         cfg.color_format = ColorFormat::Oklch;
@@ -223,6 +231,8 @@ mod tests {
         assert_eq!(parsed.theme, ThemeMode::Light);
         assert!(parsed.show_in_dock);
         assert_eq!(parsed.gpu_power_preference, GpuPowerPreference::LowPower);
+        assert!(!parsed.auto_check_updates);
+        assert!(parsed.include_prereleases);
         assert_eq!(parsed.default_color, ColorRgba::BLUE);
         assert!((parsed.stroke_width - 5.0).abs() < f32::EPSILON);
         assert_eq!(parsed.color_format, ColorFormat::Oklch);
@@ -250,6 +260,8 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.theme, ThemeMode::System);
         assert!((parsed.stroke_width - 24.0).abs() < f32::EPSILON);
         assert!(!parsed.show_in_dock);
+        assert!(parsed.auto_check_updates);
+        assert!(!parsed.include_prereleases);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
         assert_eq!(parsed.logging.level, LogLevel::Info);
         assert_eq!(parsed.logging.max_file_size_kb, 512);

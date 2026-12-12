@@ -6,7 +6,7 @@ use schim_core::{
     GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel,
     MP4_FPS_PRESETS, OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS,
     ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
-    ShortcutSlot, ThemeMode,
+    ShortcutSlot, ThemeMode, UpdateStatus, format_bytes,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -315,6 +315,8 @@ pub enum DropdownId {
     Appearance,
     DockVisibility,
     GpuPower,
+    AutoCheckUpdates,
+    UpdateChannel,
     DefaultColor,
     StrokeWidth,
     ColorFormat,
@@ -350,6 +352,10 @@ pub enum SettingsButtonKind {
     ResetAllDefaults,
     OpenConfigFile,
     ReloadFromDisk,
+    CheckForUpdates,
+    InstallUpdate,
+    CancelUpdate,
+    OpenReleasePage,
     OpenLogFile,
     CopyLogs,
     ClearLogs,
@@ -392,6 +398,8 @@ pub struct SettingsValuesView<'a> {
     pub theme: ThemeMode,
     pub show_in_dock: bool,
     pub gpu_power_preference: GpuPowerPreference,
+    pub auto_check_updates: bool,
+    pub include_prereleases: bool,
     pub default_color: ColorRgba,
     pub stroke_width: f32,
     pub color_format: ColorFormat,
@@ -418,6 +426,8 @@ pub struct SettingsPanelView<'a> {
     pub dark: bool,
     pub active_category: SettingsCategory,
     pub values: SettingsValuesView<'a>,
+    pub app_version: &'a str,
+    pub update_status: &'a UpdateStatus,
     pub restart_needed: bool,
     pub dock_restart_pending: bool,
     pub gpu_restart_pending: bool,
@@ -662,9 +672,10 @@ fn draw_sidebar(
         None,
         ui_to_phys,
     );
+    let version_line = format!("macOS · v{}", view.app_version);
     text_engine.draw_styled_text(
         scene,
-        concat!("macOS · v", env!("CARGO_PKG_VERSION")),
+        &version_line,
         PointF::new(18.0, 35.5),
         TextStyle::new(10.5, WEIGHT_REGULAR, pal.text_muted),
         None,
@@ -731,7 +742,9 @@ fn draw_sidebar(
             ui_to_phys,
         );
 
-        if cat == SettingsCategory::General && view.restart_needed {
+        if cat == SettingsCategory::General
+            && (view.restart_needed || view.update_status.available().is_some())
+        {
             let dot = Circle::new(
                 (
                     f64::from(rect.right() - 11.0),
@@ -1065,6 +1078,20 @@ fn draw_general_tab(
 
     y = ry + SECTION_GAP;
 
+    // ── Software Updates Card ────────────────────────────────────────────────
+    y = draw_updates_card(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        x,
+        y,
+        width,
+    ) + SECTION_GAP;
+
     let specs = [
         (
             SettingsButtonKind::OpenConfigFile,
@@ -1144,6 +1171,354 @@ fn draw_general_tab(
     }
 
     row_rect.bottom()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_updates_card(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    triggers: &mut Vec<(DropdownId, RectF)>,
+    ui_to_phys: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> f32 {
+    let t = i18n::t();
+
+    let title = i18n::fill(t.pref_update_version, &[&view.app_version]);
+    let mut is_error_desc = false;
+    let mut show_prerelease_badge = false;
+    let mut progress_fraction: Option<f32> = None;
+
+    // Each button spec is `(clickable_kind, label, is_primary)`.
+    let mut action_btns: Vec<(Option<SettingsButtonKind>, &str, bool)> = Vec::new();
+    let desc: String = match view.update_status {
+        UpdateStatus::Idle => {
+            action_btns.push((
+                Some(SettingsButtonKind::CheckForUpdates),
+                t.btn_check_updates,
+                false,
+            ));
+            t.pref_update_idle_desc.to_string()
+        }
+        UpdateStatus::Checking => {
+            action_btns.push((None, t.btn_checking_updates, false));
+            t.pref_update_checking_desc.to_string()
+        }
+        UpdateStatus::UpToDate { latest_version } => {
+            action_btns.push((
+                Some(SettingsButtonKind::CheckForUpdates),
+                t.btn_check_updates,
+                false,
+            ));
+            match latest_version {
+                Some(latest) if latest != view.app_version => {
+                    i18n::fill(t.pref_update_uptodate_latest_desc, &[latest])
+                }
+                _ => t.pref_update_uptodate_desc.to_string(),
+            }
+        }
+        UpdateStatus::Available(avail) => {
+            show_prerelease_badge = avail.prerelease;
+            if avail.has_downloadable_dmg() {
+                action_btns.push((
+                    Some(SettingsButtonKind::OpenReleasePage),
+                    t.btn_release_notes,
+                    false,
+                ));
+                action_btns.push((
+                    Some(SettingsButtonKind::InstallUpdate),
+                    t.btn_install_update,
+                    true,
+                ));
+                let size_label = format_bytes(avail.dmg_size);
+                i18n::fill(t.pref_update_available_desc, &[&avail.version, &size_label])
+            } else {
+                action_btns.push((
+                    Some(SettingsButtonKind::OpenReleasePage),
+                    t.btn_release_notes,
+                    true,
+                ));
+                i18n::fill(t.pref_update_available_nosize_desc, &[&avail.version])
+            }
+        }
+        UpdateStatus::Downloading {
+            version,
+            downloaded_bytes,
+            total_bytes,
+        } => {
+            action_btns.push((
+                Some(SettingsButtonKind::CancelUpdate),
+                t.btn_cancel_update,
+                false,
+            ));
+            if *total_bytes > 0 {
+                let frac = (*downloaded_bytes as f32 / *total_bytes as f32).clamp(0.0, 1.0);
+                let pct = (frac * 100.0).round() as u32;
+                progress_fraction = Some(frac);
+                let dl = format_bytes(*downloaded_bytes);
+                let tot = format_bytes(*total_bytes);
+                i18n::fill(t.pref_update_downloading_desc, &[version, &pct, &dl, &tot])
+            } else {
+                progress_fraction = Some(0.2);
+                let dl = format_bytes(*downloaded_bytes);
+                i18n::fill(t.pref_update_downloading_unknown_desc, &[version, &dl])
+            }
+        }
+        UpdateStatus::Verifying { version } => {
+            action_btns.push((None, t.btn_installing_update, false));
+            progress_fraction = Some(1.0);
+            i18n::fill(t.pref_update_verifying_desc, &[version])
+        }
+        UpdateStatus::Installing { version } => {
+            action_btns.push((None, t.btn_installing_update, false));
+            progress_fraction = Some(1.0);
+            i18n::fill(t.pref_update_installing_desc, &[version])
+        }
+        UpdateStatus::Failed {
+            message,
+            release_url,
+        } => {
+            is_error_desc = true;
+            if release_url.is_some() {
+                action_btns.push((
+                    Some(SettingsButtonKind::OpenReleasePage),
+                    t.btn_release_notes,
+                    false,
+                ));
+            }
+            action_btns.push((
+                Some(SettingsButtonKind::CheckForUpdates),
+                t.btn_check_updates,
+                false,
+            ));
+            i18n::fill(t.pref_update_failed_desc, &[message])
+        }
+    };
+
+    let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
+    let mut btn_widths = Vec::with_capacity(action_btns.len());
+    let mut total_btns_w = 0.0f32;
+    for (_, label, _) in &action_btns {
+        let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
+        let bw = (tw + 20.0).max(68.0);
+        btn_widths.push(bw);
+        total_btns_w += bw;
+    }
+    total_btns_w += 6.0 * (action_btns.len().saturating_sub(1) as f32);
+
+    let status_desc_max_w = (width - CARD_PAD_X * 2.0 - total_btns_w - 16.0).max(110.0);
+    let extra_progress_h = if progress_fraction.is_some() {
+        11.0
+    } else {
+        0.0
+    };
+    let r1_h = measure_row_text_h(text_engine, &desc, status_desc_max_w) + extra_progress_h;
+
+    let card_dd_w = card_dropdown_width(
+        text_engine,
+        &[DropdownId::AutoCheckUpdates, DropdownId::UpdateChannel],
+        &view.values,
+    );
+    let r2_h = measure_dropdown_row_h(
+        text_engine,
+        t.pref_auto_check_updates_desc,
+        width,
+        card_dd_w,
+    );
+    let r3_h = measure_dropdown_row_h(text_engine, t.pref_update_channel_desc, width, card_dd_w);
+
+    let card_y = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_software_updates,
+        r1_h + r2_h + r3_h,
+    );
+
+    // Row 1: version status + progress bar + action buttons.
+    let row1_rect = RectF::new(x, card_y, width, r1_h);
+    let title_style = TextStyle::new(FONT_ROW_TITLE, WEIGHT_REGULAR, pal.text_primary);
+    let desc_color = if is_error_desc {
+        pal.text_status_err
+    } else {
+        pal.text_muted
+    };
+    let desc_style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, desc_color);
+    let (tw, title_h) = text_engine.measure_styled_text(&title, title_style, None);
+    let (_, desc_h) = text_engine.measure_styled_text(&desc, desc_style, Some(status_desc_max_w));
+
+    let gap = 2.5f32;
+    let block_h = title_h + gap + desc_h + extra_progress_h;
+    let title_x = row1_rect.x + CARD_PAD_X;
+    let title_y = row1_rect.y + (row1_rect.height - block_h) * 0.5;
+
+    text_engine.draw_styled_text(
+        scene,
+        &title,
+        PointF::new(title_x, title_y),
+        title_style,
+        None,
+        ui_to_phys,
+    );
+
+    if show_prerelease_badge {
+        let badge_text = t.badge_prerelease;
+        let badge_style = TextStyle::new(FONT_BADGE, WEIGHT_MEDIUM, pal.badge_pending_fg);
+        let (bw, bh) = text_engine.measure_styled_text(badge_text, badge_style, None);
+        let badge_h = 16.0f32;
+        let badge_w = bw + 10.0;
+        let badge_rect = RectF::new(
+            title_x + tw + 8.0,
+            title_y + (title_h - badge_h) * 0.5,
+            badge_w,
+            badge_h,
+        );
+        let brr = RoundedRect::from_rect(to_kurbo_rect(badge_rect), RADIUS_BADGE);
+        scene.fill(Fill::NonZero, ui_to_phys, pal.badge_pending_bg, None, &brr);
+        text_engine.draw_styled_text(
+            scene,
+            badge_text,
+            PointF::new(badge_rect.x + 5.0, badge_rect.y + (badge_h - bh) * 0.5),
+            badge_style,
+            None,
+            ui_to_phys,
+        );
+    }
+
+    let desc_y = title_y + title_h + gap;
+    text_engine.draw_styled_text(
+        scene,
+        &desc,
+        PointF::new(title_x, desc_y),
+        desc_style,
+        Some(status_desc_max_w),
+        ui_to_phys,
+    );
+
+    if let Some(frac) = progress_fraction {
+        let bar_y = desc_y + desc_h + 6.0;
+        let bar_w = status_desc_max_w.min(280.0);
+        let bar_h = 4.0f32;
+        let track = RoundedRect::new(
+            f64::from(title_x),
+            f64::from(bar_y),
+            f64::from(title_x + bar_w),
+            f64::from(bar_y + bar_h),
+            2.0,
+        );
+        scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &track);
+        let fill_w = (bar_w * frac.clamp(0.0, 1.0)).max(bar_h);
+        let fill_rr = RoundedRect::new(
+            f64::from(title_x),
+            f64::from(bar_y),
+            f64::from(title_x + fill_w.min(bar_w)),
+            f64::from(bar_y + bar_h),
+            2.0,
+        );
+        scene.fill(Fill::NonZero, ui_to_phys, pal.accent_fill, None, &fill_rr);
+    }
+
+    let mut bx = row1_rect.right() - CARD_PAD_X;
+    for (idx, (kind_opt, label, primary)) in action_btns.into_iter().enumerate().rev() {
+        let bw = btn_widths[idx];
+        bx -= bw;
+        let brect = RectF::new(
+            bx,
+            row1_rect.y + (row1_rect.height - CONTROL_H) * 0.5,
+            bw,
+            CONTROL_H,
+        );
+        if let Some(kind) = kind_opt {
+            draw_compact_button(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                ui_to_phys,
+                brect,
+                kind,
+                label,
+                primary,
+                view.hovered_button,
+                Some(layout.body_rect),
+            );
+        } else {
+            // Disabled busy pill (not registered in `layout.buttons`).
+            let rr = RoundedRect::from_rect(to_kurbo_rect(brect), RADIUS_CONTROL);
+            scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &rr);
+            let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted);
+            let (ltw, lth) = text_engine.measure_styled_text(label, style, None);
+            text_engine.draw_styled_text(
+                scene,
+                label,
+                PointF::new(
+                    brect.x + (brect.width - ltw) * 0.5,
+                    brect.y + (brect.height - lth) * 0.5,
+                ),
+                style,
+                None,
+                ui_to_phys,
+            );
+        }
+        bx -= 6.0;
+    }
+
+    // Row 2: auto check on launch.
+    let mut ry = card_y + r1_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, r2_h),
+        card_dd_w,
+        RowText {
+            title: t.pref_auto_check_updates,
+            desc: t.pref_auto_check_updates_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::AutoCheckUpdates,
+        bool_enabled_label(view.values.auto_check_updates),
+        None,
+    );
+    ry += r2_h;
+
+    // Row 3: update channel (stable vs include pre-releases).
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, r3_h),
+        card_dd_w,
+        RowText {
+            title: t.pref_update_channel,
+            desc: t.pref_update_channel_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::UpdateChannel,
+        update_channel_label(view.values.include_prereleases),
+        None,
+    );
+    ry + r3_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2894,6 +3269,22 @@ fn build_dropdown_options(
                 selected: values.gpu_power_preference == pref,
             })
             .collect(),
+        DropdownId::AutoCheckUpdates => [true, false]
+            .into_iter()
+            .map(|enabled| DropdownOption {
+                label: bool_enabled_label(enabled).to_string(),
+                swatch: None,
+                selected: values.auto_check_updates == enabled,
+            })
+            .collect(),
+        DropdownId::UpdateChannel => [false, true]
+            .into_iter()
+            .map(|pre| DropdownOption {
+                label: update_channel_label(pre).to_string(),
+                swatch: None,
+                selected: values.include_prereleases == pre,
+            })
+            .collect(),
         DropdownId::DefaultColor => COLOR_PRESETS
             .into_iter()
             .map(|c| DropdownOption {
@@ -3039,6 +3430,15 @@ fn gpu_power_label(pref: GpuPowerPreference) -> &'static str {
     }
 }
 
+fn update_channel_label(include_prereleases: bool) -> &'static str {
+    let t = i18n::t();
+    if include_prereleases {
+        t.opt_channel_prerelease
+    } else {
+        t.opt_channel_stable
+    }
+}
+
 fn color_name(color: ColorRgba) -> String {
     let t = i18n::t();
     if color == ColorRgba::RED {
@@ -3148,6 +3548,8 @@ mod tests {
             theme: ThemeMode::System,
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
+            auto_check_updates: true,
+            include_prereleases: false,
             default_color: ColorRgba::RED,
             stroke_width: 3.0,
             color_format: ColorFormat::Hex,
@@ -3189,6 +3591,8 @@ mod tests {
                     dark,
                     active_category: cat,
                     values: sample_values(&shortcuts),
+                    app_version: "0.5.0",
+                    update_status: &UpdateStatus::Idle,
                     restart_needed: cat == SettingsCategory::General,
                     dock_restart_pending: cat == SettingsCategory::General,
                     gpu_restart_pending: false,
@@ -3235,6 +3639,8 @@ mod tests {
             dark: false,
             active_category: SettingsCategory::General,
             values: sample_values(&shortcuts),
+            app_version: "0.5.0",
+            update_status: &UpdateStatus::Idle,
             restart_needed: false,
             dock_restart_pending: false,
             gpu_restart_pending: false,
@@ -3270,6 +3676,8 @@ mod tests {
                         dark,
                         active_category: cat,
                         values: sample_values(&shortcuts),
+                        app_version: "0.5.0",
+                        update_status: &UpdateStatus::Idle,
                         restart_needed: cat == SettingsCategory::General,
                         dock_restart_pending: true,
                         gpu_restart_pending: true,
@@ -3326,6 +3734,89 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn renders_all_update_states_with_expected_action_buttons() {
+        use schim_core::AvailableUpdate;
+
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        let states = [
+            (
+                UpdateStatus::Idle,
+                Some(SettingsButtonKind::CheckForUpdates),
+            ),
+            (UpdateStatus::Checking, None),
+            (
+                UpdateStatus::Available(AvailableUpdate {
+                    version: "0.6.0-pre".into(),
+                    tag_name: "v0.6.0-pre".into(),
+                    html_url: "https://github.com/JeanAulis/Schim/releases/tag/v0.6.0-pre".into(),
+                    prerelease: true,
+                    dmg_name: Some("Schim-0.6.0-pre-macos-universal.dmg".into()),
+                    dmg_url: Some("https://example.com/a.dmg".into()),
+                    dmg_size: 8_000_000,
+                    sha256sums_url: Some("https://example.com/SHA256SUMS.txt".into()),
+                    asset_digest_sha256: None,
+                }),
+                Some(SettingsButtonKind::InstallUpdate),
+            ),
+            (
+                UpdateStatus::Downloading {
+                    version: "0.6.0-pre".into(),
+                    downloaded_bytes: 4_000_000,
+                    total_bytes: 8_000_000,
+                },
+                Some(SettingsButtonKind::CancelUpdate),
+            ),
+            (
+                UpdateStatus::Verifying {
+                    version: "0.6.0-pre".into(),
+                },
+                None,
+            ),
+            (
+                UpdateStatus::Failed {
+                    message: "network error".into(),
+                    release_url: Some("https://github.com/JeanAulis/Schim/releases".into()),
+                },
+                Some(SettingsButtonKind::OpenReleasePage),
+            ),
+        ];
+
+        for (status, expected_btn) in &states {
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::General,
+                values: sample_values(&shortcuts),
+                app_version: "0.5.0",
+                update_status: status,
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            if let Some(btn) = expected_btn {
+                assert!(
+                    layout.buttons.iter().any(|(k, _)| k == btn),
+                    "expected button {btn:?} for status {status:?}"
+                );
             }
         }
     }

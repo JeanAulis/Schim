@@ -17,8 +17,11 @@ mod imp {
         MacScreenCapturer as PlatformCapturer, MacScrollFrameOverlay as PlatformScrollFrameOverlay,
         MacStatusBar as PlatformStatusBar, MacVisionOcr as PlatformOcr,
         NativeImeSession as PlatformImeSession, choose_directory_dialog,
-        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
-        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
+        configure_capture_overlay_window, current_app_bundle_path, current_bundle_short_version,
+        download_file_with_progress, fetch_text_url, focus_regular_window,
+        has_screen_capture_permission, install_dmg_into_app_bundle, is_update_target_writable,
+        open_file_in_default_app, open_screen_recording_settings, open_url_in_browser,
+        place_and_configure_pin_window, schedule_relaunch_app,
     };
 }
 
@@ -30,18 +33,22 @@ mod imp {
         StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
         StubRegionCapturer as PlatformRegionCapturer,
         StubScrollFrameOverlay as PlatformScrollFrameOverlay, StubStatusBar as PlatformStatusBar,
-        choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
-        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-        place_and_configure_pin_window,
+        choose_directory_dialog, configure_capture_overlay_window, current_app_bundle_path,
+        current_bundle_short_version, download_file_with_progress, fetch_text_url,
+        focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
+        is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
+        open_url_in_browser, place_and_configure_pin_window, schedule_relaunch_app,
     };
 }
 
 pub use imp::{
     PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
     PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,
-    choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
-    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    place_and_configure_pin_window,
+    choose_directory_dialog, configure_capture_overlay_window, current_app_bundle_path,
+    current_bundle_short_version, download_file_with_progress, fetch_text_url,
+    focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
+    is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
+    open_url_in_browser, place_and_configure_pin_window, schedule_relaunch_app,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX

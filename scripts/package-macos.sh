@@ -42,7 +42,11 @@ PLIST
 plutil -lint "$APP/Contents/Info.plist"
 
 # 没有证书时做 ad-hoc 签名（SIGN_IDENTITY 为空即 "-"）
-codesign --force --sign "${SIGN_IDENTITY:--}" "$APP"
+if [[ -n "${SIGN_KEYCHAIN:-}" ]]; then
+  codesign --force --keychain "$SIGN_KEYCHAIN" --sign "${SIGN_IDENTITY:?指定钥匙串时必须提供签名身份}" "$APP"
+else
+  codesign --force --sign "${SIGN_IDENTITY:--}" "$APP"
+fi
 codesign --verify --strict "$APP"
 
 cp -R "$APP" "$OUT/dmg/"

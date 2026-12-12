@@ -12,6 +12,7 @@ pub mod ocr;
 pub mod scroll_stitch;
 pub mod settings;
 pub mod shortcut;
+pub mod update;
 
 use thiserror::Error;
 
@@ -39,6 +40,11 @@ pub use settings::{
 pub use shortcut::{
     HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,
     ShortcutSlot,
+};
+pub use update::{
+    AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, GITHUB_RELEASES_PAGE_URL, ReleaseAsset,
+    ReleaseCheckResult, ReleaseInfo, Sha256, UpdateParseError, UpdateStatus, evaluate_releases,
+    format_bytes, parse_github_releases_json, parse_sha256sums, sha256_file,
 };
 
 #[derive(Debug, Error)]

@@ -85,6 +85,11 @@ define_class!(
             (self.ivars().on_action)(SystemAction::OpenPreferencesHint);
         }
 
+        #[unsafe(method(onCheckForUpdates:))]
+        fn on_check_for_updates(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().on_action)(SystemAction::CheckForUpdates);
+        }
+
         #[unsafe(method(onQuit:))]
         fn on_quit(&self, _sender: Option<&AnyObject>) {
             (self.ivars().on_action)(SystemAction::Quit);
@@ -113,6 +118,8 @@ pub struct MacStatusBar {
     shortcut_settings_item: Retained<NSMenuItem>,
     reload_config_item: Retained<NSMenuItem>,
     check_permission_item: Retained<NSMenuItem>,
+    check_updates_item: Retained<NSMenuItem>,
+    available_update: Option<String>,
     quit_item: Retained<NSMenuItem>,
 }
 
@@ -165,6 +172,7 @@ impl MacStatusBar {
         let shortcut_settings_item = add_item("", sel!(onOpenShortcutSettings:));
         let reload_config_item = add_item("", sel!(onReloadConfig:));
         let check_permission_item = add_item("", sel!(onPreferencesHint:));
+        let check_updates_item = add_item("", sel!(onCheckForUpdates:));
         let quit_item = add_item("", sel!(onQuit:));
 
         status_item.setMenu(Some(&menu));
@@ -182,6 +190,8 @@ impl MacStatusBar {
             shortcut_settings_item,
             reload_config_item,
             check_permission_item,
+            check_updates_item,
+            available_update: None,
             quit_item,
         };
         tray.update_shortcuts(shortcuts);
@@ -222,7 +232,24 @@ impl MacStatusBar {
         set(&self.shortcut_settings_item, t.tray_shortcut_settings);
         set(&self.reload_config_item, t.tray_reload_config);
         set(&self.check_permission_item, t.tray_check_permission);
+        self.refresh_update_label();
         set(&self.quit_item, t.tray_quit);
+    }
+
+    /// Updates the menu item label to highlight an available update (or reset to "Check for Updates…").
+    pub fn set_update_available(&mut self, version: Option<&str>) {
+        self.available_update = version.map(str::to_string);
+        self.refresh_update_label();
+    }
+
+    fn refresh_update_label(&self) {
+        let t = i18n::t();
+        let label = match &self.available_update {
+            Some(ver) => i18n::fill(t.tray_update_available, &[ver]),
+            None => t.tray_check_updates.to_string(),
+        };
+        self.check_updates_item
+            .setTitle(&NSString::from_str(&label));
     }
 }
 
