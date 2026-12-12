@@ -202,4 +202,5 @@ pub const MP4_FPS_PRESETS: [u32; 3] = [60, 30, 24];
 
 pub const GIF_FPS_PRESETS: [u32; 3] = [10, 15, 20];
 
+pub const LOG_RETENTION_DAYS: [u32; 5] = [1, 3, 7, 14, 30];
 pub const LOG_MAX_KB_PRESETS: [u32; 4] = [256, 512, 1024, 2048];

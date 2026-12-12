@@ -9,6 +9,7 @@ pub mod gesture;
 pub mod history;
 pub mod i18n;
 pub mod ocr;
+pub mod recording;
 pub mod scroll_stitch;
 pub mod settings;
 pub mod shortcut;
@@ -34,8 +35,8 @@ pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
 pub use scroll_stitch::{MAX_STITCH_HEIGHT, ScrollStitcher, StitchOutcome};
 pub use settings::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, GpuPowerPreference, LOG_MAX_KB_PRESETS,
-    LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref, STROKE_WIDTH_PRESETS,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ThemeMode,
+    LOG_RETENTION_DAYS, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref,
+    STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ThemeMode,
 };
 pub use shortcut::{
     HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,

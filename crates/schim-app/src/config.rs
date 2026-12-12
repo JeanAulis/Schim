@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use schim_core::i18n::{self, fill};
 use schim_core::{
     ColorFormat, ColorRgba, GpuPowerPreference, Language, LogLevel, OcrAccuracy,
-    RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, ShortcutConfig, ThemeMode,
+    RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
+    ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
     config_file_path, default_log_dir, default_recording_dir, default_save_dir,
@@ -26,6 +27,7 @@ pub struct BootSnapshot {
 pub struct LogConfig {
     pub level: LogLevel,
     pub file_enabled: bool,
+    pub retention_days: u32,
     pub max_file_size_kb: u32,
     #[serde(default = "default_log_dir")]
     pub directory: PathBuf,
@@ -36,6 +38,7 @@ impl Default for LogConfig {
         Self {
             level: LogLevel::Info,
             file_enabled: true,
+            retention_days: 7,
             max_file_size_kb: 512,
             directory: default_log_dir(),
         }
@@ -77,6 +80,7 @@ pub struct AppConfig {
     #[serde(default = "default_recording_dir")]
     pub recording_directory: PathBuf,
     pub default_recording_format: RecordingFormatPref,
+    pub mp4: schim_core::recording::Mp4Settings,
     pub mp4_fps: u32,
     pub gif_fps: u32,
     pub capture_system_audio: bool,
@@ -107,6 +111,7 @@ impl Default for AppConfig {
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             default_recording_format: RecordingFormatPref::Mp4,
+            mp4: Default::default(),
             mp4_fps: 60,
             gif_fps: 10,
             capture_system_audio: true,
@@ -117,7 +122,54 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum ConfigChange {
+    Reload,
+    Edit,
+    ResetPage(SettingsCategory),
+    ResetAll,
+}
+
 impl AppConfig {
+    pub fn reset_page(&mut self, page: SettingsCategory) {
+        let defaults = Self::default();
+        match page {
+            SettingsCategory::General => {
+                self.language = defaults.language;
+                self.theme = defaults.theme;
+                self.show_in_dock = defaults.show_in_dock;
+                self.gpu_power_preference = defaults.gpu_power_preference;
+                self.auto_check_updates = defaults.auto_check_updates;
+                self.update_check_frequency = defaults.update_check_frequency;
+                self.include_prereleases = defaults.include_prereleases;
+            }
+            SettingsCategory::Capture => {
+                self.default_color = defaults.default_color;
+                self.stroke_width = defaults.stroke_width;
+                self.color_format = defaults.color_format;
+                self.ocr_accuracy = defaults.ocr_accuracy;
+                self.scroll_capture_rate_mode = defaults.scroll_capture_rate_mode;
+                self.scroll_capture_speed = defaults.scroll_capture_speed;
+                self.save_directory = defaults.save_directory;
+            }
+            SettingsCategory::Recording => {
+                self.recording_directory = defaults.recording_directory;
+                self.default_recording_format = defaults.default_recording_format;
+                self.mp4 = defaults.mp4;
+                self.mp4_fps = defaults.mp4_fps;
+                self.gif_fps = defaults.gif_fps;
+                self.capture_system_audio = defaults.capture_system_audio;
+                self.capture_microphone = defaults.capture_microphone;
+            }
+            SettingsCategory::Shortcuts => {
+                self.shortcuts = defaults.shortcuts;
+            }
+            SettingsCategory::Logs => {
+                self.logging = defaults.logging;
+            }
+        }
+    }
+
     pub fn config_path() -> PathBuf {
         config_file_path()
     }
@@ -153,6 +205,9 @@ impl AppConfig {
         }
         self.mp4_fps = self.mp4_fps.clamp(1, 120);
         self.gif_fps = self.gif_fps.clamp(1, 30);
+        if !schim_core::LOG_RETENTION_DAYS.contains(&self.logging.retention_days) {
+            self.logging.retention_days = LogConfig::default().retention_days;
+        }
         self.logging.max_file_size_kb = self.logging.max_file_size_kb.clamp(64, 16384);
         for slot in self.shortcuts.sanitize() {
             tracing::warn!(
@@ -200,6 +255,59 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_resets_are_isolated() {
+        let mut cfg = AppConfig {
+            show_in_dock: true,
+            auto_check_updates: false,
+            update_check_frequency: schim_core::UpdateCheckFrequency::Manual,
+            include_prereleases: true,
+            last_update_check_epoch_secs: Some(123),
+            stroke_width: 8.,
+            gif_fps: 15,
+            ..Default::default()
+        };
+        cfg.logging.file_enabled = false;
+        cfg.shortcuts.capture_copy = cfg.shortcuts.capture_save;
+        let defaults = AppConfig::default();
+        for page in SettingsCategory::ALL {
+            let mut reset = cfg.clone();
+            reset.reset_page(page);
+            assert_eq!(reset.last_update_check_epoch_secs, Some(123));
+            let expected = if page == SettingsCategory::General {
+                &defaults
+            } else {
+                &cfg
+            };
+            assert_eq!(
+                reset.update_check_frequency,
+                expected.update_check_frequency
+            );
+            assert_eq!(reset.auto_check_updates, expected.auto_check_updates);
+            assert_eq!(reset.include_prereleases, expected.include_prereleases);
+            assert_eq!(
+                reset.show_in_dock == defaults.show_in_dock,
+                page == SettingsCategory::General
+            );
+            assert_eq!(
+                reset.stroke_width == defaults.stroke_width,
+                page == SettingsCategory::Capture
+            );
+            assert_eq!(
+                reset.gif_fps == defaults.gif_fps,
+                page == SettingsCategory::Recording
+            );
+            assert_eq!(
+                reset.shortcuts == defaults.shortcuts,
+                page == SettingsCategory::Shortcuts
+            );
+            assert_eq!(
+                reset.logging == defaults.logging,
+                page == SettingsCategory::Logs
+            );
+        }
+    }
     use schim_core::{HotkeyBinding, ShortcutSlot};
 
     #[test]
@@ -225,11 +333,13 @@ mod tests {
         cfg.ocr_accuracy = OcrAccuracy::Fast;
         cfg.default_recording_format = RecordingFormatPref::Gif;
         cfg.mp4_fps = 30;
+        cfg.mp4.quality = schim_core::recording::Quality::High;
         cfg.gif_fps = 15;
         cfg.capture_system_audio = false;
         cfg.capture_microphone = true;
         cfg.logging.level = LogLevel::Debug;
         cfg.logging.file_enabled = false;
+        cfg.logging.retention_days = 14;
         cfg.logging.max_file_size_kb = 1024;
 
         let serialized = toml::to_string_pretty(&cfg).expect("serialize AppConfig");
@@ -247,6 +357,7 @@ mod tests {
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Fast);
         assert_eq!(parsed.default_recording_format, RecordingFormatPref::Gif);
         assert_eq!(parsed.mp4_fps, 30);
+        assert_eq!(parsed.mp4, cfg.mp4);
         assert_eq!(parsed.gif_fps, 15);
         assert!(!parsed.capture_system_audio);
         assert!(parsed.capture_microphone);
@@ -263,6 +374,7 @@ stroke_width = 99.0
 global_capture = "Cmd+Shift+A"
 "#;
         let mut parsed: AppConfig = toml::from_str(legacy).expect("parse legacy config");
+        assert_eq!(parsed.mp4, Default::default());
         parsed.sanitize();
         assert_eq!(parsed.language, Language::ZhHans);
         assert_eq!(parsed.theme, ThemeMode::System);
@@ -272,6 +384,7 @@ global_capture = "Cmd+Shift+A"
         assert!(!parsed.include_prereleases);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
         assert_eq!(parsed.logging.level, LogLevel::Info);
+        assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
         // After-capture actions missing from older files keep today's keys.
         assert_eq!(parsed.shortcuts.capture_copy, "Enter".parse().unwrap());

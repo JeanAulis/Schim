@@ -1,4 +1,4 @@
-//! Native macOS ScreenCaptureKit hardware-accelerated MP4 (H.264) and GIF screen recording.
+//! Native macOS ScreenCaptureKit hardware-accelerated MP4 (H.264/HEVC) and GIF screen recording.
 
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -73,12 +73,36 @@ impl SchimRecordingDelegate {
     }
 }
 
-/// Thread-safe ownership wrapper for active ScreenCaptureKit stream + recording output.
+// Native glue uses CoreMedia types unavailable in the current objc2 features.
+// All arguments are borrowed except the +1 object returned by schim_attach_writer.
+unsafe extern "C" {
+    fn schim_configure_mp4(
+        cfg: *const SCStreamConfiguration,
+        fps: i32,
+        output: *const SCRecordingOutputConfiguration,
+        hevc: bool,
+    ) -> bool;
+    fn schim_attach_writer(
+        stream: *const SCStream,
+        cfg: *const SCStreamConfiguration,
+        output: *const SCRecordingOutputConfiguration,
+        bitrate: u32,
+    ) -> *mut NSObject;
+    fn schim_finish_writer(writer: *const NSObject) -> bool;
+}
+
+enum Mp4Output {
+    System {
+        _recording_output: Retained<SCRecordingOutput>,
+        _delegate: Retained<SchimRecordingDelegate>,
+        events_rx: mpsc::Receiver<RecEvent>,
+    },
+    Manual(Retained<NSObject>),
+}
+
 struct SendMp4Handles {
     stream: Retained<SCStream>,
-    _recording_output: Retained<SCRecordingOutput>,
-    _delegate: Retained<SchimRecordingDelegate>,
-    events_rx: mpsc::Receiver<RecEvent>,
+    output: Mp4Output,
     started_at: Instant,
     output_path: std::path::PathBuf,
 }
@@ -186,11 +210,8 @@ impl MediaRecorder for MacMediaRecorder {
 
 impl MacMediaRecorder {
     fn start_mp4(&mut self, config: RecordingConfig) -> Result<(), PalError> {
-        let (sc_display, filter, stream_cfg) = build_filter_and_config(&config, false)?;
-        let _ = sc_display;
+        let (_, filter, stream_cfg) = build_filter_and_config(&config, false)?;
 
-        let (tx, rx) = mpsc::channel();
-        let delegate = SchimRecordingDelegate::new(tx);
         let rec_cfg = unsafe { SCRecordingOutputConfiguration::new() };
         let path_str = config
             .output_path
@@ -199,14 +220,15 @@ impl MacMediaRecorder {
         let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
         unsafe { rec_cfg.setOutputURL(&url) };
 
-        let rec_output = unsafe {
-            SCRecordingOutput::initWithConfiguration_delegate(
-                SCRecordingOutput::alloc(),
-                &rec_cfg,
-                ProtocolObject::from_ref(&*delegate),
-            )
-        };
-
+        let fps = config.fps.clamp(1, 120);
+        let hevc = config.mp4.codec == schim_core::recording::Codec::Hevc;
+        if !unsafe { schim_configure_mp4(&*stream_cfg, fps as i32, &*rec_cfg, hevc) } {
+            return Err(PalError::RecordingFailed(
+                "MP4 codec unavailable on this Mac".into(),
+            ));
+        }
+        let size = unsafe { (stream_cfg.width() as u32, stream_cfg.height() as u32) };
+        let bitrate = config.mp4.quality.bitrate(size, fps);
         let stream = unsafe {
             SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
@@ -216,9 +238,39 @@ impl MacMediaRecorder {
             )
         };
 
-        unsafe { stream.addRecordingOutput_error(&rec_output) }
-            .map_err(|e| PalError::RecordingFailed(e.localizedDescription().to_string()))?;
+        let output = if bitrate == 0 {
+            let (tx, rx) = mpsc::channel();
+            let delegate = SchimRecordingDelegate::new(tx);
+            let rec_output = unsafe {
+                SCRecordingOutput::initWithConfiguration_delegate(
+                    SCRecordingOutput::alloc(),
+                    &rec_cfg,
+                    ProtocolObject::from_ref(&*delegate),
+                )
+            };
 
+            unsafe { stream.addRecordingOutput_error(&rec_output) }
+                .map_err(|e| PalError::RecordingFailed(e.localizedDescription().to_string()))?;
+
+            Mp4Output::System {
+                _recording_output: rec_output,
+                _delegate: delegate,
+                events_rx: rx,
+            }
+        } else {
+            let writer = unsafe {
+                Retained::from_raw(schim_attach_writer(
+                    &*stream,
+                    &*stream_cfg,
+                    &*rec_cfg,
+                    bitrate,
+                ))
+            }
+            .ok_or_else(|| {
+                PalError::RecordingFailed("Cannot create MP4 writer for selected settings".into())
+            })?;
+            Mp4Output::Manual(writer)
+        };
         let (start_tx, start_rx) = mpsc::channel::<Result<(), String>>();
         let start_block = RcBlock::new(move |err: *mut NSError| {
             if !err.is_null() {
@@ -237,9 +289,7 @@ impl MacMediaRecorder {
 
         self.active = Some(ActiveSession::Mp4(SendMp4Handles {
             stream,
-            _recording_output: rec_output,
-            _delegate: delegate,
-            events_rx: rx,
+            output,
             started_at: Instant::now(),
             output_path: config.output_path,
         }));
@@ -343,17 +393,29 @@ fn stop_mp4(mp4: SendMp4Handles) -> Result<RecordingSummary, PalError> {
         .map_err(|_| PalError::RecordingFailed("timed out stopping SCStream".into()))?
         .map_err(PalError::RecordingFailed)?;
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match mp4.events_rx.recv_timeout(remaining) {
-            Ok(RecEvent::Finished) => break,
-            Ok(RecEvent::Failed(e)) => return Err(PalError::RecordingFailed(e)),
-            Ok(RecEvent::Started) => continue,
-            Err(e) => return Err(PalError::RecordingFailed(format!("MP4 finalization: {e}"))),
+    match mp4.output {
+        Mp4Output::Manual(writer) => {
+            if !unsafe { schim_finish_writer(&*writer) } {
+                return Err(PalError::RecordingFailed(
+                    "MP4 writer failed or timed out".into(),
+                ));
+            }
+        }
+        Mp4Output::System { events_rx, .. } => {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                match events_rx.recv_timeout(remaining) {
+                    Ok(RecEvent::Finished) => break,
+                    Ok(RecEvent::Failed(e)) => return Err(PalError::RecordingFailed(e)),
+                    Ok(RecEvent::Started) => continue,
+                    Err(e) => {
+                        return Err(PalError::RecordingFailed(format!("MP4 finalization: {e}")));
+                    }
+                }
+            }
         }
     }
-
     Ok(RecordingSummary {
         output_path: mp4.output_path,
         duration_ms: mp4.started_at.elapsed().as_millis() as u64,
@@ -392,28 +454,49 @@ fn build_filter_and_config(
         PalError::RecordingFailed("target display not found in SCShareableContent".into())
     })?;
 
-    // Exclude all windows owned by this Schim process (HUD/overlays) from the recording stream.
+    // SharingType::None alone cannot keep the visible recording frame and HUD
+    // out of ScreenCaptureKit. Exclude Schim itself for both MP4 and GIF so
+    // even helper windows opened after this snapshot stay out of the output.
     let self_pid = std::process::id() as i32;
-    let all_windows = unsafe { content.windows() };
-    let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
-    for i in 0..all_windows.count() {
-        let w = all_windows.objectAtIndex(i);
-        let wid = unsafe { w.windowID() };
-        let is_own_pid = unsafe { w.owningApplication() }
-            .map(|app| unsafe { app.processID() } == self_pid)
-            .unwrap_or(false);
-        if is_own_pid || config.excluded_window_ids.contains(&wid) {
-            excluded.push(w);
+    let filter = if config.excluded_window_ids.is_empty() {
+        let apps = unsafe { content.applications() };
+        let app = (0..apps.count())
+            .map(|i| apps.objectAtIndex(i))
+            .find(|app| unsafe { app.processID() } == self_pid)
+            .ok_or_else(|| {
+                PalError::RecordingFailed("cannot exclude Schim from recording".into())
+            })?;
+        unsafe {
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &sc_display,
+                &objc2_foundation::NSArray::from_retained_slice(&[app]),
+                &objc2_foundation::NSArray::new(),
+            )
         }
-    }
-    let excluded_arr = objc2_foundation::NSArray::from_retained_slice(&excluded);
+    } else {
+        // Explicit window exclusions require the window-based initializer.
+        let all_windows = unsafe { content.windows() };
+        let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
+        for i in 0..all_windows.count() {
+            let w = all_windows.objectAtIndex(i);
+            let wid = unsafe { w.windowID() };
+            let is_own_pid = unsafe { w.owningApplication() }
+                .map(|app| unsafe { app.processID() } == self_pid)
+                .unwrap_or(false);
+            if is_own_pid || config.excluded_window_ids.contains(&wid) {
+                excluded.push(w);
+            }
+        }
+        let excluded_arr = objc2_foundation::NSArray::from_retained_slice(&excluded);
 
-    let filter = unsafe {
-        SCContentFilter::initWithDisplay_excludingWindows(
-            SCContentFilter::alloc(),
-            &sc_display,
-            &excluded_arr,
-        )
+        unsafe {
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &sc_display,
+                &excluded_arr,
+            )
+        }
     };
 
     let stream_cfg = unsafe { SCStreamConfiguration::new() };
@@ -438,7 +521,14 @@ fn build_filter_and_config(
         )
     };
 
-    if cap_gif_width && out_w > 720 {
+    if !cap_gif_width {
+        (out_w, out_h) = config.mp4.resolution.size((out_w, out_h));
+        unsafe {
+            stream_cfg.setQueueDepth(
+                schim_core::recording::queue_depth(config.fps.clamp(1, 120)) as isize
+            );
+        }
+    } else if out_w > 720 {
         let ratio = 720.0 / f64::from(out_w);
         out_w = 720;
         out_h = (((f64::from(out_h) * ratio).round() as u32) & !1).max(2);

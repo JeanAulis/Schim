@@ -23,14 +23,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use capture_session::{CaptureIntent, CaptureSession, SessionAction};
-use config::{AppConfig, BootSnapshot};
+use config::{AppConfig, BootSnapshot, ConfigChange};
 use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
     AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, GITHUB_RELEASES_PAGE_URL, PhysicalRect,
-    PointF, RecordingFormatPref, RectF, RgbaFrame, SchimDocument, ShortcutError, ShortcutSlot,
-    StrokeFillStyle, TextStyle, UpdateStatus, i18n,
+    PointF, RecordingFormatPref, RectF, RgbaFrame, SchimDocument, SettingsCategory, ShortcutError,
+    ShortcutSlot, StrokeFillStyle, TextStyle, UpdateStatus, i18n,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
@@ -390,12 +390,19 @@ impl SchimApp {
         self.capture_sessions.clear();
     }
 
+    fn update_pin_menu(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_has_pins(!self.pins.is_empty());
+        }
+    }
+
     fn close_pin(&mut self, window_id: WindowId) {
         if let Some(pin) = self.pins.remove(&window_id)
             && let Some(filters) = &mut self.filters
         {
             filters.release_layer(pin.base_layer_id());
         }
+        self.update_pin_menu();
         self.release_gpu_memory_if_idle();
     }
 
@@ -406,6 +413,7 @@ impl SchimApp {
             }
         }
         self.pins.clear();
+        self.update_pin_menu();
         self.release_gpu_memory_if_idle();
     }
 
@@ -503,6 +511,7 @@ impl SchimApp {
             Ok(pin) => {
                 let wid = pin.window.id();
                 self.pins.insert(wid, pin);
+                self.update_pin_menu();
             }
             Err(e) => tracing::error!(error = %e, "failed to create PinWindow"),
         }
@@ -528,6 +537,7 @@ impl SchimApp {
         };
         let proxy = self.proxy.clone();
         let prefs = RecordingPrefs {
+            mp4: self.config.mp4,
             mp4_fps: self.config.mp4_fps,
             gif_fps: self.config.gif_fps,
             capture_system_audio: self.config.capture_system_audio,
@@ -545,7 +555,12 @@ impl SchimApp {
                 let _ = proxy.send_event(AppUserEvent::TickRecordingHud);
             },
         ) {
-            Ok(rec) => self.recording = Some(rec),
+            Ok(rec) => {
+                self.recording = Some(rec);
+                if let Some(tray) = &self.tray {
+                    tray.set_recording(true, &self.config.shortcuts.global_record);
+                }
+            }
             Err(e) => tracing::error!(error = %e, "failed to start recording"),
         }
     }
@@ -620,6 +635,9 @@ impl SchimApp {
 
     fn stop_recording_session(&mut self) {
         if let Some(rec) = self.recording.take() {
+            if let Some(tray) = &self.tray {
+                tray.set_recording(false, &self.config.shortcuts.global_record);
+            }
             self.spawn_output(rec.finish());
         }
         self.release_gpu_memory_if_idle();
@@ -665,14 +683,21 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
-    fn apply_config(&mut self, mut new_cfg: AppConfig, persist: bool) -> Vec<ShortcutSlot> {
+    fn apply_config(&mut self, mut new_cfg: AppConfig, change: ConfigChange) -> Vec<ShortcutSlot> {
         new_cfg.sanitize();
         let old_lang = self.config.language;
-        let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts;
+        let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts
+            || matches!(
+                change,
+                ConfigChange::ResetAll | ConfigChange::ResetPage(SettingsCategory::Shortcuts)
+            );
         self.config = new_cfg;
         self.config.apply_language();
-        logging::apply_config(&self.config.logging);
-        if persist {
+        logging::apply_config(
+            &self.config.logging,
+            matches!(change, ConfigChange::Edit | ConfigChange::Reload),
+        );
+        if !matches!(change, ConfigChange::Reload) {
             self.config.save_best_effort();
         }
 
@@ -742,7 +767,7 @@ impl SchimApp {
     fn reload_config_from_disk(&mut self) {
         match AppConfig::load_strict() {
             Ok(new_cfg) => {
-                let conflicts = self.apply_config(new_cfg, false);
+                let conflicts = self.apply_config(new_cfg, ConfigChange::Reload);
                 let t = i18n::t();
                 let (msg, is_err) = if conflicts.is_empty() {
                     (t.config_reloaded.to_string(), false)
@@ -1094,6 +1119,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Update(ev) => self.on_update_event(event_loop, *ev),
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
+                    rec.frame.refresh();
                     rec.window.request_redraw();
                 }
             }
@@ -1315,16 +1341,33 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.window.request_redraw();
                     }
                 }
-                SettingsOutcome::ConfigUpdated(new_cfg) => {
+                SettingsOutcome::ConfigUpdated(new_cfg, change) => {
+                    let logging_changed = new_cfg.logging != self.config.logging;
                     let lang_changed = new_cfg.language != self.config.language;
                     let channel_changed =
                         new_cfg.include_prereleases != self.config.include_prereleases;
-                    let conflicts = self.apply_config(new_cfg, true);
-                    tracing::info!("settings updated and saved to config.toml");
+                    let conflicts = self.apply_config(new_cfg, change);
+                    if matches!(change, ConfigChange::Edit) {
+                        tracing::info!("settings updated and saved to config.toml");
+                    }
                     if let Some(sw) = &mut self.settings_win {
                         if lang_changed {
                             sw.refresh_title();
                             sw.set_status(i18n::t().settings_status_pref_saved.to_string(), false);
+                        }
+                        if matches!(change, ConfigChange::ResetAll | ConfigChange::ResetPage(_)) {
+                            let t = i18n::t();
+                            let status = if self.config.needs_restart_since(&self.boot_config) {
+                                t.settings_status_pref_restart
+                            } else if matches!(change, ConfigChange::ResetAll) {
+                                t.settings_status_reset_all
+                            } else {
+                                t.settings_status_reset
+                            };
+                            sw.set_status(status.to_string(), false);
+                        }
+                        if logging_changed {
+                            sw.refresh_usage();
                         }
                         sw.set_os_conflicts(conflicts);
                         sw.refresh_logs_if_needed();
@@ -1338,7 +1381,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     let initial = self.target_dir_ref(target).to_path_buf();
                     if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
                         self.set_target_dir(target, chosen.clone());
-                        let conflicts = self.apply_config(self.config.clone(), true);
+                        let conflicts = self.apply_config(self.config.clone(), ConfigChange::Edit);
                         let msg = i18n::fill(
                             i18n::t().settings_status_dir_updated,
                             &[&pretty_display_path(&chosen)],
@@ -1377,10 +1420,16 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
                 SettingsOutcome::ClearLogsRequested => {
-                    logging::clear();
+                    let success = logging::clear();
                     if let Some(sw) = &mut self.settings_win {
+                        sw.refresh_usage();
                         sw.refresh_logs_if_needed();
-                        sw.set_status(i18n::t().settings_status_logs_cleared.to_string(), false);
+                        let msg = if success {
+                            i18n::t().settings_status_logs_cleared
+                        } else {
+                            i18n::t().settings_status_logs_failed
+                        };
+                        sw.set_status(msg.to_string(), !success);
                     }
                 }
                 SettingsOutcome::ReloadRequested => {

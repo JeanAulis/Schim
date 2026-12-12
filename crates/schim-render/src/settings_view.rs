@@ -324,6 +324,9 @@ pub enum DropdownId {
     ScrollCaptureRateMode,
     ScrollCaptureSpeed,
     DefaultRecordingFormat,
+    Mp4Resolution,
+    Mp4Quality,
+    Mp4Codec,
     Mp4Fps,
     GifFps,
     SystemAudio,
@@ -331,6 +334,7 @@ pub enum DropdownId {
     LogLevel,
     LogToFile,
     LogMaxFileSize,
+    LogRetention,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,7 +352,7 @@ pub enum SettingsButtonKind {
     ChooseDirectory(DirectoryTarget),
     OpenDirectory(DirectoryTarget),
     SlotPill(ShortcutSlot),
-    ResetShortcuts,
+    ResetPageDefaults,
     ResetAllDefaults,
     OpenConfigFile,
     ReloadFromDisk,
@@ -359,6 +363,7 @@ pub enum SettingsButtonKind {
     OpenLogFile,
     CopyLogs,
     ClearLogs,
+    RefreshLogs,
     RestartApp,
     Close,
 }
@@ -409,11 +414,16 @@ pub struct SettingsValuesView<'a> {
     pub save_dir_display: &'a str,
     pub recording_dir_display: &'a str,
     pub default_recording_format: RecordingFormatPref,
+    pub preview_size: (u32, u32),
+    pub mp4: schim_core::recording::Mp4Settings,
     pub mp4_fps: u32,
     pub gif_fps: u32,
     pub capture_system_audio: bool,
     pub capture_microphone: bool,
     pub shortcuts: &'a ShortcutConfig,
+    pub log_bytes: u64,
+    pub pending_confirmation: Option<SettingsButtonKind>,
+    pub retention_days: u32,
     pub log_level: LogLevel,
     pub log_file_enabled: bool,
     pub log_max_file_size_kb: u32,
@@ -483,7 +493,16 @@ pub fn draw_settings_panel(
 
     let main_x = SIDEBAR_W;
     let main_w = (vw - main_x).max(260.0);
-    draw_content_header(scene, text_engine, view, &pal, ui_to_phys, main_x, main_w);
+    draw_content_header(
+        scene,
+        text_engine,
+        view,
+        &pal,
+        &mut layout,
+        ui_to_phys,
+        main_x,
+        main_w,
+    );
 
     let mut body_top = HEADER_H;
     if view.restart_needed {
@@ -766,11 +785,13 @@ fn draw_sidebar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_content_header(
     scene: &mut Scene,
     text_engine: &mut TextEngine,
     view: &SettingsPanelView<'_>,
     pal: &Palette,
+    layout: &mut SettingsLayout,
     ui_to_phys: Affine,
     main_x: f32,
     main_w: f32,
@@ -800,6 +821,40 @@ fn draw_content_header(
         Some((main_w - CONTENT_PAD_X * 2.0).max(160.0)),
         ui_to_phys,
     );
+
+    let mut right = main_x + main_w - CONTENT_PAD_X;
+    let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
+    for (kind, label, confirm) in [
+        (
+            SettingsButtonKind::ResetAllDefaults,
+            t.settings_btn_reset_all,
+            t.settings_confirm_all,
+        ),
+        (
+            SettingsButtonKind::ResetPageDefaults,
+            t.settings_btn_reset_page,
+            t.settings_confirm_page,
+        ),
+    ] {
+        let pending = view.values.pending_confirmation == Some(kind);
+        let label = if pending { confirm } else { label };
+        let width = text_engine.measure_styled_text(label, style, None).0 + 20.0;
+        right -= width;
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            RectF::new(right, 6.0, width, CONTROL_H),
+            kind,
+            label,
+            pending,
+            view.hovered_button,
+            None,
+        );
+        right -= 6.0;
+    }
 
     let sep = Rect::new(
         f64::from(main_x),
@@ -1098,13 +1153,9 @@ fn draw_general_tab(
             t.settings_btn_open_config,
         ),
         (SettingsButtonKind::ReloadFromDisk, t.settings_btn_reload),
-        (
-            SettingsButtonKind::ResetAllDefaults,
-            t.settings_btn_reset_all,
-        ),
     ];
     let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control);
-    let mut btn_widths = [0.0f32; 3];
+    let mut btn_widths = [0.0f32; 2];
     let mut total_btns_w = 0.0f32;
     for (idx, (_, label)) in specs.iter().enumerate() {
         let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
@@ -1808,7 +1859,33 @@ fn draw_recording_tab(
     y = card1_y + dir1_h + dir2_h + SECTION_GAP;
 
     let rec_fmt = recording_format_label(view.values.default_recording_format);
-    let mp4_lbl = format!("{} FPS", view.values.mp4_fps);
+    let v = &view.values;
+    let size = v.mp4.resolution.size(v.preview_size);
+    let rate = v.mp4.quality.bitrate(size, v.mp4_fps);
+    let rate_desc = if rate == 0 {
+        t.pref_mp4_auto.to_owned()
+    } else {
+        format!("≈ {:.1} Mbps", rate as f64 / 1e6)
+    };
+    let buffer_desc = format!("{} × {} · {}", size.0, size.1, t.pref_mp4_buffer);
+    let rows = [
+        (
+            DropdownId::Mp4Resolution,
+            t.pref_mp4_resolution,
+            buffer_desc.as_str(),
+        ),
+        (
+            DropdownId::Mp4Quality,
+            t.pref_mp4_quality,
+            rate_desc.as_str(),
+        ),
+        (
+            DropdownId::Mp4Codec,
+            t.pref_mp4_codec,
+            t.pref_mp4_codec_desc,
+        ),
+        (DropdownId::Mp4Fps, t.pref_mp4_fps, t.pref_mp4_fps_desc),
+    ];
     let gif_lbl = format!("{} FPS", view.values.gif_fps);
     let sys_lbl = bool_enabled_label(view.values.capture_system_audio);
     let mic_lbl = bool_enabled_label(view.values.capture_microphone);
@@ -1817,6 +1894,9 @@ fn draw_recording_tab(
         text_engine,
         &[
             DropdownId::DefaultRecordingFormat,
+            DropdownId::Mp4Resolution,
+            DropdownId::Mp4Quality,
+            DropdownId::Mp4Codec,
             DropdownId::Mp4Fps,
             DropdownId::GifFps,
             DropdownId::SystemAudio,
@@ -1826,7 +1906,15 @@ fn draw_recording_tab(
     );
 
     let r1_h = measure_dropdown_row_h(text_engine, t.pref_rec_format_desc, width, card2_dd_w);
-    let r2_h = measure_dropdown_row_h(text_engine, t.pref_mp4_fps_desc, width, card2_dd_w);
+    let rows = rows.map(|(id, title, desc)| {
+        (
+            id,
+            title,
+            desc,
+            measure_dropdown_row_h(text_engine, desc, width, card2_dd_w),
+        )
+    });
+    let r2_h = rows.iter().map(|row| row.3).sum::<f32>();
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_gif_fps_desc, width, card2_dd_w);
     let r4_h = measure_dropdown_row_h(text_engine, t.pref_sys_audio_desc, width, card2_dd_w);
     let r5_h = measure_dropdown_row_h(text_engine, t.pref_mic_audio_desc, width, card2_dd_w);
@@ -1868,29 +1956,35 @@ fn draw_recording_tab(
     ry += r1_h;
     draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
 
-    draw_dropdown_row(
-        scene,
-        text_engine,
-        view,
-        pal,
-        layout,
-        triggers,
-        ui_to_phys,
-        RectF::new(x, ry, width, r2_h),
-        card2_dd_w,
-        RowText {
-            title: t.pref_mp4_fps,
-            desc: t.pref_mp4_fps_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        DropdownId::Mp4Fps,
-        &mp4_lbl,
-        None,
-    );
-    ry += r2_h;
-    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
-
+    for (id, title, desc, height) in rows {
+        let label = build_dropdown_options(id, v)
+            .into_iter()
+            .find(|opt| opt.selected)
+            .map(|opt| opt.label)
+            .unwrap_or_else(|| format!("{} FPS", v.mp4_fps));
+        draw_dropdown_row(
+            scene,
+            text_engine,
+            view,
+            pal,
+            layout,
+            triggers,
+            ui_to_phys,
+            RectF::new(x, ry, width, height),
+            card2_dd_w,
+            RowText {
+                title,
+                desc,
+                restart_badge: false,
+                restart_pending: false,
+            },
+            id,
+            &label,
+            None,
+        );
+        ry += height;
+        draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    }
     draw_dropdown_row(
         scene,
         text_engine,
@@ -2018,26 +2112,7 @@ fn draw_shortcuts_tab(
         &ShortcutSlot::PIN_AND_PICKER_SLOTS,
     );
 
-    y += 12.0;
-    let label = t.settings_btn_reset_shortcuts;
-    let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control);
-    let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
-    let bw = (tw + 22.0).max(116.0);
-    let btn_rect = RectF::new(x + width - bw, y, bw, CONTROL_H);
-    draw_compact_button(
-        scene,
-        text_engine,
-        pal,
-        layout,
-        ui_to_phys,
-        btn_rect,
-        SettingsButtonKind::ResetShortcuts,
-        label,
-        false,
-        view.hovered_button,
-        Some(layout.body_rect),
-    );
-    btn_rect.bottom()
+    y
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2070,6 +2145,7 @@ fn draw_logs_tab(
             DropdownId::LogLevel,
             DropdownId::LogToFile,
             DropdownId::LogMaxFileSize,
+            DropdownId::LogRetention,
         ],
         &view.values,
     );
@@ -2083,7 +2159,9 @@ fn draw_logs_tab(
         width,
         t.btn_open_log,
     );
-    let card1_h = r1_h + r2_h + r3_h + r4_h;
+    let retention_h =
+        measure_dropdown_row_h(text_engine, t.pref_log_retention_desc, width, card1_dd_w);
+    let card1_h = r1_h + r2_h + r3_h + r4_h + retention_h;
 
     let card1_y = draw_section_card(
         scene,
@@ -2167,6 +2245,29 @@ fn draw_logs_tab(
     ry += r3_h;
     draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
 
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, retention_h),
+        card1_dd_w,
+        RowText {
+            title: t.pref_log_retention,
+            desc: t.pref_log_retention_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::LogRetention,
+        &retention_label(view.values.retention_days),
+        None,
+    );
+    ry += retention_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+
     draw_directory_row(
         scene,
         text_engine,
@@ -2183,6 +2284,24 @@ fn draw_logs_tab(
 
     y = card1_y + card1_h + 16.0;
 
+    let usage = i18n::fill(t.log_usage, &[&usage_label(view.values.log_bytes)]);
+    draw_section_heading(scene, text_engine, pal, ui_to_phys, x, y + 3.0, &usage);
+    let refresh = SettingsButtonKind::RefreshLogs;
+    draw_compact_button(
+        scene,
+        text_engine,
+        pal,
+        layout,
+        ui_to_phys,
+        RectF::new(x + width - 76.0, y - 1.0, 76.0, SMALL_BTN_H),
+        refresh,
+        t.btn_refresh_logs,
+        false,
+        view.hovered_button,
+        Some(layout.body_rect),
+    );
+    y += 32.0;
+
     // Header row for log viewer
     let header_title = i18n::fill(t.sec_log_viewer, &[&view.logs.len()]);
     draw_section_heading(
@@ -2198,7 +2317,14 @@ fn draw_logs_tab(
     let btn_style = TextStyle::new(11.0, WEIGHT_REGULAR, pal.text_control);
     let mut bx = x + width;
     for (kind, label) in [
-        (SettingsButtonKind::ClearLogs, t.btn_clear_logs),
+        (
+            SettingsButtonKind::ClearLogs,
+            if view.values.pending_confirmation == Some(SettingsButtonKind::ClearLogs) {
+                t.btn_confirm_clear_logs
+            } else {
+                t.btn_clear_logs
+            },
+        ),
         (SettingsButtonKind::CopyLogs, t.btn_copy_logs),
     ] {
         let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
@@ -3232,6 +3358,15 @@ fn build_dropdown_options(
     values: &SettingsValuesView<'_>,
 ) -> Vec<DropdownOption> {
     let t = i18n::t();
+    use schim_core::recording::{Codec, PixelFormat, Quality, Resolution, buffer_mb};
+    let option = |label: &str, res: Resolution, fps, selected| {
+        let mb = buffer_mb(res.size(values.preview_size), fps, PixelFormat::Bgra8);
+        DropdownOption {
+            label: format!("{label} · ≈{mb} MB"),
+            swatch: None,
+            selected,
+        }
+    };
     match dd_id {
         DropdownId::Language => Language::ALL
             .into_iter()
@@ -3341,12 +3476,46 @@ fn build_dropdown_options(
                 selected: values.default_recording_format == fmt,
             })
             .collect(),
+        DropdownId::Mp4Resolution => Resolution::ALL
+            .into_iter()
+            .zip([t.mp4_native, "4K", "1440p", "1080p", "720p"])
+            .map(|(value, label)| {
+                option(label, value, values.mp4_fps, values.mp4.resolution == value)
+            })
+            .collect(),
+        DropdownId::Mp4Quality => Quality::ALL
+            .into_iter()
+            .zip([t.mp4_auto, t.mp4_high, t.mp4_medium, t.mp4_low])
+            .map(|(value, label)| {
+                option(
+                    label,
+                    values.mp4.resolution,
+                    values.mp4_fps,
+                    values.mp4.quality == value,
+                )
+            })
+            .collect(),
+        DropdownId::Mp4Codec => Codec::ALL
+            .into_iter()
+            .zip(["H.264", "HEVC"])
+            .map(|(value, label)| {
+                option(
+                    label,
+                    values.mp4.resolution,
+                    values.mp4_fps,
+                    values.mp4.codec == value,
+                )
+            })
+            .collect(),
         DropdownId::Mp4Fps => MP4_FPS_PRESETS
             .into_iter()
-            .map(|fps| DropdownOption {
-                label: format!("{fps} FPS"),
-                swatch: None,
-                selected: values.mp4_fps == fps,
+            .map(|fps| {
+                option(
+                    &format!("{fps} FPS"),
+                    values.mp4.resolution,
+                    fps,
+                    values.mp4_fps == fps,
+                )
             })
             .collect(),
         DropdownId::GifFps => GIF_FPS_PRESETS
@@ -3391,6 +3560,14 @@ fn build_dropdown_options(
                 },
                 swatch: None,
                 selected: values.log_file_enabled == enabled,
+            })
+            .collect(),
+        DropdownId::LogRetention => schim_core::LOG_RETENTION_DAYS
+            .into_iter()
+            .map(|days| DropdownOption {
+                label: retention_label(days),
+                swatch: None,
+                selected: values.retention_days == days,
             })
             .collect(),
         DropdownId::LogMaxFileSize => LOG_MAX_KB_PRESETS
@@ -3531,6 +3708,33 @@ fn log_level_label(level: LogLevel) -> &'static str {
     }
 }
 
+fn retention_label(days: u32) -> String {
+    let t = i18n::t();
+    if days == 1 {
+        t.log_one_day.to_string()
+    } else {
+        i18n::fill(t.log_days, &[&days])
+    }
+}
+
+fn usage_label(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    for unit in ["B", "KB", "MB", "GB", "TB", "PB", "EB"] {
+        if value < 1024.0 {
+            return format!("{} {unit}", format!("{value:.1}").trim_end_matches(".0"));
+        }
+        value /= 1024.0;
+    }
+    unreachable!()
+}
+
+#[test]
+fn log_usage_units() {
+    assert_eq!(usage_label(0), "0 B");
+    assert_eq!(usage_label(131072), "128 KB");
+    assert_eq!(usage_label(3565158), "3.4 MB");
+}
+
 fn log_size_label(kb: u32) -> String {
     if kb >= 1024 && kb.is_multiple_of(1024) {
         format!("{} MB", kb / 1024)
@@ -3560,11 +3764,16 @@ mod tests {
             save_dir_display: "~/Pictures/Schim",
             recording_dir_display: "~/Movies/Schim",
             default_recording_format: RecordingFormatPref::Mp4,
+            preview_size: (1920, 1080),
+            mp4: Default::default(),
             mp4_fps: 60,
             gif_fps: 10,
             capture_system_audio: true,
             capture_microphone: false,
             shortcuts,
+            log_bytes: 0,
+            pending_confirmation: None,
+            retention_days: 7,
             log_level: LogLevel::Info,
             log_file_enabled: true,
             log_max_file_size_kb: 512,
@@ -3694,6 +3903,13 @@ mod tests {
                     };
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
 
+                    for kind in [
+                        SettingsButtonKind::ResetPageDefaults,
+                        SettingsButtonKind::ResetAllDefaults,
+                    ] {
+                        let (_, rect) = layout.buttons.iter().find(|(k, _)| *k == kind).unwrap();
+                        assert_eq!(layout.hit_test(rect.center()), Some(kind));
+                    }
                     let (_, close_rect) = layout
                         .buttons
                         .iter()

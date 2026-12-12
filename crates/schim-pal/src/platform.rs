@@ -16,7 +16,7 @@ mod imp {
         MacMediaRecorder as PlatformRecorder, MacRegionCapturer as PlatformRegionCapturer,
         MacScreenCapturer as PlatformCapturer, MacScrollFrameOverlay as PlatformScrollFrameOverlay,
         MacStatusBar as PlatformStatusBar, MacVisionOcr as PlatformOcr,
-        NativeImeSession as PlatformImeSession, choose_directory_dialog,
+        NativeImeSession as PlatformImeSession, RecordingFrame, choose_directory_dialog,
         configure_capture_overlay_window, current_app_bundle_path, current_bundle_short_version,
         download_file_with_progress, fetch_text_url, focus_regular_window,
         has_screen_capture_permission, install_dmg_into_app_bundle, is_update_target_writable,
@@ -28,10 +28,10 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     pub use crate::stubs::{
-        StubGlobalHotkeys as PlatformGlobalHotkeys, StubImeSession as PlatformImeSession,
-        StubPlatform as PlatformCapturer, StubPlatform as PlatformClipboard,
-        StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
-        StubRegionCapturer as PlatformRegionCapturer,
+        RecordingFrame, StubGlobalHotkeys as PlatformGlobalHotkeys,
+        StubImeSession as PlatformImeSession, StubPlatform as PlatformCapturer,
+        StubPlatform as PlatformClipboard, StubPlatform as PlatformOcr,
+        StubPlatform as PlatformRecorder, StubRegionCapturer as PlatformRegionCapturer,
         StubScrollFrameOverlay as PlatformScrollFrameOverlay, StubStatusBar as PlatformStatusBar,
         choose_directory_dialog, configure_capture_overlay_window, current_app_bundle_path,
         current_bundle_short_version, download_file_with_progress, fetch_text_url,
@@ -44,11 +44,12 @@ mod imp {
 pub use imp::{
     PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
     PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,
-    choose_directory_dialog, configure_capture_overlay_window, current_app_bundle_path,
-    current_bundle_short_version, download_file_with_progress, fetch_text_url,
-    focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
-    is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
-    open_url_in_browser, place_and_configure_pin_window, schedule_relaunch_app,
+    RecordingFrame, choose_directory_dialog, configure_capture_overlay_window,
+    current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
+    fetch_text_url, focus_regular_window, has_screen_capture_permission,
+    install_dmg_into_app_bundle, is_update_target_writable, open_file_in_default_app,
+    open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
+    schedule_relaunch_app,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX
