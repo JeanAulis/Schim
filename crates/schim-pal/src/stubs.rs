@@ -125,6 +125,8 @@ impl StubStatusBar {
     }
 
     pub fn update_shortcuts(&self, _shortcuts: &ShortcutConfig) {}
+
+    pub fn set_update_available(&mut self, _version: Option<&str>) {}
 }
 
 pub struct StubImeSession {
@@ -169,6 +171,8 @@ pub fn focus_regular_window(_window: &impl HasWindowHandle) -> Result<(), PalErr
 
 pub fn open_file_in_default_app(_path: &Path) {}
 
+pub fn open_url_in_browser(_url: &str) {}
+
 pub fn choose_directory_dialog(_initial_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
@@ -187,4 +191,43 @@ impl StubScrollFrameOverlay {
     }
 
     pub fn set_warning(&self, _warning: bool) {}
+}
+
+pub fn current_app_bundle_path() -> Option<PathBuf> {
+    None
+}
+
+pub fn current_bundle_short_version() -> Option<String> {
+    None
+}
+
+pub fn is_update_target_writable(_app_bundle: &Path) -> bool {
+    false
+}
+
+pub fn fetch_text_url(_url: &str, _user_agent: &str, _max_secs: u32) -> Result<String, PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn download_file_with_progress(
+    _url: &str,
+    _dest_path: &Path,
+    _user_agent: &str,
+    _total_bytes: u64,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _on_progress: &dyn Fn(u64, u64),
+) -> Result<bool, PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn install_dmg_into_app_bundle(
+    _dmg_path: &Path,
+    _work_dir: &Path,
+    _target_app: &Path,
+) -> Result<(), PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn schedule_relaunch_app(_app_bundle: &Path) -> Result<(), PalError> {
+    Err(PalError::UnsupportedPlatform)
 }
