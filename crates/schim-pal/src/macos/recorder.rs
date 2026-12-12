@@ -392,28 +392,49 @@ fn build_filter_and_config(
         PalError::RecordingFailed("target display not found in SCShareableContent".into())
     })?;
 
-    // Exclude all windows owned by this Schim process (HUD/overlays) from the recording stream.
+    // SharingType::None alone cannot keep the visible recording frame and HUD
+    // out of ScreenCaptureKit. Exclude Schim itself for both MP4 and GIF so
+    // even helper windows opened after this snapshot stay out of the output.
     let self_pid = std::process::id() as i32;
-    let all_windows = unsafe { content.windows() };
-    let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
-    for i in 0..all_windows.count() {
-        let w = all_windows.objectAtIndex(i);
-        let wid = unsafe { w.windowID() };
-        let is_own_pid = unsafe { w.owningApplication() }
-            .map(|app| unsafe { app.processID() } == self_pid)
-            .unwrap_or(false);
-        if is_own_pid || config.excluded_window_ids.contains(&wid) {
-            excluded.push(w);
+    let filter = if config.excluded_window_ids.is_empty() {
+        let apps = unsafe { content.applications() };
+        let app = (0..apps.count())
+            .map(|i| apps.objectAtIndex(i))
+            .find(|app| unsafe { app.processID() } == self_pid)
+            .ok_or_else(|| {
+                PalError::RecordingFailed("cannot exclude Schim from recording".into())
+            })?;
+        unsafe {
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &sc_display,
+                &objc2_foundation::NSArray::from_retained_slice(&[app]),
+                &objc2_foundation::NSArray::new(),
+            )
         }
-    }
-    let excluded_arr = objc2_foundation::NSArray::from_retained_slice(&excluded);
+    } else {
+        // Explicit window exclusions require the window-based initializer.
+        let all_windows = unsafe { content.windows() };
+        let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
+        for i in 0..all_windows.count() {
+            let w = all_windows.objectAtIndex(i);
+            let wid = unsafe { w.windowID() };
+            let is_own_pid = unsafe { w.owningApplication() }
+                .map(|app| unsafe { app.processID() } == self_pid)
+                .unwrap_or(false);
+            if is_own_pid || config.excluded_window_ids.contains(&wid) {
+                excluded.push(w);
+            }
+        }
+        let excluded_arr = objc2_foundation::NSArray::from_retained_slice(&excluded);
 
-    let filter = unsafe {
-        SCContentFilter::initWithDisplay_excludingWindows(
-            SCContentFilter::alloc(),
-            &sc_display,
-            &excluded_arr,
-        )
+        unsafe {
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &sc_display,
+                &excluded_arr,
+            )
+        }
     };
 
     let stream_cfg = unsafe { SCStreamConfiguration::new() };

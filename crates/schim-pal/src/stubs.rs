@@ -233,3 +233,12 @@ pub fn install_dmg_into_app_bundle(
 pub fn schedule_relaunch_app(_app_bundle: &Path) -> Result<(), PalError> {
     Err(PalError::UnsupportedPlatform)
 }
+
+pub struct RecordingFrame;
+impl RecordingFrame {
+    pub fn open(_: DisplayId, _: Option<LogicalRect>) -> Result<Self, PalError> {
+        Ok(Self)
+    }
+    pub fn set_paused(&self, _: bool) {}
+    pub fn refresh(&self) {}
+}

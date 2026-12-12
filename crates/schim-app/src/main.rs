@@ -1097,6 +1097,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Update(ev) => self.on_update_event(event_loop, *ev),
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
+                    rec.frame.refresh();
                     rec.window.request_redraw();
                 }
             }
