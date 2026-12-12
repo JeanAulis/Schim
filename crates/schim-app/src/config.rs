@@ -59,7 +59,13 @@ pub struct AppConfig {
     pub gpu_power_preference: GpuPowerPreference,
     /// Silently check GitHub Releases on launch.
     pub auto_check_updates: bool,
-    /// Include `-pre` / pre-release builds when checking for updates.
+    /// Automatic update check frequency.
+    #[serde(default)]
+    pub update_check_frequency: schim_core::UpdateCheckFrequency,
+    /// Unix timestamp (seconds) of the last automatic update check.
+    #[serde(default)]
+    pub last_update_check_epoch_secs: Option<u64>,
+    /// Include pre-release builds when checking for updates.
     pub include_prereleases: bool,
     pub default_color: ColorRgba,
     pub stroke_width: f32,
@@ -93,6 +99,8 @@ impl Default for AppConfig {
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             auto_check_updates: true,
+            update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,
+            last_update_check_epoch_secs: None,
             include_prereleases: false,
             default_color: ColorRgba::RED,
             stroke_width: 3.0,
@@ -132,6 +140,7 @@ impl AppConfig {
                 self.show_in_dock = defaults.show_in_dock;
                 self.gpu_power_preference = defaults.gpu_power_preference;
                 self.auto_check_updates = defaults.auto_check_updates;
+                self.update_check_frequency = defaults.update_check_frequency;
                 self.include_prereleases = defaults.include_prereleases;
             }
             SettingsCategory::Capture => {
@@ -251,6 +260,10 @@ mod tests {
     fn page_resets_are_isolated() {
         let mut cfg = AppConfig {
             show_in_dock: true,
+            auto_check_updates: false,
+            update_check_frequency: schim_core::UpdateCheckFrequency::Manual,
+            include_prereleases: true,
+            last_update_check_epoch_secs: Some(123),
             stroke_width: 8.,
             gif_fps: 15,
             ..Default::default()
@@ -261,6 +274,18 @@ mod tests {
         for page in SettingsCategory::ALL {
             let mut reset = cfg.clone();
             reset.reset_page(page);
+            assert_eq!(reset.last_update_check_epoch_secs, Some(123));
+            let expected = if page == SettingsCategory::General {
+                &defaults
+            } else {
+                &cfg
+            };
+            assert_eq!(
+                reset.update_check_frequency,
+                expected.update_check_frequency
+            );
+            assert_eq!(reset.auto_check_updates, expected.auto_check_updates);
+            assert_eq!(reset.include_prereleases, expected.include_prereleases);
             assert_eq!(
                 reset.show_in_dock == defaults.show_in_dock,
                 page == SettingsCategory::General

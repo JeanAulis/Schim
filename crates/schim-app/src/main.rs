@@ -1032,9 +1032,23 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             self.open_or_focus_settings_window(event_loop);
         }
 
-        if self.config.auto_check_updates && !self.startup_update_checked {
+        if !self.startup_update_checked {
             self.startup_update_checked = true;
-            self.start_update_check(true, Some(Duration::from_secs(3)));
+            if let Some(min_interval) = self.config.update_check_frequency.min_interval_secs() {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let due = match self.config.last_update_check_epoch_secs {
+                    None => true,
+                    Some(last) => now_secs.saturating_sub(last) >= min_interval,
+                };
+                if due {
+                    self.config.last_update_check_epoch_secs = Some(now_secs);
+                    self.config.save_best_effort();
+                    self.start_update_check(true, Some(Duration::from_secs(3)));
+                }
+            }
         }
     }
 

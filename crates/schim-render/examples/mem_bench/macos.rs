@@ -61,7 +61,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         theme: ThemeMode::default(),
         show_in_dock: false,
         gpu_power_preference: GpuPowerPreference::default(),
-        auto_check_updates: true,
+        update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,
         include_prereleases: false,
         default_color: ColorRgba::RED,
         stroke_width: 3.0,

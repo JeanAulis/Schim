@@ -9,7 +9,7 @@ use schim_core::{
     GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
     LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
     STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutKey,
-    ShortcutModifiers, ShortcutSlot, ThemeMode, UpdateStatus,
+    ShortcutModifiers, ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -383,7 +383,7 @@ impl SettingsWindow {
                 theme: self.config.theme,
                 show_in_dock: self.config.show_in_dock,
                 gpu_power_preference: self.config.gpu_power_preference,
-                auto_check_updates: self.config.auto_check_updates,
+                update_check_frequency: self.config.update_check_frequency,
                 include_prereleases: self.config.include_prereleases,
                 default_color: self.config.default_color,
                 stroke_width: self.config.stroke_width,
@@ -600,7 +600,10 @@ impl SettingsWindow {
                     return SettingsOutcome::ClearLogsRequested;
                 }
                 let change = if btn == SettingsButtonKind::ResetAllDefaults {
-                    self.config = AppConfig::default();
+                    self.config = AppConfig {
+                        last_update_check_epoch_secs: self.config.last_update_check_epoch_secs,
+                        ..Default::default()
+                    };
                     ConfigChange::ResetAll
                 } else {
                     self.config.reset_page(self.active_category);
@@ -814,14 +817,15 @@ impl SettingsWindow {
                 }
             }
             DropdownId::AutoCheckUpdates => {
-                if let Some(&enabled) = [true, false].get(idx) {
-                    self.config.auto_check_updates = enabled;
+                if let Some(&freq) = UpdateCheckFrequency::ALL.get(idx) {
+                    self.config.update_check_frequency = freq;
+                    self.config.auto_check_updates = freq != UpdateCheckFrequency::Manual;
                 } else {
                     changed = false;
                 }
             }
             DropdownId::UpdateChannel => {
-                if let Some(&pre) = [false, true].get(idx) {
+                if let Some(&pre) = [true, false].get(idx) {
                     self.config.include_prereleases = pre;
                 } else {
                     changed = false;
