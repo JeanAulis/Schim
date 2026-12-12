@@ -25,12 +25,9 @@ jobs:
         run: |
           VERSION=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name=="schim-app") | .version')
-          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" && "$GITHUB_REF_NAME" != "v$VERSION-pre" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $VERSION 不一致（应为 v$VERSION 或 v$VERSION-pre）"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $VERSION 不一致（应为 v$VERSION）"
             exit 1
-          fi
-          if [[ "$GITHUB_REF_NAME" == *-pre ]]; then
-            VERSION="$VERSION-pre"
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
@@ -140,6 +137,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           PRE=()
-          [[ "$GITHUB_REF_NAME" == *-pre || "$GITHUB_REF_NAME" == *-rc.* ]] && PRE=(--prerelease)
+          [[ "$GITHUB_REF_NAME" == *-rc.* ]] && PRE=(--prerelease)
           gh release create "$GITHUB_REF_NAME" dist/*.dmg dist/SHA256SUMS.txt \
             --verify-tag --generate-notes "${PRE[@]}"
