@@ -13,6 +13,7 @@ schim-core.workspace = true
 schim-pal.workspace = true
 schim-render.workspace = true
 schim-gif.workspace = true
+png.workspace = true
 winit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

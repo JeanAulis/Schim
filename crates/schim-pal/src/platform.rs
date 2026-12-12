@@ -3,13 +3,18 @@
 //! `schim-app` imports solely from `schim_pal::platform` and `schim_pal::paths`
 //! so platform backends remain strictly isolated per OS.
 
-use crate::{ClipboardProvider, MediaRecorder, OcrProvider, ScreenCapturer};
+use schim_core::{DisplayId, LogicalRect};
+
+use crate::{
+    ClipboardProvider, MediaRecorder, OcrProvider, PalError, RegionCapturer, ScreenCapturer,
+};
 
 #[cfg(target_os = "macos")]
 mod imp {
     pub use crate::macos::{
         MacClipboard as PlatformClipboard, MacGlobalHotkeys as PlatformGlobalHotkeys,
-        MacMediaRecorder as PlatformRecorder, MacScreenCapturer as PlatformCapturer,
+        MacMediaRecorder as PlatformRecorder, MacRegionCapturer as PlatformRegionCapturer,
+        MacScreenCapturer as PlatformCapturer, MacScrollFrameOverlay as PlatformScrollFrameOverlay,
         MacStatusBar as PlatformStatusBar, MacVisionOcr as PlatformOcr,
         NativeImeSession as PlatformImeSession, choose_directory_dialog,
         configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
@@ -23,17 +28,20 @@ mod imp {
         StubGlobalHotkeys as PlatformGlobalHotkeys, StubImeSession as PlatformImeSession,
         StubPlatform as PlatformCapturer, StubPlatform as PlatformClipboard,
         StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
-        StubStatusBar as PlatformStatusBar, choose_directory_dialog,
-        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
-        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
+        StubRegionCapturer as PlatformRegionCapturer,
+        StubScrollFrameOverlay as PlatformScrollFrameOverlay, StubStatusBar as PlatformStatusBar,
+        choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
+        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+        place_and_configure_pin_window,
     };
 }
 
 pub use imp::{
     PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
-    PlatformRecorder, PlatformStatusBar, choose_directory_dialog, configure_capture_overlay_window,
-    focus_regular_window, has_screen_capture_permission, open_file_in_default_app,
-    open_screen_recording_settings, place_and_configure_pin_window,
+    PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,
+    choose_directory_dialog, configure_capture_overlay_window, focus_regular_window,
+    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+    place_and_configure_pin_window,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX
@@ -99,6 +107,16 @@ pub fn default_ocr() -> Box<dyn OcrProvider> {
 
 pub fn default_recorder() -> Box<dyn MediaRecorder> {
     Box::new(PlatformRecorder::new())
+}
+
+pub fn open_region_capturer(
+    display_id: DisplayId,
+    region_logical: LogicalRect,
+) -> Result<Box<dyn RegionCapturer>, PalError> {
+    Ok(Box::new(PlatformRegionCapturer::open(
+        display_id,
+        region_logical,
+    )?))
 }
 
 /// Formats the current local wall-clock time as `"YYYY-MM-DD HH:MM:SS"` without extra crates.

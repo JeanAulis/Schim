@@ -2,11 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
+use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSColor, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowSharingType, NSWorkspace,
+    NSApplication, NSBackingStoreType, NSColor, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
 };
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use schim_core::LogicalRect;
@@ -186,4 +188,89 @@ pub fn choose_directory_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
 /// in seconds.
 pub fn double_click_interval_secs() -> f64 {
     objc2_app_kit::NSEvent::doubleClickInterval()
+}
+
+/// Zero-GPU-swapchain, transparent, click-through native `NSWindow` border showing the
+/// active scrolling-capture region without stealing focus or appearing in captured frames.
+pub struct MacScrollFrameOverlay {
+    window: Retained<NSWindow>,
+}
+
+impl MacScrollFrameOverlay {
+    pub fn open(global_rect: LogicalRect) -> Result<Self, PalError> {
+        let mtm = MainThreadMarker::new().ok_or_else(|| {
+            PalError::WindowFailed("scroll frame overlay must be created on main thread".into())
+        })?;
+        // Pad outward by border thickness so the stroke frames the region cleanly from outside.
+        let pad = 2.5;
+        let padded = LogicalRect::new(
+            global_rect.x - pad,
+            global_rect.y - pad,
+            global_rect.width + pad * 2.0,
+            global_rect.height + pad * 2.0,
+        );
+
+        let initial_frame = CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(padded.width.max(16.0), padded.height.max(16.0)),
+        );
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                initial_frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe {
+            window.setReleasedWhenClosed(false);
+        }
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(false);
+        window.setIgnoresMouseEvents(true);
+        window.setLevel(1000);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary,
+        );
+        window.setSharingType(NSWindowSharingType::None);
+        set_window_top_left_frame(&window, padded);
+
+        if let Some(view) = window.contentView() {
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                layer.setBorderWidth(2.5);
+                layer.setCornerRadius(3.0);
+                let color = NSColor::colorWithSRGBRed_green_blue_alpha(0.133, 0.773, 0.369, 0.95);
+                layer.setBorderColor(Some(&color.CGColor()));
+            }
+        }
+
+        window.orderFrontRegardless();
+        Ok(Self { window })
+    }
+
+    /// Switches the border color between healthy green and warning amber (e.g. scrolled too fast).
+    pub fn set_warning(&self, warning: bool) {
+        if let Some(view) = self.window.contentView()
+            && let Some(layer) = view.layer()
+        {
+            let color = if warning {
+                NSColor::colorWithSRGBRed_green_blue_alpha(0.961, 0.620, 0.043, 0.98)
+            } else {
+                NSColor::colorWithSRGBRed_green_blue_alpha(0.133, 0.773, 0.369, 0.95)
+            };
+            layer.setBorderColor(Some(&color.CGColor()));
+        }
+    }
+}
+
+impl Drop for MacScrollFrameOverlay {
+    fn drop(&mut self) {
+        self.window.orderOut(None);
+        self.window.close();
+    }
 }

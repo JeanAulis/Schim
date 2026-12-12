@@ -65,6 +65,8 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         stroke_width: 3.0,
         color_format: ColorFormat::Hex,
         ocr_accuracy: OcrAccuracy::default(),
+        scroll_capture_rate_mode: schim_core::ScrollCaptureRateMode::default(),
+        scroll_capture_speed: schim_core::ScrollCaptureSpeed::default(),
         save_dir_display: "~/Pictures/Schim",
         recording_dir_display: "~/Movies/Schim",
         default_recording_format: RecordingFormatPref::default(),
@@ -82,7 +84,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
 
 /// The settings window at its default size on a 2x display, every category (the log page
 /// full of entries, as the app keeps up to 120).
-fn render_settings(gpu: &GpuContext, te: &mut TextEngine) {
+fn render_settings(gpu: &GpuContext, te: &mut TextEngine) -> wgpu::Texture {
     let shortcuts = ShortcutConfig::default();
     let logs: Vec<LogEntry> = (0..120)
         .map(|i| LogEntry {
@@ -97,7 +99,7 @@ fn render_settings(gpu: &GpuContext, te: &mut TextEngine) {
         (SETTINGS_WINDOW_WIDTH * scale) as u32,
         (SETTINGS_WINDOW_HEIGHT * scale) as u32,
     );
-    let _surface = surface_texture(gpu, w, h);
+    let surface = surface_texture(gpu, w, h);
     let mut scene = Scene::new();
     for cat in SettingsCategory::ALL {
         for _ in 0..frames() / 4 {
@@ -127,6 +129,7 @@ fn render_settings(gpu: &GpuContext, te: &mut TextEngine) {
             });
         }
     }
+    surface
 }
 
 fn settle(gpu: &GpuContext) {
@@ -234,11 +237,11 @@ fn frames() -> usize {
 
 pub fn run() {
     report("start");
-    let mut te = TextEngine::new();
 
     // External 2560x1440 @1x + built-in 2560x1600 @2x.
     let displays = [(2560u32, 1440u32, 1.0f32), (2560, 1600, 2.0)];
     for cycle in 1..=3u32 {
+        let mut te = TextEngine::new();
         // The app builds the GPU context for the first window after an idle release.
         let t = Instant::now();
         let gpu = GpuContext::global().expect("GPU");
@@ -336,14 +339,25 @@ pub fn run() {
             (s.sel.width * sf) as u32,
             (s.sel.height * sf) as u32,
         );
-        let _copied =
+        let copied =
             export_document_rgba(&gpu, &mut filters, &mut te, &mut s.doc, Some(&s.layer)).unwrap();
+        drop(copied);
         for other in &sessions {
             filters.release_layer(other.layer.id());
         }
         drop(sessions);
         filters.release_layer(s.layer.id());
-        let Session { frame, mut doc, .. } = s;
+        let Session {
+            frame,
+            layer,
+            mut doc,
+            sel: _,
+            _surface,
+            scene,
+        } = s;
+        drop(scene);
+        drop(layer);
+        drop(_surface);
         drop(frame);
 
         let full = doc.ensure_base_frame().unwrap();
@@ -351,7 +365,7 @@ pub fn run() {
         drop(full);
         let _ = doc.compress_base_frame();
         let (pw, ph) = (pin_layer.width(), pin_layer.height());
-        let _pin_surface = surface_texture(&gpu, pw, ph);
+        let pin_surface = surface_texture(&gpu, pw, ph);
         let mut pin_scene = Scene::new();
         for _ in 0..frames() {
             objc2::rc::autoreleasepool(|_| {
@@ -400,15 +414,18 @@ pub fn run() {
         // ── close the pin, open the settings window ──
         filters.release_layer(pin_layer.id());
         drop(pin_scene);
+        drop(pin_surface);
         drop(pin_layer);
         drop(doc);
-        render_settings(&gpu, &mut te);
+        let settings_surface = render_settings(&gpu, &mut te);
         settle(&gpu);
         report(&format!("cycle {cycle}: settings open"));
         report_scratch(&gpu);
 
         // ── close the settings window: the app is idle again ──
         // Same as the app's release_gpu_memory_if_idle: drop the whole context.
+        drop(settings_surface);
+        drop(te);
         drop(filters);
         let weak = Arc::downgrade(&gpu);
         drop(gpu);

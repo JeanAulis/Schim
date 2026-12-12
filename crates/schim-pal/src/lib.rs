@@ -46,11 +46,30 @@ pub struct CapturedDisplayFrame {
 pub trait ScreenCapturer: Send + Sync {
     fn displays(&self) -> Result<MonitorTopology, PalError>;
     fn capture_all_displays(&self) -> Result<Vec<CapturedDisplayFrame>, PalError>;
+    fn capture_displays(
+        &self,
+        _topology: &MonitorTopology,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        self.capture_all_displays()
+    }
     fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError>;
+}
+
+/// Reusable low-overhead capturer locked onto a single logical region of one display,
+/// excluding Schim's own overlay/HUD windows. Used by scrolling ("long") screenshots so
+/// repeated captures never allocate full-display buffers.
+pub trait RegionCapturer: Send {
+    fn capture_frame(&self) -> Result<RgbaFrame, PalError>;
+    fn dimensions(&self) -> (u32, u32);
+    fn scale_factor(&self) -> f32;
 }
 
 /// Cross-platform clipboard contract.
 pub trait ClipboardProvider: Send + Sync {
+    /// Backend change counter, used to avoid replacing newer clipboard contents.
+    fn change_count(&self) -> Option<isize> {
+        None
+    }
     fn copy_text(&self, text: &str) -> Result<(), PalError>;
     fn copy_png_bytes(&self, png_bytes: &[u8]) -> Result<(), PalError>;
     fn copy_rgba_frame(&self, frame: &RgbaFrame) -> Result<(), PalError>;

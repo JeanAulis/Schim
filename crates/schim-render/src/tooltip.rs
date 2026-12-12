@@ -76,6 +76,10 @@ pub fn toolbar_tooltip(
         ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_macos()),
         ToolbarButtonKind::RecordMp4 => t.tip_record_mp4.to_owned(),
         ToolbarButtonKind::RecordGif => t.tip_record_gif.to_owned(),
+        ToolbarButtonKind::ScrollCapture => with_key(
+            t.tip_scroll_capture,
+            &shortcuts.capture_scroll.display_macos(),
+        ),
         // On the capture toolbar these three follow the user's after-capture shortcuts.
         ToolbarButtonKind::Save => match surface {
             ToolbarSurface::Capture => {

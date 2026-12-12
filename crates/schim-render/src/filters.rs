@@ -24,7 +24,9 @@ struct MosaicParams {
     block_size: u32,
     origin_x: u32,
     origin_y: u32,
-    _pad: [u32; 3],
+    start_x: u32,
+    start_y: u32,
+    _pad: u32,
 }
 
 #[repr(C)]
@@ -33,10 +35,54 @@ struct BlurParams {
     width: u32,
     height: u32,
     offset: f32,
-    _pad: f32,
+    start_x: u32,
+    start_y: u32,
+    _pad: [u32; 3],
 }
 
-/// One full-layer filter output, keyed by the base layer it was computed from.
+/// Layer-local work area. Grow in blocks so a brush can move without reallocating every frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WorkArea {
+    x: u32,
+    y: u32,
+    right: u32,
+    bottom: u32,
+}
+
+impl WorkArea {
+    fn for_node([x, y, w, h]: [u32; 4], layer: &BaseLayer, pass: PassKey) -> Self {
+        const BLOCK: u32 = 512;
+        // Four bilinear blur passes reach at most 1 + 7 + 13 + 19 pixels.
+        // Mosaic samples directly from the full input layer.
+        let pad = if matches!(pass, PassKey::Blur { .. }) {
+            40
+        } else {
+            0
+        };
+        Self {
+            x: x.saturating_sub(pad) / BLOCK * BLOCK,
+            y: y.saturating_sub(pad) / BLOCK * BLOCK,
+            right: ((x + w + pad).div_ceil(BLOCK) * BLOCK).min(layer.width()),
+            bottom: ((y + h + pad).div_ceil(BLOCK) * BLOCK).min(layer.height()),
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            x: self.x.min(other.x),
+            y: self.y.min(other.y),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
+struct CachedPass {
+    area: WorkArea,
+    texture: wgpu::Texture,
+}
+
+/// One shared filter output per layer and parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PassKey {
     Mosaic { layer: u64, block_size: u32 },
@@ -54,6 +100,7 @@ impl PassKey {
 /// A vello image aliasing `rect` (layer pixels: x, y, w, h) of a pass texture.
 struct NodeImage {
     pass: PassKey,
+    area: WorkArea,
     rect: [u32; 4],
     image: ImageData,
 }
@@ -66,7 +113,7 @@ pub struct FilterPipelineCache {
     blur_pipeline: wgpu::ComputePipeline,
     blur_bgl: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
-    passes: HashMap<PassKey, wgpu::Texture>,
+    passes: HashMap<PassKey, CachedPass>,
     nodes: HashMap<(u64, NodeId), NodeImage>,
 }
 
@@ -218,7 +265,7 @@ impl FilterPipelineCache {
         self.release_where(|layer| layer == layer_id);
     }
 
-    /// Number of cached full-layer filter passes (for diagnostics and tests).
+    /// Number of cached filter passes (for diagnostics and tests).
     pub fn cached_pass_count(&self) -> usize {
         self.passes.len()
     }
@@ -254,7 +301,8 @@ impl FilterPipelineCache {
         let scale = layer.scale_factor().max(0.1);
         let mut resolved = ResolvedFilters::default();
         let mut live_nodes = HashSet::new();
-        let mut live_passes = HashSet::new();
+        let mut live_passes = HashMap::new();
+        let mut regions = Vec::new();
 
         for node in &doc.annotations {
             let pass = match node {
@@ -271,23 +319,40 @@ impl FilterPipelineCache {
             let Some(rect) = node_rect_in_layer(node, layer) else {
                 continue;
             };
-            if !self.passes.contains_key(&pass) {
-                let texture = match pass {
-                    PassKey::Mosaic { block_size, .. } => self.run_mosaic_pass(layer, block_size),
-                    PassKey::Blur { sigma_tenths, .. } => {
-                        self.run_kawase_blur_pass(layer, sigma_tenths as f32 / 10.0)
-                    }
-                };
-                self.passes.insert(pass, texture);
-            }
-            live_passes.insert(pass);
+            let area = WorkArea::for_node(rect, layer, pass);
+            live_passes
+                .entry(pass)
+                .and_modify(|a: &mut WorkArea| *a = a.union(area))
+                .or_insert(area);
+            regions.push((node.id(), pass, rect));
+        }
 
-            let key = (layer_id, node.id());
+        for (&pass, &required) in &live_passes {
+            let mut area = required;
+            if let Some(cached) = self.passes.get(&pass) {
+                area = area.union(cached.area);
+                if area == cached.area {
+                    continue;
+                }
+            }
+            let texture = match pass {
+                PassKey::Mosaic { block_size, .. } => self.run_mosaic_pass(layer, block_size, area),
+                PassKey::Blur { sigma_tenths, .. } => {
+                    self.run_kawase_blur_pass(layer, sigma_tenths as f32 / 10.0, area)
+                }
+            };
+            self.passes.insert(pass, CachedPass { area, texture });
+        }
+
+        for (id, pass, rect) in regions {
+            let cached = &self.passes[&pass];
+            let area = cached.area;
+            let key = (layer_id, id);
             live_nodes.insert(key);
             let reusable = self
                 .nodes
                 .get(&key)
-                .is_some_and(|n| n.pass == pass && n.rect == rect);
+                .is_some_and(|n| n.pass == pass && n.rect == rect && n.area == area);
             if !reusable {
                 let image = ImageData {
                     data: Blob::new(Arc::new([0u8; 0])),
@@ -296,7 +361,7 @@ impl FilterPipelineCache {
                     width: rect[2],
                     height: rect[3],
                 };
-                let texture = self.passes[&pass].clone();
+                let texture = cached.texture.clone();
                 let mut renderer = self
                     .gpu
                     .renderer
@@ -311,20 +376,28 @@ impl FilterPipelineCache {
                         texture,
                         mip_level: 0,
                         origin: wgpu::Origin3d {
-                            x: rect[0],
-                            y: rect[1],
+                            x: rect[0] - area.x,
+                            y: rect[1] - area.y,
                             z: 0,
                         },
                         aspect: wgpu::TextureAspect::All,
                     }),
                 );
-                self.nodes.insert(key, NodeImage { pass, rect, image });
+                self.nodes.insert(
+                    key,
+                    NodeImage {
+                        pass,
+                        rect,
+                        area,
+                        image,
+                    },
+                );
             }
 
             let node_image = &self.nodes[&key];
             let (ox, oy) = layer.origin();
             resolved.nodes.insert(
-                node.id(),
+                id,
                 FilterImage {
                     brush: ImageBrush::new(node_image.image.clone()),
                     origin_phys: ((ox + rect[0]) as f32, (oy + rect[1]) as f32),
@@ -352,7 +425,7 @@ impl FilterPipelineCache {
             }
         }
         self.passes
-            .retain(|key, _| key.layer() != layer_id || live_passes.contains(key));
+            .retain(|key, _| key.layer() != layer_id || live_passes.contains_key(key));
 
         Ok(resolved)
     }
@@ -376,8 +449,8 @@ impl FilterPipelineCache {
         })
     }
 
-    fn run_mosaic_pass(&self, layer: &BaseLayer, block_size: u32) -> wgpu::Texture {
-        let (w, h) = (layer.width(), layer.height());
+    fn run_mosaic_pass(&self, layer: &BaseLayer, block_size: u32, area: WorkArea) -> wgpu::Texture {
+        let (w, h) = (area.right - area.x, area.bottom - area.y);
         let dst = self.create_pass_texture(w, h);
         let dst_view = dst.create_view(&wgpu::TextureViewDescriptor::default());
         let (origin_x, origin_y) = layer.origin();
@@ -387,7 +460,9 @@ impl FilterPipelineCache {
             block_size,
             origin_x,
             origin_y,
-            _pad: [0; 3],
+            start_x: area.x,
+            start_y: area.y,
+            _pad: 0,
         };
         let ubo = self.uniform_buffer(bytemuck::bytes_of(&params));
         let bg = self
@@ -430,8 +505,8 @@ impl FilterPipelineCache {
         dst
     }
 
-    fn run_kawase_blur_pass(&self, layer: &BaseLayer, sigma: f32) -> wgpu::Texture {
-        let (w, h) = (layer.width(), layer.height());
+    fn run_kawase_blur_pass(&self, layer: &BaseLayer, sigma: f32, area: WorkArea) -> wgpu::Texture {
+        let (w, h) = (area.right - area.x, area.bottom - area.y);
         let ping = self.create_pass_texture(w, h);
         let pong = self.create_pass_texture(w, h);
 
@@ -457,7 +532,9 @@ impl FilterPipelineCache {
                 width: w,
                 height: h,
                 offset,
-                _pad: 0.0,
+                start_x: if offset == 0.0 { area.x } else { 0 },
+                start_y: if offset == 0.0 { area.y } else { 0 },
+                _pad: [0; 3],
             };
             let ubo = self.uniform_buffer(bytemuck::bytes_of(&params));
             let bg = self

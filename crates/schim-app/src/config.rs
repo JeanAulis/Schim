@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use schim_core::i18n::{self, fill};
 use schim_core::{
     ColorFormat, ColorRgba, GpuPowerPreference, Language, LogLevel, OcrAccuracy,
-    RecordingFormatPref, ShortcutConfig, ThemeMode,
+    RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
     config_file_path, default_log_dir, default_recording_dir, default_save_dir,
@@ -58,6 +58,10 @@ pub struct AppConfig {
     pub stroke_width: f32,
     pub color_format: ColorFormat,
     pub ocr_accuracy: OcrAccuracy,
+    #[serde(default)]
+    pub scroll_capture_rate_mode: ScrollCaptureRateMode,
+    #[serde(default)]
+    pub scroll_capture_speed: ScrollCaptureSpeed,
     #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
@@ -84,6 +88,8 @@ impl Default for AppConfig {
             stroke_width: 3.0,
             color_format: ColorFormat::Hex,
             ocr_accuracy: OcrAccuracy::Accurate,
+            scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
+            scroll_capture_speed: ScrollCaptureSpeed::Standard,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             default_recording_format: RecordingFormatPref::Mp4,

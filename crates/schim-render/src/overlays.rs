@@ -404,3 +404,205 @@ pub fn draw_recording_hud(
 
     HudLayout { buttons }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollHudButtonKind {
+    Save,
+    Copy,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScrollHudLayout {
+    pub buttons: Vec<(ScrollHudButtonKind, RectF)>,
+    /// Logical rectangle reserved for the live stitched preview thumbnail (rendered via `BaseDraw`).
+    pub preview_rect: RectF,
+}
+
+impl ScrollHudLayout {
+    pub fn hit_test(&self, pt: PointF) -> Option<ScrollHudButtonKind> {
+        self.buttons
+            .iter()
+            .find(|(_, r)| r.contains(pt))
+            .map(|(k, _)| *k)
+    }
+}
+
+pub struct ScrollHudView {
+    pub viewport_logical: (f32, f32),
+    pub scale_factor: f32,
+    pub stitched_width: u32,
+    pub stitched_height: u32,
+    pub frame_count: u32,
+    pub preview_aspect: Option<f32>,
+    pub warning_too_fast: bool,
+}
+
+/// Renders the compact floating side panel shown while manually scrolling for a long screenshot:
+/// status header + transparent cutout for the live preview `BaseDraw` + Save/Copy/Cancel buttons.
+pub fn draw_scroll_capture_hud(
+    scene: &mut Scene,
+    view: &ScrollHudView,
+    text_engine: &mut TextEngine,
+) -> ScrollHudLayout {
+    scene.reset();
+    let (vw, vh) = view.viewport_logical;
+    let ui_to_phys = Affine::scale(f64::from(view.scale_factor.max(0.1)));
+
+    let pad = 8.0;
+    let header_h = 34.0;
+    let footer_h = 44.0;
+    let preview_rect = RectF::new(
+        pad,
+        header_h,
+        (vw - pad * 2.0).max(40.0),
+        (vh - header_h - footer_h).max(40.0),
+    );
+
+    let panel_bg = Color::from_rgba8(24, 24, 27, 242);
+    if let Some(aspect) = view.preview_aspect {
+        // Leave `preview_rect` transparent so the `BaseDraw` thumbnail behind the scene shows
+        // through cleanly without alpha haze.
+        let top = RectF::new(0.0, 0.0, vw, preview_rect.y);
+        // Close the cutout at the actual image edge while the thumbnail is short.
+        let visible_h = (preview_rect.width / aspect).min(preview_rect.height);
+        let bottom_y = preview_rect.y + visible_h;
+        let bottom = RectF::new(0.0, bottom_y, vw, vh - bottom_y);
+        let left = RectF::new(0.0, preview_rect.y, preview_rect.x, visible_h);
+        let right = RectF::new(
+            preview_rect.right(),
+            preview_rect.y,
+            vw - preview_rect.right(),
+            visible_h,
+        );
+        for strip in [top, bottom, left, right] {
+            scene.fill(
+                Fill::NonZero,
+                ui_to_phys,
+                panel_bg,
+                None,
+                &to_kurbo_rect(strip),
+            );
+        }
+    } else {
+        let bg = RoundedRect::new(1.0, 1.0, f64::from(vw - 1.0), f64::from(vh - 1.0), 10.0);
+        scene.fill(Fill::NonZero, ui_to_phys, panel_bg, None, &bg);
+        let placeholder = RoundedRect::from_rect(to_kurbo_rect(preview_rect), 6.0);
+        scene.fill(
+            Fill::NonZero,
+            ui_to_phys,
+            Color::from_rgba8(39, 39, 42, 220),
+            None,
+            &placeholder,
+        );
+    }
+
+    // Outer frame + preview inner hairline border.
+    let outer = RoundedRect::new(0.75, 0.75, f64::from(vw - 0.75), f64::from(vh - 0.75), 10.0);
+    scene.stroke(
+        &Stroke::new(1.2),
+        ui_to_phys,
+        Color::from_rgba8(255, 255, 255, 48),
+        None,
+        &outer,
+    );
+    let preview_border = to_kurbo_rect(preview_rect);
+    scene.stroke(
+        &Stroke::new(1.0),
+        ui_to_phys,
+        Color::from_rgba8(255, 255, 255, 42),
+        None,
+        &preview_border,
+    );
+
+    let dot_color = if view.warning_too_fast {
+        Color::from_rgba8(245, 158, 11, 255)
+    } else {
+        Color::from_rgba8(34, 197, 94, 255)
+    };
+    let dot = Circle::new((16.0, f64::from(header_h * 0.5)), 4.5);
+    scene.fill(Fill::NonZero, ui_to_phys, dot_color, None, &dot);
+
+    let t = i18n::t();
+    let status = if view.warning_too_fast {
+        t.scroll_hud_nomatch.to_string()
+    } else if view.frame_count <= 1 {
+        t.scroll_hud_hint.to_string()
+    } else {
+        i18n::fill(
+            t.scroll_hud_status,
+            &[
+                &view.stitched_width,
+                &view.stitched_height,
+                &view.frame_count,
+            ],
+        )
+    };
+    let status_color = if view.warning_too_fast {
+        ColorRgba::rgb(251, 191, 36)
+    } else {
+        ColorRgba::WHITE
+    };
+    text_engine.draw_text(
+        scene,
+        &status,
+        PointF::new(26.0, header_h * 0.5 - 7.5),
+        11.5,
+        status_color,
+        Some(vw - 34.0),
+        ui_to_phys,
+    );
+
+    let mut buttons = Vec::new();
+    let btn_h = 28.0;
+    let btn_y = vh - footer_h + (footer_h - btn_h) * 0.5;
+    let gap = 6.0;
+    let inner_w = vw - pad * 2.0;
+    let btn_w = ((inner_w - gap * 2.0) / 3.0).max(44.0);
+
+    let save_rect = RectF::new(pad, btn_y, btn_w, btn_h);
+    let copy_rect = RectF::new(save_rect.right() + gap, btn_y, btn_w, btn_h);
+    let cancel_rect = RectF::new(copy_rect.right() + gap, btn_y, btn_w, btn_h);
+
+    let specs = [
+        (
+            ScrollHudButtonKind::Save,
+            save_rect,
+            t.scroll_hud_save,
+            Color::from_rgba8(63, 63, 70, 235),
+        ),
+        (
+            ScrollHudButtonKind::Copy,
+            copy_rect,
+            t.scroll_hud_copy,
+            Color::from_rgba8(37, 99, 235, 240),
+        ),
+        (
+            ScrollHudButtonKind::Cancel,
+            cancel_rect,
+            t.scroll_hud_cancel,
+            Color::from_rgba8(63, 63, 70, 235),
+        ),
+    ];
+
+    for (kind, rect, label, fill) in specs {
+        let rr = RoundedRect::from_rect(to_kurbo_rect(rect), 6.0);
+        scene.fill(Fill::NonZero, ui_to_phys, fill, None, &rr);
+        let (tw, _) = text_engine.measure_text(label, 11.5, None);
+        text_engine.draw_text(
+            scene,
+            label,
+            PointF::new(rect.x + (rect.width - tw) * 0.5, rect.y + 6.5),
+            11.5,
+            ColorRgba::WHITE,
+            None,
+            ui_to_phys,
+        );
+        buttons.push((kind, rect));
+    }
+
+    ScrollHudLayout {
+        buttons,
+        preview_rect,
+    }
+}

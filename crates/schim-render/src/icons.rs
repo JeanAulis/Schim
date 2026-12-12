@@ -37,6 +37,7 @@ pub(crate) enum Icon {
     Ocr,
     Video,
     Gif,
+    ScrollCapture,
     Save,
     Clipboard,
     Check,
@@ -241,6 +242,17 @@ impl Icon {
                     ]
                 }
             }
+            Self::ScrollCapture => {
+                const {
+                    &[
+                        ghost_line(
+                            "M6 4 H18 A2 2 0 0 1 20 6 V14 A2 2 0 0 1 18 16 H6 \
+                             A2 2 0 0 1 4 14 V6 A2 2 0 0 1 6 4 Z",
+                        ),
+                        line("M12 8 V19.5 M8.5 16 L12 19.5 L15.5 16"),
+                    ]
+                }
+            }
             Self::Save => {
                 const {
                     &[line(
@@ -365,7 +377,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 31] = [
+    const ALL: [Icon; 32] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -384,6 +396,7 @@ mod tests {
         Icon::Ocr,
         Icon::Video,
         Icon::Gif,
+        Icon::ScrollCapture,
         Icon::Save,
         Icon::Clipboard,
         Icon::Check,

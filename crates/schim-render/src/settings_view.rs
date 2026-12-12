@@ -5,7 +5,8 @@ use schim_core::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, GIF_FPS_PRESETS,
     GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel,
     MP4_FPS_PRESETS, OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS,
-    SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
+    ShortcutSlot, ThemeMode,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -318,6 +319,8 @@ pub enum DropdownId {
     StrokeWidth,
     ColorFormat,
     OcrAccuracy,
+    ScrollCaptureRateMode,
+    ScrollCaptureSpeed,
     DefaultRecordingFormat,
     Mp4Fps,
     GifFps,
@@ -393,6 +396,8 @@ pub struct SettingsValuesView<'a> {
     pub stroke_width: f32,
     pub color_format: ColorFormat,
     pub ocr_accuracy: OcrAccuracy,
+    pub scroll_capture_rate_mode: ScrollCaptureRateMode,
+    pub scroll_capture_speed: ScrollCaptureSpeed,
     pub save_dir_display: &'a str,
     pub recording_dir_display: &'a str,
     pub default_recording_format: RecordingFormatPref,
@@ -1288,7 +1293,77 @@ fn draw_capture_tab(
         None,
     );
 
-    card2_y + r3_h + r4_h
+    y = card2_y + r3_h + r4_h + SECTION_GAP;
+
+    let scroll_mode_lbl = scroll_rate_mode_label(view.values.scroll_capture_rate_mode);
+    let scroll_speed_lbl = scroll_speed_label(view.values.scroll_capture_speed);
+    let card3_dd_w = card_dropdown_width(
+        text_engine,
+        &[
+            DropdownId::ScrollCaptureRateMode,
+            DropdownId::ScrollCaptureSpeed,
+        ],
+        &view.values,
+    );
+    let r5_h = measure_dropdown_row_h(text_engine, t.pref_scroll_rate_mode_desc, width, card3_dd_w);
+    let r6_h = measure_dropdown_row_h(text_engine, t.pref_scroll_speed_desc, width, card3_dd_w);
+
+    let card3_y = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_scroll_capture,
+        r5_h + r6_h,
+    );
+
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card3_y, width, r5_h),
+        card3_dd_w,
+        RowText {
+            title: t.pref_scroll_rate_mode,
+            desc: t.pref_scroll_rate_mode_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::ScrollCaptureRateMode,
+        scroll_mode_lbl,
+        None,
+    );
+    draw_row_sep(scene, pal, ui_to_phys, x, card3_y + r5_h, width);
+
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card3_y + r5_h, width, r6_h),
+        card3_dd_w,
+        RowText {
+            title: t.pref_scroll_speed,
+            desc: t.pref_scroll_speed_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::ScrollCaptureSpeed,
+        scroll_speed_lbl,
+        None,
+    );
+
+    card3_y + r5_h + r6_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2851,6 +2926,22 @@ fn build_dropdown_options(
                 selected: values.ocr_accuracy == acc,
             })
             .collect(),
+        DropdownId::ScrollCaptureRateMode => ScrollCaptureRateMode::ALL
+            .into_iter()
+            .map(|mode| DropdownOption {
+                label: scroll_rate_mode_label(mode).to_string(),
+                swatch: None,
+                selected: values.scroll_capture_rate_mode == mode,
+            })
+            .collect(),
+        DropdownId::ScrollCaptureSpeed => ScrollCaptureSpeed::ALL
+            .into_iter()
+            .map(|speed| DropdownOption {
+                label: scroll_speed_label(speed).to_string(),
+                swatch: None,
+                selected: values.scroll_capture_speed == speed,
+            })
+            .collect(),
         DropdownId::DefaultRecordingFormat => RecordingFormatPref::ALL
             .into_iter()
             .map(|fmt| DropdownOption {
@@ -2994,6 +3085,23 @@ fn ocr_accuracy_label(acc: OcrAccuracy) -> &'static str {
     }
 }
 
+fn scroll_rate_mode_label(mode: ScrollCaptureRateMode) -> &'static str {
+    let t = i18n::t();
+    match mode {
+        ScrollCaptureRateMode::Auto => t.opt_scroll_mode_auto,
+        ScrollCaptureRateMode::Manual => t.opt_scroll_mode_manual,
+    }
+}
+
+fn scroll_speed_label(speed: ScrollCaptureSpeed) -> &'static str {
+    let t = i18n::t();
+    match speed {
+        ScrollCaptureSpeed::Low => t.opt_scroll_speed_low,
+        ScrollCaptureSpeed::Standard => t.opt_scroll_speed_standard,
+        ScrollCaptureSpeed::High => t.opt_scroll_speed_high,
+    }
+}
+
 fn recording_format_label(fmt: RecordingFormatPref) -> &'static str {
     let t = i18n::t();
     match fmt {
@@ -3044,6 +3152,8 @@ mod tests {
             stroke_width: 3.0,
             color_format: ColorFormat::Hex,
             ocr_accuracy: OcrAccuracy::Accurate,
+            scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
+            scroll_capture_speed: ScrollCaptureSpeed::Standard,
             save_dir_display: "~/Pictures/Schim",
             recording_dir_display: "~/Movies/Schim",
             default_recording_format: RecordingFormatPref::Mp4,

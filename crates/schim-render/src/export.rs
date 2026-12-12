@@ -354,6 +354,56 @@ mod tests {
     }
 
     #[test]
+    fn expanding_filter_cache_preserves_pixels_at_offset_and_block_edges() {
+        let gpu = GpuContext::global().unwrap();
+        let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));
+        let mut te = TextEngine::new();
+        let frame = noise_frame(1280, 768, 1.0);
+        let layer = BaseLayer::from_frame(&gpu, &frame);
+        let crop = PhysicalRect::new(545, 549, 560, 190);
+        for blur in [false, true] {
+            let node = |bounds| {
+                let region = FilterRegion::Rect(bounds);
+                if blur {
+                    AnnotationNode::Blur {
+                        id: 0,
+                        region,
+                        sigma: 24.0,
+                    }
+                } else {
+                    AnnotationNode::Mosaic {
+                        id: 0,
+                        region,
+                        block_size: 17,
+                    }
+                }
+            };
+            let mut doc = SchimDocument::new(91, Arc::clone(&frame), crop);
+            doc.add_node(node(RectF::new(555.0, 560.0, 465.0, 170.0)));
+            let small =
+                export_document_rgba(&gpu, &mut filters, &mut te, &mut doc, Some(&layer)).unwrap();
+            // Outside the crop, but forces the same pass to grow toward the layer origin.
+            doc.add_node(node(RectF::new(1.0, 1.0, 55.0, 55.0)));
+            doc.add_node(node(RectF::new(1190.0, 40.0, 50.0, 50.0)));
+            let expanded =
+                export_document_rgba(&gpu, &mut filters, &mut te, &mut doc, Some(&layer)).unwrap();
+            let max_diff = small
+                .data
+                .iter()
+                .zip(&expanded.data)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(
+                max_diff <= u8::from(blur),
+                "blur={blur}, max difference {max_diff}"
+            );
+            assert_eq!(filters.cached_pass_count(), 1);
+            filters.release_layer(layer.id());
+        }
+    }
+
+    #[test]
     fn mosaic_only_touches_its_region_and_matches_between_full_and_cropped_layers() {
         let gpu = GpuContext::global().expect("Metal GPU context should initialize");
         let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));

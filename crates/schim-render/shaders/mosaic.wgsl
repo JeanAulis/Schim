@@ -6,8 +6,8 @@ struct MosaicParams {
     // whether the layer is the whole screen (capture) or a cropped region (pin, export).
     origin_x: u32,
     origin_y: u32,
-    _pad0: u32,
-    _pad1: u32,
+    start_x: u32,
+    start_y: u32,
     _pad2: u32,
 };
 
@@ -17,8 +17,8 @@ struct MosaicParams {
 
 fn load_global(gx: u32, gy: u32) -> vec4<f32> {
     // Map a full-frame coordinate back into this layer, clamping at the layer edges.
-    let lx = clamp(i32(gx) - i32(params.origin_x), 0, i32(params.width) - 1);
-    let ly = clamp(i32(gy) - i32(params.origin_y), 0, i32(params.height) - 1);
+    let lx = clamp(i32(gx) - i32(params.origin_x), 0, i32(textureDimensions(t_src).x) - 1);
+    let ly = clamp(i32(gy) - i32(params.origin_y), 0, i32(textureDimensions(t_src).y) - 1);
     return textureLoad(t_src, vec2<i32>(lx, ly), 0);
 }
 
@@ -28,8 +28,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let bs = max(params.block_size, 2u);
-    let gx = gid.x + params.origin_x;
-    let gy = gid.y + params.origin_y;
+    let gx = gid.x + params.start_x + params.origin_x;
+    let gy = gid.y + params.start_y + params.origin_y;
     let bx = (gx / bs) * bs;
     let by = (gy / bs) * bs;
 

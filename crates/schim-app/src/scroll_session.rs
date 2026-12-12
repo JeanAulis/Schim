@@ -1,0 +1,552 @@
+//! Floating invisible-to-capture Scrolling ("Long") Screenshot side panel, click-through
+//! region border overlay, and low-memory capture worker.
+//!
+//! Captures only the selected display sub-rectangle at a low cadence while the user scrolls
+//! manually, incrementally stitching new strips into `QOI + LZ4` compressed chunks via
+//! [`schim_core::ScrollStitcher`]. A bounded rolling-tail preview (`<= 576 KB`) updates in
+//! real time beside the capture frame, and final Save/Copy streams chunks directly into
+//! `png::StreamWriter` so the full uncompressed RGBA image never needs to be materialized in RAM.
+
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use schim_core::{
+    CoreError, DisplayId, LogicalRect, MonitorInfo, PointF, RectF, ScrollCaptureRateMode,
+    ScrollCaptureSpeed, ScrollStitcher, StitchOutcome,
+};
+use schim_pal::platform::{
+    PlatformScrollFrameOverlay, configure_capture_overlay_window, open_region_capturer,
+};
+use schim_render::{
+    BaseDraw, BaseLayer, GpuContext, Scene, ScrollHudButtonKind, ScrollHudLayout, ScrollHudView,
+    TextEngine, WindowSurface, draw_scroll_capture_hud, peniko,
+};
+use winit::dpi::{LogicalPosition, LogicalSize};
+use winit::event::{ElementState, KeyEvent, MouseButton};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{Key, NamedKey};
+use winit::window::Window;
+
+/// Polling cadence bounds for [`ScrollCaptureRateMode::Auto`].
+const AUTO_MIN_MS: u64 = 70;
+const AUTO_BASE_MS: u64 = 130;
+const AUTO_MAX_MS: u64 = 260;
+
+/// User-configured polling cadence passed into [`ScrollCaptureSession::start`].
+#[derive(Debug, Clone, Copy)]
+pub struct ScrollCapturePrefs {
+    pub rate_mode: ScrollCaptureRateMode,
+    pub manual_speed: ScrollCaptureSpeed,
+}
+
+/// Computes the next polling interval based on either a fixed manual tier or adaptive scroll activity.
+struct PollCadence {
+    prefs: ScrollCapturePrefs,
+    viewport_phys_h: u32,
+    current_ms: u64,
+    idle_streak: u32,
+}
+
+impl PollCadence {
+    fn new(prefs: ScrollCapturePrefs, viewport_phys_h: u32) -> Self {
+        let initial_ms = match prefs.rate_mode {
+            ScrollCaptureRateMode::Auto => AUTO_BASE_MS,
+            ScrollCaptureRateMode::Manual => prefs.manual_speed.interval_ms(),
+        };
+        Self {
+            prefs,
+            viewport_phys_h: viewport_phys_h.max(1),
+            current_ms: initial_ms,
+            idle_streak: 0,
+        }
+    }
+
+    fn current_interval(&self) -> Duration {
+        Duration::from_millis(self.current_ms)
+    }
+
+    fn update(&mut self, outcome: StitchOutcome) {
+        if self.prefs.rate_mode == ScrollCaptureRateMode::Manual {
+            self.current_ms = self.prefs.manual_speed.interval_ms();
+            return;
+        }
+        match outcome {
+            StitchOutcome::Initialized => {
+                self.idle_streak = 0;
+                self.current_ms = AUTO_BASE_MS;
+            }
+            StitchOutcome::NoMatch => {
+                // Scrolled too fast: immediately boost to fastest cadence to catch overlap.
+                self.idle_streak = 0;
+                self.current_ms = AUTO_MIN_MS;
+            }
+            StitchOutcome::Appended { appended_rows } => {
+                self.idle_streak = 0;
+                if appended_rows.saturating_mul(3) >= self.viewport_phys_h {
+                    self.current_ms = AUTO_MIN_MS;
+                } else if appended_rows.saturating_mul(6) >= self.viewport_phys_h {
+                    self.current_ms = 105;
+                } else {
+                    self.current_ms = AUTO_BASE_MS;
+                }
+            }
+            StitchOutcome::Unchanged => {
+                self.idle_streak = self.idle_streak.saturating_add(1);
+                if self.idle_streak >= 3 {
+                    self.current_ms = (self.current_ms + 35).min(AUTO_MAX_MS);
+                }
+            }
+            StitchOutcome::MaxHeightReached => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollHudOutcome {
+    None,
+    FinishSave,
+    FinishCopy,
+    Cancel,
+}
+
+#[derive(Debug)]
+enum StreamPngError {
+    Core(CoreError),
+    Png(png::EncodingError),
+    Io(io::Error),
+}
+
+impl From<CoreError> for StreamPngError {
+    fn from(e: CoreError) -> Self {
+        Self::Core(e)
+    }
+}
+
+impl std::fmt::Display for StreamPngError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Core(e) => write!(f, "{e}"),
+            Self::Png(e) => write!(f, "{e}"),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Active scrolling screenshot session: click-through native border around the capture area
+/// plus a floating side panel showing live stitched preview and Save/Copy/Cancel controls.
+pub struct ScrollCaptureSession {
+    pub window: Arc<Window>,
+    win_surface: WindowSurface<'static>,
+    /// Native click-through border highlighting the capture region (0 GPU swapchain overhead).
+    frame_overlay: Option<PlatformScrollFrameOverlay>,
+    scale_factor: f32,
+    viewport_logical: (f32, f32),
+    cursor_view: PointF,
+    hud_layout: ScrollHudLayout,
+    scene: Scene,
+    save_dir: PathBuf,
+    stitched_width: u32,
+    stitched_height: Arc<AtomicU32>,
+    frame_count: Arc<AtomicU32>,
+    warning_too_fast: Arc<AtomicBool>,
+    preview_layer: Option<BaseLayer>,
+    pending_preview: Arc<Mutex<Option<schim_core::RgbaFrame>>>,
+    stop_flag: Arc<AtomicBool>,
+    worker: Option<JoinHandle<ScrollStitcher>>,
+}
+
+impl ScrollCaptureSession {
+    pub fn start(
+        event_loop: &ActiveEventLoop,
+        gpu: &GpuContext,
+        monitor: &MonitorInfo,
+        region_local: LogicalRect,
+        save_dir: PathBuf,
+        prefs: ScrollCapturePrefs,
+        on_update: impl Fn() + Send + 'static,
+    ) -> Result<Self, String> {
+        let capturer = open_region_capturer(DisplayId(monitor.id.0), region_local)
+            .map_err(|e| format!("failed to open region capturer: {e}"))?;
+        let (phys_w, phys_h) = capturer.dimensions();
+        let cap_scale = capturer.scale_factor();
+
+        let mut stitcher = ScrollStitcher::new(phys_w, cap_scale)
+            .map_err(|e| format!("failed to create scroll stitcher: {e}"))?;
+        let pending_preview = Arc::new(Mutex::new(None));
+        let stitched_height = Arc::new(AtomicU32::new(phys_h));
+        let frame_count = Arc::new(AtomicU32::new(0));
+        let warning_too_fast = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+
+        let global_region = LogicalRect::new(
+            monitor.logical_rect.x + region_local.x,
+            monitor.logical_rect.y + region_local.y,
+            region_local.width,
+            region_local.height,
+        );
+        let frame_overlay = match PlatformScrollFrameOverlay::open(global_region) {
+            Ok(overlay) => Some(overlay),
+            Err(e) => {
+                tracing::warn!(error = %e, "could not open scroll region border overlay");
+                None
+            }
+        };
+
+        // Place the compact preview + control panel beside the capture region (right side first,
+        // falling back to left side so it does not cover the scrolling content).
+        let hud_w = 224.0;
+        let hud_h = region_local.height.clamp(280.0, 420.0);
+        let right_space = monitor.logical_rect.right() - (global_region.right() + 12.0);
+        let left_space = (global_region.x - 12.0) - monitor.logical_rect.x;
+        let hud_x = if right_space >= hud_w {
+            global_region.right() + 12.0
+        } else if left_space >= hud_w {
+            global_region.x - 12.0 - hud_w
+        } else {
+            (monitor.logical_rect.right() - hud_w - 10.0).max(monitor.logical_rect.x + 8.0)
+        };
+        let hud_y = global_region.y.clamp(
+            monitor.logical_rect.y + 12.0,
+            (monitor.logical_rect.bottom() - hud_h - 12.0).max(monitor.logical_rect.y + 12.0),
+        );
+
+        let attrs = Window::default_attributes()
+            .with_title("Schim Scroll Capture")
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_visible(true)
+            .with_inner_size(LogicalSize::new(hud_w, hud_h))
+            .with_position(LogicalPosition::new(hud_x, hud_y));
+
+        let window = Arc::new(
+            event_loop
+                .create_window(attrs)
+                .map_err(|e| format!("failed to create scroll HUD window: {e}"))?,
+        );
+        let hud_rect = LogicalRect::new(hud_x, hud_y, hud_w, hud_h);
+        let _ = configure_capture_overlay_window(&*window, Some(hud_rect));
+
+        let phys = window.inner_size();
+        let win_surface = gpu
+            .create_surface_from_target(Arc::clone(&window), phys.width.max(1), phys.height.max(1))
+            .map_err(|e| e.to_string())?;
+
+        let preview_slot = Arc::clone(&pending_preview);
+        let height_c = Arc::clone(&stitched_height);
+        let count_c = Arc::clone(&frame_count);
+        let warn_c = Arc::clone(&warning_too_fast);
+        let stop_c = Arc::clone(&stop_flag);
+
+        let worker = thread::spawn(move || {
+            let mut published_revision = 0;
+            let mut cadence = PollCadence::new(prefs, phys_h);
+            // Brief initial settle so the capture overlay has completely closed before frame 0.
+            thread::park_timeout(Duration::from_millis(80));
+            while !stop_c.load(Ordering::SeqCst) {
+                let tick = Instant::now();
+                if let Ok(frame) = capturer.capture_frame()
+                    && let Ok(outcome) = stitcher.push_frame(frame)
+                {
+                    cadence.update(outcome);
+                    let changed = match outcome {
+                        StitchOutcome::Initialized | StitchOutcome::Appended { .. } => {
+                            height_c.store(stitcher.total_height(), Ordering::Relaxed);
+                            count_c.store(stitcher.frame_count(), Ordering::Relaxed);
+                            let revision = stitcher.preview_revision();
+                            if published_revision != revision {
+                                let snapshot = stitcher.preview_snapshot();
+                                *preview_slot.lock().unwrap() = snapshot;
+                                published_revision = revision;
+                            }
+                            warn_c.store(false, Ordering::Relaxed);
+                            true
+                        }
+                        StitchOutcome::NoMatch => !warn_c.swap(true, Ordering::Relaxed),
+                        StitchOutcome::MaxHeightReached => {
+                            warn_c.store(false, Ordering::Relaxed);
+                            on_update();
+                            break;
+                        }
+                        StitchOutcome::Unchanged => false,
+                    };
+                    if changed {
+                        on_update();
+                    }
+                }
+                let elapsed = tick.elapsed();
+                let target = cadence.current_interval();
+                if elapsed < target {
+                    thread::park_timeout(target - elapsed);
+                }
+            }
+            stitcher
+        });
+
+        Ok(Self {
+            window,
+            win_surface,
+            frame_overlay,
+            scale_factor: monitor.scale_factor,
+            viewport_logical: (hud_w as f32, hud_h as f32),
+            cursor_view: PointF::new(0.0, 0.0),
+            hud_layout: ScrollHudLayout::default(),
+            scene: Scene::new(),
+            save_dir,
+            stitched_width: phys_w,
+            stitched_height,
+            frame_count,
+            warning_too_fast,
+            preview_layer: None,
+            pending_preview,
+            stop_flag,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) {
+        gpu.resize_surface(&mut self.win_surface, width, height);
+        self.viewport_logical = (
+            width as f32 / self.scale_factor.max(0.1),
+            height as f32 / self.scale_factor.max(0.1),
+        );
+    }
+
+    pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+        // Upload the compact rolling-tail preview texture only when new rows were stitched.
+        let snapshot = self.pending_preview.lock().unwrap().take();
+        if let Some(frame) = snapshot {
+            self.preview_layer = Some(BaseLayer::from_frame(gpu, &frame));
+        }
+
+        let warning = self.warning_too_fast.load(Ordering::Relaxed);
+        if let Some(overlay) = &self.frame_overlay {
+            overlay.set_warning(warning);
+        }
+
+        let view = ScrollHudView {
+            viewport_logical: self.viewport_logical,
+            scale_factor: self.scale_factor,
+            stitched_width: self.stitched_width,
+            stitched_height: self.stitched_height.load(Ordering::Relaxed),
+            frame_count: self.frame_count.load(Ordering::Relaxed),
+            preview_aspect: self
+                .preview_layer
+                .as_ref()
+                .map(|layer| layer.width() as f32 / layer.height() as f32),
+            warning_too_fast: warning,
+        };
+        self.hud_layout = draw_scroll_capture_hud(&mut self.scene, &view, text_engine);
+
+        let scale = self.scale_factor.max(0.1);
+        let base_draw = self.preview_layer.as_ref().map(|layer| {
+            let pr = self.hud_layout.preview_rect;
+            let dest_x = pr.x * scale;
+            let dest_y = pr.y * scale;
+            let dest_w = (pr.width * scale).max(1.0);
+            let dest_h = (pr.height * scale).max(1.0);
+
+            let lw = layer.width().max(1) as f32;
+            let lh = layer.height().max(1) as f32;
+            let px_per_src = dest_w / lw;
+            let full_disp_h = lh * px_per_src;
+
+            if full_disp_h <= dest_h {
+                BaseDraw {
+                    layer,
+                    dest: RectF::new(dest_x, dest_y, dest_w, full_disp_h),
+                    src: RectF::new(0.0, 0.0, lw, lh),
+                }
+            } else {
+                // Auto-scroll preview to show the latest stitched bottom tail.
+                let visible_src_h = (dest_h / px_per_src).min(lh);
+                BaseDraw {
+                    layer,
+                    dest: RectF::new(dest_x, dest_y, dest_w, dest_h),
+                    src: RectF::new(0.0, (lh - visible_src_h).max(0.0), lw, visible_src_h),
+                }
+            }
+        });
+
+        let _ = gpu.render_scene_to_surface(
+            &mut self.win_surface,
+            &self.scene,
+            peniko::Color::TRANSPARENT,
+            base_draw,
+        );
+    }
+
+    pub fn on_cursor_moved(&mut self, x: f64, y: f64) {
+        self.cursor_view = PointF::new(
+            x as f32 / self.scale_factor.max(0.1),
+            y as f32 / self.scale_factor.max(0.1),
+        );
+    }
+
+    pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> ScrollHudOutcome {
+        if state != ElementState::Pressed || button != MouseButton::Left {
+            return ScrollHudOutcome::None;
+        }
+        match self.hud_layout.hit_test(self.cursor_view) {
+            Some(ScrollHudButtonKind::Save) => ScrollHudOutcome::FinishSave,
+            Some(ScrollHudButtonKind::Copy) => ScrollHudOutcome::FinishCopy,
+            Some(ScrollHudButtonKind::Cancel) => ScrollHudOutcome::Cancel,
+            None => {
+                let _ = self.window.drag_window();
+                ScrollHudOutcome::None
+            }
+        }
+    }
+
+    pub fn on_key_input(&self, event: &KeyEvent) -> ScrollHudOutcome {
+        if event.state != ElementState::Pressed {
+            return ScrollHudOutcome::None;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => ScrollHudOutcome::Cancel,
+            Key::Named(NamedKey::Enter) => ScrollHudOutcome::FinishCopy,
+            _ => ScrollHudOutcome::None,
+        }
+    }
+
+    fn signal_stop(&self) {
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
+    }
+
+    /// Release native windows on the UI thread. The returned task owns only CPU state.
+    pub fn finish(mut self, save: bool) -> impl FnOnce() -> Result<crate::CaptureOutput, String> {
+        self.signal_stop();
+        let worker = self.worker.take().expect("active scroll worker");
+        let save_dir = self.save_dir.clone();
+        move || {
+            let stitcher = worker
+                .join()
+                .map_err(|_| "scroll capture worker panicked")?;
+            if stitcher.total_height() == 0 {
+                return Err("scroll capture finished with no rows".into());
+            }
+            if save {
+                fs::create_dir_all(&save_dir).map_err(|e| e.to_string())?;
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let path = save_dir.join(format!("Schim_long_{ts}.png"));
+                let file = File::create_new(&path).map_err(|e| e.to_string())?;
+                let mut writer = BufWriter::new(file);
+                let result = stream_stitcher_to_png(&stitcher, &mut writer)
+                    .and_then(|()| writer.flush().map_err(StreamPngError::Io));
+                if let Err(e) = result {
+                    drop(writer);
+                    let _ = fs::remove_file(&path);
+                    return Err(e.to_string());
+                }
+                Ok(crate::CaptureOutput::File(path))
+            } else {
+                let mut png = Vec::new();
+                stream_stitcher_to_png(&stitcher, &mut png).map_err(|e| e.to_string())?;
+                Ok(crate::CaptureOutput::Png(png))
+            }
+        }
+    }
+}
+
+impl Drop for ScrollCaptureSession {
+    fn drop(&mut self) {
+        self.signal_stop();
+    }
+}
+
+/// Encodes all compressed strips of `stitcher` into PNG format without materializing
+/// the full uncompressed RGBA image in memory.
+fn stream_stitcher_to_png<W: Write>(
+    stitcher: &ScrollStitcher,
+    writer: &mut W,
+) -> Result<(), StreamPngError> {
+    let mut encoder = png::Encoder::new(writer, stitcher.width(), stitcher.total_height());
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut header = encoder.write_header().map_err(StreamPngError::Png)?;
+    let mut stream = header.stream_writer().map_err(StreamPngError::Png)?;
+    stitcher.for_each_rgba_chunk::<StreamPngError, _>(|_h, rgba| {
+        stream.write_all(rgba).map_err(StreamPngError::Io)
+    })?;
+    stream.finish().map_err(StreamPngError::Png)?;
+    header.finish().map_err(StreamPngError::Png)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_png_contains_all_rows_and_the_end_chunk() {
+        let mut stitcher = ScrollStitcher::new(32, 2.0).unwrap();
+        let pixels: Vec<u8> = (0..32 * 600 * 4).map(|i| (i % 251) as u8).collect();
+        stitcher
+            .push_frame(schim_core::RgbaFrame::new(32, 600, 2.0, pixels.clone()).unwrap())
+            .unwrap();
+        let mut png = Vec::new();
+        stream_stitcher_to_png(&stitcher, &mut png).unwrap();
+        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
+        let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, pixels);
+    }
+
+    #[test]
+    fn auto_cadence_adapts_to_scroll_activity_and_idle() {
+        let mut cadence = PollCadence::new(
+            ScrollCapturePrefs {
+                rate_mode: ScrollCaptureRateMode::Auto,
+                manual_speed: ScrollCaptureSpeed::Standard,
+            },
+            600,
+        );
+        assert_eq!(cadence.current_ms, AUTO_BASE_MS);
+
+        // Large jump (> 1/3 viewport) immediately speeds up to AUTO_MIN_MS.
+        cadence.update(StitchOutcome::Appended { appended_rows: 220 });
+        assert_eq!(cadence.current_ms, AUTO_MIN_MS);
+
+        // Sustained idle backs off smoothly up to AUTO_MAX_MS.
+        for _ in 0..10 {
+            cadence.update(StitchOutcome::Unchanged);
+        }
+        assert_eq!(cadence.current_ms, AUTO_MAX_MS);
+
+        // NoMatch snaps back to AUTO_MIN_MS immediately.
+        cadence.update(StitchOutcome::NoMatch);
+        assert_eq!(cadence.current_ms, AUTO_MIN_MS);
+    }
+
+    #[test]
+    fn manual_cadence_locks_to_each_of_the_three_tiers() {
+        for speed in ScrollCaptureSpeed::ALL {
+            let mut cadence = PollCadence::new(
+                ScrollCapturePrefs {
+                    rate_mode: ScrollCaptureRateMode::Manual,
+                    manual_speed: speed,
+                },
+                600,
+            );
+            assert_eq!(cadence.current_ms, speed.interval_ms());
+            cadence.update(StitchOutcome::NoMatch);
+            assert_eq!(cadence.current_ms, speed.interval_ms());
+            for _ in 0..5 {
+                cadence.update(StitchOutcome::Unchanged);
+            }
+            assert_eq!(cadence.current_ms, speed.interval_ms());
+        }
+    }
+}

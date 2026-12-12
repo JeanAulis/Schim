@@ -2,7 +2,8 @@ struct BlurParams {
     width: u32,
     height: u32,
     offset: f32,
-    _pad: f32,
+    start_x: u32,
+    start_y: u32,
 };
 
 @group(0) @binding(0) var t_src: texture_2d<f32>;
@@ -15,8 +16,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= params.width || gid.y >= params.height {
         return;
     }
-    let dims = vec2<f32>(f32(params.width), f32(params.height));
-    let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + vec2<f32>(0.5, 0.5)) / dims;
+    let dims = vec2<f32>(textureDimensions(t_src));
+    let uv = (vec2<f32>(f32(gid.x + params.start_x), f32(gid.y + params.start_y)) + vec2<f32>(0.5, 0.5)) / dims;
     let d = (params.offset + 0.5) / dims;
 
     var acc = textureSampleLevel(t_src, s_linear, uv, 0.0) * 0.2;

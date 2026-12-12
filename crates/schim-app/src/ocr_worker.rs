@@ -84,8 +84,13 @@ impl Worker {
         })
     }
 
-    fn exchange(&mut self, request: &[u8]) -> io::Result<Result<OcrDocument, String>> {
-        self.stdin.write_all(request)?;
+    fn exchange(
+        &mut self,
+        header: &[u8],
+        pixels: &[u8],
+    ) -> io::Result<Result<OcrDocument, String>> {
+        self.stdin.write_all(header)?;
+        self.stdin.write_all(pixels)?;
         self.stdin.flush()?;
         let deadline = Instant::now() + RESPONSE_TIMEOUT;
         let fd = self.stdout.as_raw_fd();
@@ -104,7 +109,7 @@ impl Worker {
 
 impl OcrProvider for SubprocessOcr {
     fn recognize(&self, frame: &RgbaFrame, hints: &OcrHints) -> Result<OcrDocument, PalError> {
-        let request = encode_request(frame, hints);
+        let header = encode_request_header(frame, hints);
         let mut slot = self
             .worker
             .lock()
@@ -119,7 +124,7 @@ impl OcrProvider for SubprocessOcr {
                     })?);
             }
             let worker = slot.as_mut().expect("worker was just ensured");
-            match worker.exchange(&request) {
+            match worker.exchange(&header, &frame.data) {
                 Ok(result) => return result.map_err(PalError::OcrFailed),
                 Err(e) => {
                     *slot = None;
@@ -185,8 +190,9 @@ pub fn run_worker() -> ExitCode {
     }
 }
 
-fn encode_request(frame: &RgbaFrame, hints: &OcrHints) -> Vec<u8> {
-    let mut out = Vec::with_capacity(32 + frame.data.len());
+fn encode_request_header(frame: &RgbaFrame, hints: &OcrHints) -> Vec<u8> {
+    let lang_bytes: usize = hints.language_codes.iter().map(|code| 4 + code.len()).sum();
+    let mut out = Vec::with_capacity(17 + lang_bytes);
     out.extend_from_slice(&frame.width.to_ne_bytes());
     out.extend_from_slice(&frame.height.to_ne_bytes());
     out.extend_from_slice(&frame.scale_factor.to_ne_bytes());
@@ -196,7 +202,6 @@ fn encode_request(frame: &RgbaFrame, hints: &OcrHints) -> Vec<u8> {
         out.extend_from_slice(&(code.len() as u32).to_ne_bytes());
         out.extend_from_slice(code.as_bytes());
     }
-    out.extend_from_slice(&frame.data);
     out
 }
 
@@ -295,8 +300,8 @@ mod tests {
             language_codes: vec!["zh-Hans".into(), "en-US".into()],
             accurate: false,
         };
-        let bytes = encode_request(&frame, &hints);
-        let mut r = io::Cursor::new(bytes);
+        let header = encode_request_header(&frame, &hints);
+        let mut r = io::Cursor::new(header).chain(io::Cursor::new(&frame.data[..]));
         let (f, h) = decode_request(&mut r).unwrap().unwrap();
         assert_eq!((f.width, f.height, f.scale_factor), (7, 3, 2.0));
         assert_eq!(&f.data[..], &data[..]);

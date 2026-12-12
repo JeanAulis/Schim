@@ -24,6 +24,7 @@ pub enum ToolbarButtonKind {
     Ocr,
     RecordMp4,
     RecordGif,
+    ScrollCapture,
     Save,
     Copy,
     Cancel,
@@ -142,11 +143,12 @@ fn editing_groups(active_tool: ToolKind) -> Vec<Group> {
 }
 
 fn capture_groups(active_tool: ToolKind) -> Vec<Group> {
-    use ToolbarButtonKind::{Cancel, Copy, Ocr, Pin, RecordGif, RecordMp4, Save};
+    use ToolbarButtonKind::{Cancel, Copy, Ocr, Pin, RecordGif, RecordMp4, Save, ScrollCapture};
     let mut groups = editing_groups(active_tool);
     groups.push(icons([
         (Pin, Icon::Pin),
         (Ocr, Icon::Ocr),
+        (ScrollCapture, Icon::ScrollCapture),
         (RecordMp4, Icon::Video),
         (RecordGif, Icon::Gif),
     ]));

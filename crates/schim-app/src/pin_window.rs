@@ -3,12 +3,12 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
     AnnotationNode, ColorRgba, ControlHandleKind, FilterMode, LogicalRect, MonitorInfo, NodeId,
-    PointF, RectF, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
+    PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
 };
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
@@ -64,6 +64,8 @@ pub struct PinWindow {
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     pub doc: SchimDocument,
+    first_render_started: Option<Instant>,
+    compression_source: Weak<RgbaFrame>,
     /// GPU copy of just the pinned region, composited under the vello layer.
     base_layer: BaseLayer,
     scale_factor: f32,
@@ -110,6 +112,7 @@ impl PinWindow {
         save_dir: PathBuf,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
+        let started = Instant::now();
         doc.selected_node = None;
         let full_frame = doc.ensure_base_frame().map_err(|e| e.to_string())?;
         // Only the pinned region goes to the GPU; it is what the window shows and what
@@ -119,9 +122,6 @@ impl PinWindow {
         let scale_factor = full_frame.scale_factor.max(1.0);
         let crop_logical = doc.crop_logical_rect();
         drop(full_frame);
-
-        // Compress raw frame immediately while idle in Viewing mode (~70% RAM savings).
-        let _ = doc.compress_base_frame();
 
         let desktop_x = monitor.logical_rect.x + f64::from(crop_logical.x);
         let desktop_y = monitor.logical_rect.y + f64::from(crop_logical.y);
@@ -160,6 +160,8 @@ impl PinWindow {
         Ok(Self {
             window,
             win_surface,
+            first_render_started: Some(started),
+            compression_source: Weak::new(),
             doc,
             base_layer,
             scale_factor,
@@ -189,6 +191,19 @@ impl PinWindow {
             scene: Scene::new(),
             tooltip: HoverTooltip::default(),
         })
+    }
+
+    /// Schedule each immutable CPU allocation once, including frames restored for OCR.
+    pub fn next_compression_source(&mut self) -> Option<Arc<RgbaFrame>> {
+        if self.first_render_started.is_some() {
+            return None;
+        }
+        let frame = self.doc.base_frame.active_frame()?;
+        if self.compression_source.as_ptr() == Arc::as_ptr(frame) {
+            return None;
+        }
+        self.compression_source = Arc::downgrade(frame);
+        Some(Arc::clone(frame))
     }
 
     pub fn set_runtime_prefs(
@@ -277,6 +292,11 @@ impl PinWindow {
             Some(base),
         ) {
             tracing::error!(error = %e, "pin render failed");
+        } else if let Some(started) = self.first_render_started.take() {
+            tracing::debug!(
+                elapsed_us = started.elapsed().as_micros() as u64,
+                "first pin render returned"
+            );
         }
     }
 
@@ -794,7 +814,6 @@ impl PinWindow {
         if self.is_editing {
             return;
         }
-        let _ = self.doc.ensure_base_frame();
         self.is_editing = true;
         self.exit_ocr_mode();
         self.sync_window_size();
@@ -806,7 +825,6 @@ impl PinWindow {
         }
         self.is_editing = false;
         self.doc.selected_node = None;
-        let _ = self.doc.compress_base_frame();
         self.sync_window_size();
     }
 
@@ -829,10 +847,6 @@ impl PinWindow {
                 self.ocr_pending.cancel();
                 tracing::error!(error = %e, "failed to prepare pin OCR frame");
             }
-        }
-        // The request owns a copy of the pixels, so the pin can go back to compressed.
-        if !self.is_editing {
-            let _ = self.doc.compress_base_frame();
         }
     }
 
@@ -972,9 +986,6 @@ impl PinWindow {
             }
             Err(e) => tracing::error!(error = %e, "Pin export failed"),
         }
-        if !self.is_editing {
-            let _ = self.doc.compress_base_frame();
-        }
     }
 
     fn save_to_disk(
@@ -1001,9 +1012,6 @@ impl PinWindow {
             let out_path = self.save_dir.join(format!("Schim_Pin_{ts}.png"));
             let _ = fs::write(&out_path, &png_bytes);
             tracing::info!(path = %out_path.display(), "saved Pin PNG");
-        }
-        if !self.is_editing {
-            let _ = self.doc.compress_base_frame();
         }
     }
 }
