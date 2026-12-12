@@ -56,7 +56,13 @@ pub struct AppConfig {
     pub gpu_power_preference: GpuPowerPreference,
     /// Silently check GitHub Releases on launch.
     pub auto_check_updates: bool,
-    /// Include `-pre` / pre-release builds when checking for updates.
+    /// Automatic update check frequency.
+    #[serde(default)]
+    pub update_check_frequency: schim_core::UpdateCheckFrequency,
+    /// Unix timestamp (seconds) of the last automatic update check.
+    #[serde(default)]
+    pub last_update_check_epoch_secs: Option<u64>,
+    /// Include pre-release builds when checking for updates.
     pub include_prereleases: bool,
     pub default_color: ColorRgba,
     pub stroke_width: f32,
@@ -89,6 +95,8 @@ impl Default for AppConfig {
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             auto_check_updates: true,
+            update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,
+            last_update_check_epoch_secs: None,
             include_prereleases: false,
             default_color: ColorRgba::RED,
             stroke_width: 3.0,

@@ -56,3 +56,28 @@ pub enum CoreError {
     #[error("compression/decompression error: {0}")]
     Compression(String),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateCheckFrequency {
+    Manual,
+    #[default]
+    OnLaunch,
+    Daily,
+    Weekly,
+}
+
+impl UpdateCheckFrequency {
+    pub const ALL: [Self; 4] = [Self::Manual, Self::OnLaunch, Self::Daily, Self::Weekly];
+
+    /// Minimum elapsed seconds before the next automatic check; `None` for
+    /// `Manual`, `Some(0)` for `OnLaunch`.
+    pub const fn min_interval_secs(self) -> Option<u64> {
+        match self {
+            Self::Manual => None,
+            Self::OnLaunch => Some(0),
+            Self::Daily => Some(24 * 60 * 60),
+            Self::Weekly => Some(7 * 24 * 60 * 60),
+        }
+    }
+}

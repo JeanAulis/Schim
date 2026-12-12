@@ -6,7 +6,7 @@ use schim_core::{
     GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel,
     MP4_FPS_PRESETS, OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS,
     ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
-    ShortcutSlot, ThemeMode, UpdateStatus, format_bytes,
+    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus, format_bytes,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -398,7 +398,7 @@ pub struct SettingsValuesView<'a> {
     pub theme: ThemeMode,
     pub show_in_dock: bool,
     pub gpu_power_preference: GpuPowerPreference,
-    pub auto_check_updates: bool,
+    pub update_check_frequency: UpdateCheckFrequency,
     pub include_prereleases: bool,
     pub default_color: ColorRgba,
     pub stroke_width: f32,
@@ -1491,12 +1491,12 @@ fn draw_updates_card(
             restart_pending: false,
         },
         DropdownId::AutoCheckUpdates,
-        bool_enabled_label(view.values.auto_check_updates),
+        update_frequency_label(view.values.update_check_frequency),
         None,
     );
     ry += r2_h;
 
-    // Row 3: update channel (stable vs include pre-releases).
+    // Row 3: join beta testing toggle.
     draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
     draw_dropdown_row(
         scene,
@@ -1515,7 +1515,7 @@ fn draw_updates_card(
             restart_pending: false,
         },
         DropdownId::UpdateChannel,
-        update_channel_label(view.values.include_prereleases),
+        bool_enabled_label(view.values.include_prereleases),
         None,
     );
     ry + r3_h
@@ -3269,18 +3269,18 @@ fn build_dropdown_options(
                 selected: values.gpu_power_preference == pref,
             })
             .collect(),
-        DropdownId::AutoCheckUpdates => [true, false]
+        DropdownId::AutoCheckUpdates => UpdateCheckFrequency::ALL
             .into_iter()
-            .map(|enabled| DropdownOption {
-                label: bool_enabled_label(enabled).to_string(),
+            .map(|freq| DropdownOption {
+                label: update_frequency_label(freq).to_string(),
                 swatch: None,
-                selected: values.auto_check_updates == enabled,
+                selected: values.update_check_frequency == freq,
             })
             .collect(),
-        DropdownId::UpdateChannel => [false, true]
+        DropdownId::UpdateChannel => [true, false]
             .into_iter()
             .map(|pre| DropdownOption {
-                label: update_channel_label(pre).to_string(),
+                label: bool_enabled_label(pre).to_string(),
                 swatch: None,
                 selected: values.include_prereleases == pre,
             })
@@ -3430,12 +3430,13 @@ fn gpu_power_label(pref: GpuPowerPreference) -> &'static str {
     }
 }
 
-fn update_channel_label(include_prereleases: bool) -> &'static str {
+fn update_frequency_label(freq: UpdateCheckFrequency) -> &'static str {
     let t = i18n::t();
-    if include_prereleases {
-        t.opt_channel_prerelease
-    } else {
-        t.opt_channel_stable
+    match freq {
+        UpdateCheckFrequency::Manual => t.opt_update_freq_manual,
+        UpdateCheckFrequency::OnLaunch => t.opt_update_freq_on_launch,
+        UpdateCheckFrequency::Daily => t.opt_update_freq_daily,
+        UpdateCheckFrequency::Weekly => t.opt_update_freq_weekly,
     }
 }
 
@@ -3548,7 +3549,7 @@ mod tests {
             theme: ThemeMode::System,
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
-            auto_check_updates: true,
+            update_check_frequency: UpdateCheckFrequency::OnLaunch,
             include_prereleases: false,
             default_color: ColorRgba::RED,
             stroke_width: 3.0,
