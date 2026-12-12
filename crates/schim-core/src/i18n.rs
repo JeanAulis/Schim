@@ -136,12 +136,12 @@ macro_rules! catalog {
 
 catalog! {
     // ── Menu bar ────────────────────────────────────────────────────────────
-    tray_tooltip => { zh: "Schim 截图 / 贴图 / OCR / 录屏 ({})", en: "Schim — capture, pin, OCR, record ({})" },
-    tray_capture => { zh: "区域截图 / 贴图  {}", en: "Capture Area / Pin  {}" },
-    tray_ocr => { zh: "快速 OCR 识字  {}", en: "Quick OCR  {}" },
-    tray_record => { zh: "屏幕录制 (MP4/GIF)  {}", en: "Record Screen (MP4/GIF)  {}" },
+    tray_tooltip => { zh: "左键截图（{}），右键打开菜单", en: "Click to capture ({}), right-click for menu" },
+    tray_capture => { zh: "区域截图 / 贴图", en: "Capture Area / Pin" },
+    tray_ocr => { zh: "快速 OCR 识字", en: "Quick OCR" },
+    tray_record => { zh: "屏幕录制 (MP4/GIF)", en: "Record Screen (MP4/GIF)" },
     tray_stop_recording => { zh: "停止当前录屏", en: "Stop Recording" },
-    tray_unlock_pins => { zh: "解除所有贴图鼠标穿透  {}", en: "Turn Off Click-Through for All Pins  {}" },
+    tray_unlock_pins => { zh: "解除所有贴图鼠标穿透", en: "Turn Off Click-Through for All Pins" },
     tray_close_pins => { zh: "关闭所有贴图", en: "Close All Pins" },
     tray_shortcut_settings => { zh: "偏好设置…", en: "Settings…" },
     tray_reload_config => { zh: "重新加载配置文件", en: "Reload Config File" },

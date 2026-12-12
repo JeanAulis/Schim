@@ -6,12 +6,13 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSApplication, NSEventMask, NSEventModifierFlags, NSEventType, NSF1FunctionKey, NSImage,
+    NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSData, NSLocale, NSObject, NSObjectProtocol, NSSize, NSString,
+    MainThreadMarker, NSData, NSLocale, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString,
 };
-use schim_core::{HotkeyBinding, ShortcutConfig, i18n};
+use schim_core::{HotkeyBinding, ShortcutConfig, ShortcutKey, i18n};
 
 use crate::{PalError, SystemAction};
 
@@ -27,7 +28,39 @@ fn menubar_icon() -> Option<Retained<NSImage>> {
     Some(image)
 }
 
+fn opens_menu(event: NSEventType, flags: NSEventModifierFlags) -> bool {
+    event == NSEventType::RightMouseDown
+        || (event == NSEventType::LeftMouseUp && flags.contains(NSEventModifierFlags::Control))
+}
+
+fn key_equivalent(key: ShortcutKey) -> Option<char> {
+    match key {
+        ShortcutKey::Char(c) => Some(c.to_ascii_lowercase()),
+        ShortcutKey::F(n @ 1..=35) => char::from_u32(NSF1FunctionKey + u32::from(n) - 1),
+        ShortcutKey::Space => Some(' '),
+        ShortcutKey::Tab => Some('\t'),
+        ShortcutKey::Enter => Some('\r'),
+        ShortcutKey::Escape => Some('\x1b'),
+        ShortcutKey::Mouse(_) | ShortcutKey::F(_) => None,
+    }
+}
+
+fn set_shortcut(item: &NSMenuItem, binding: &HotkeyBinding) {
+    let key = key_equivalent(binding.key)
+        .map(|c| c.to_string())
+        .unwrap_or_default();
+    let m = binding.modifiers;
+    let mut flags = NSEventModifierFlags::empty();
+    flags.set(NSEventModifierFlags::Control, m.ctrl);
+    flags.set(NSEventModifierFlags::Option, m.alt);
+    flags.set(NSEventModifierFlags::Shift, m.shift);
+    flags.set(NSEventModifierFlags::Command, m.cmd);
+    item.setKeyEquivalent(&NSString::from_str(&key));
+    item.setKeyEquivalentModifierMask(flags);
+}
+
 struct TrayTargetIvars {
+    menu: Retained<NSMenu>,
     on_action: Rc<dyn Fn(SystemAction)>,
 }
 
@@ -40,6 +73,21 @@ define_class!(
     unsafe impl NSObjectProtocol for SchimTrayTarget {}
 
     impl SchimTrayTarget {
+        #[unsafe(method(onStatusClick:))]
+        fn on_status_click(&self, button: &NSStatusBarButton) {
+            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+            if event.is_some_and(|e| opens_menu(e.r#type(), e.modifierFlags())) {
+                let bottom = if button.isFlipped() { button.bounds().size.height } else { 0.0 };
+                button.highlight(true);
+                self.ivars().menu.popUpMenuPositioningItem_atLocation_inView(
+                    None, NSPoint::new(0.0, bottom), Some(button),
+                );
+                button.highlight(false);
+            } else {
+                (self.ivars().on_action)(SystemAction::StartCapture);
+            }
+        }
+
         #[unsafe(method(onStartCapture:))]
         fn on_start_capture(&self, _sender: Option<&AnyObject>) {
             (self.ivars().on_action)(SystemAction::StartCapture);
@@ -98,8 +146,14 @@ define_class!(
 );
 
 impl SchimTrayTarget {
-    fn new(mtm: MainThreadMarker, on_action: Rc<dyn Fn(SystemAction)>) -> Retained<Self> {
-        let this = mtm.alloc::<Self>().set_ivars(TrayTargetIvars { on_action });
+    fn new(
+        mtm: MainThreadMarker,
+        menu: Retained<NSMenu>,
+        on_action: Rc<dyn Fn(SystemAction)>,
+    ) -> Retained<Self> {
+        let this = mtm
+            .alloc::<Self>()
+            .set_ivars(TrayTargetIvars { menu, on_action });
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -108,7 +162,6 @@ impl SchimTrayTarget {
 pub struct MacStatusBar {
     status_item: Retained<NSStatusItem>,
     _target: Retained<SchimTrayTarget>,
-    _menu: Retained<NSMenu>,
     capture_item: Retained<NSMenuItem>,
     ocr_item: Retained<NSMenuItem>,
     record_item: Retained<NSMenuItem>,
@@ -132,11 +185,20 @@ impl MacStatusBar {
             PalError::WindowFailed("MacStatusBar must be created on the main thread".into())
         })?;
 
-        let target = SchimTrayTarget::new(mtm, Rc::new(on_action));
+        let menu = NSMenu::new(mtm);
+        menu.setAutoenablesItems(false);
+        let target = SchimTrayTarget::new(mtm, menu.clone(), Rc::new(on_action));
         let bar = NSStatusBar::systemStatusBar();
         let status_item = bar.statusItemWithLength(NSVariableStatusItemLength);
 
         if let Some(button) = status_item.button(mtm) {
+            // Attaching a menu directly would consume ordinary left clicks.
+            // The bar retains the target for the lifetime of the button.
+            unsafe {
+                button.setTarget(Some(&target));
+                button.setAction(Some(sel!(onStatusClick:)));
+            }
+            button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseDown);
             match menubar_icon() {
                 Some(icon) => {
                     button.setImage(Some(&icon));
@@ -146,41 +208,48 @@ impl MacStatusBar {
             }
         }
 
-        let menu = NSMenu::new(mtm);
-        let add_item = |title: &str, action_sel: objc2::runtime::Sel| -> Retained<NSMenuItem> {
+        let add_item = |symbol: &str, action_sel: objc2::runtime::Sel| -> Retained<NSMenuItem> {
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     mtm.alloc::<NSMenuItem>(),
-                    &NSString::from_str(title),
+                    &NSString::from_str(""),
                     Some(action_sel),
                     &NSString::from_str(""),
                 )
             };
             unsafe { item.setTarget(Some(&target)) };
+            if let Some(icon) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(symbol),
+                None,
+            ) {
+                icon.setTemplate(true);
+                item.setImage(Some(&icon));
+            }
             menu.addItem(&item);
             item
         };
 
-        let capture_item = add_item("", sel!(onStartCapture:));
-        let ocr_item = add_item("", sel!(onStartOcr:));
-        let record_item = add_item("", sel!(onStartRecording:));
+        let capture_item = add_item("viewfinder", sel!(onStartCapture:));
+        let ocr_item = add_item("text.viewfinder", sel!(onStartOcr:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let stop_recording_item = add_item("", sel!(onStopRecording:));
-        let unlock_pins_item = add_item("", sel!(onUnlockPins:));
-        let close_pins_item = add_item("", sel!(onClosePins:));
+        let record_item = add_item("record.circle", sel!(onStartRecording:));
+        let stop_recording_item = add_item("stop.circle", sel!(onStopRecording:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let shortcut_settings_item = add_item("", sel!(onOpenShortcutSettings:));
-        let reload_config_item = add_item("", sel!(onReloadConfig:));
-        let check_permission_item = add_item("", sel!(onPreferencesHint:));
-        let check_updates_item = add_item("", sel!(onCheckForUpdates:));
-        let quit_item = add_item("", sel!(onQuit:));
-
-        status_item.setMenu(Some(&menu));
-
+        let unlock_pins_item = add_item("lock.open", sel!(onUnlockPins:));
+        let close_pins_item = add_item("pin.slash", sel!(onClosePins:));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let shortcut_settings_item = add_item("gearshape", sel!(onOpenShortcutSettings:));
+        let reload_config_item = add_item("arrow.clockwise", sel!(onReloadConfig:));
+        let check_permission_item = add_item("hand.raised", sel!(onPreferencesHint:));
+        let check_updates_item = add_item("arrow.down.circle", sel!(onCheckForUpdates:));
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let quit_item = add_item("power", sel!(onQuit:));
+        shortcut_settings_item.setKeyEquivalent(&NSString::from_str(","));
+        quit_item.setKeyEquivalent(&NSString::from_str("q"));
+        stop_recording_item.setEnabled(false);
         let tray = Self {
             status_item,
             _target: target,
-            _menu: menu,
             capture_item,
             ocr_item,
             record_item,
@@ -194,6 +263,7 @@ impl MacStatusBar {
             available_update: None,
             quit_item,
         };
+        tray.set_has_pins(false);
         tray.update_shortcuts(shortcuts);
         Ok(tray)
     }
@@ -204,36 +274,48 @@ impl MacStatusBar {
     pub fn update_shortcuts(&self, shortcuts: &ShortcutConfig) {
         let t = i18n::t();
         let set = |item: &NSMenuItem, text: &str| item.setTitle(&NSString::from_str(text));
-        let with_key = |template: &str, binding: &HotkeyBinding| {
-            i18n::fill(template, &[&binding.display_macos()])
-        };
-
         if let Some(mtm) = MainThreadMarker::new()
             && let Some(button) = self.status_item.button(mtm)
         {
-            let tip = with_key(t.tray_tooltip, &shortcuts.global_capture);
+            let tip = i18n::fill(t.tray_tooltip, &[&shortcuts.global_capture.display_macos()]);
             button.setToolTip(Some(&NSString::from_str(&tip)));
         }
-        set(
-            &self.capture_item,
-            &with_key(t.tray_capture, &shortcuts.global_capture),
-        );
-        set(&self.ocr_item, &with_key(t.tray_ocr, &shortcuts.global_ocr));
-        set(
-            &self.record_item,
-            &with_key(t.tray_record, &shortcuts.global_record),
-        );
+        set(&self.capture_item, t.tray_capture);
+        set_shortcut(&self.capture_item, &shortcuts.global_capture);
+        set(&self.ocr_item, t.tray_ocr);
+        set_shortcut(&self.ocr_item, &shortcuts.global_ocr);
+        set(&self.record_item, t.tray_record);
         set(&self.stop_recording_item, t.tray_stop_recording);
-        set(
-            &self.unlock_pins_item,
-            &with_key(t.tray_unlock_pins, &shortcuts.global_unlock_pins),
+        self.set_recording(
+            self.stop_recording_item.isEnabled(),
+            &shortcuts.global_record,
         );
+        set(&self.unlock_pins_item, t.tray_unlock_pins);
+        set_shortcut(&self.unlock_pins_item, &shortcuts.global_unlock_pins);
         set(&self.close_pins_item, t.tray_close_pins);
         set(&self.shortcut_settings_item, t.tray_shortcut_settings);
         set(&self.reload_config_item, t.tray_reload_config);
         set(&self.check_permission_item, t.tray_check_permission);
         self.refresh_update_label();
         set(&self.quit_item, t.tray_quit);
+    }
+
+    pub fn set_has_pins(&self, has_pins: bool) {
+        self.unlock_pins_item.setEnabled(has_pins);
+        self.close_pins_item.setEnabled(has_pins);
+    }
+
+    // The global recording shortcut toggles between start and stop.
+    pub fn set_recording(&self, recording: bool, binding: &HotkeyBinding) {
+        self.record_item.setEnabled(!recording);
+        self.stop_recording_item.setEnabled(recording);
+        let (active, inactive) = if recording {
+            (&self.stop_recording_item, &self.record_item)
+        } else {
+            (&self.record_item, &self.stop_recording_item)
+        };
+        inactive.setKeyEquivalent(&NSString::from_str(""));
+        set_shortcut(active, binding);
     }
 
     /// Updates the menu item label to highlight an available update (or reset to "Check for Updates…").
@@ -267,4 +349,27 @@ impl Drop for MacStatusBar {
         let bar = NSStatusBar::systemStatusBar();
         bar.removeStatusItem(&self.status_item);
     }
+}
+
+#[test]
+fn menu_key_equivalents_use_appkit_characters() {
+    assert_eq!(key_equivalent(ShortcutKey::Char('A')), Some('a'));
+    assert_eq!(key_equivalent(ShortcutKey::F(12)), Some('\u{f70f}'));
+    assert_eq!(key_equivalent(ShortcutKey::Enter), Some('\r'));
+}
+
+#[test]
+fn status_click_routing() {
+    assert!(!opens_menu(
+        NSEventType::LeftMouseUp,
+        NSEventModifierFlags::empty()
+    ));
+    assert!(opens_menu(
+        NSEventType::RightMouseDown,
+        NSEventModifierFlags::empty()
+    ));
+    assert!(opens_menu(
+        NSEventType::LeftMouseUp,
+        NSEventModifierFlags::Control
+    ));
 }

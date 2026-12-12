@@ -124,6 +124,8 @@ impl StubStatusBar {
         Err(PalError::UnsupportedPlatform)
     }
 
+    pub fn set_has_pins(&self, _has_pins: bool) {}
+    pub fn set_recording(&self, _recording: bool, _binding: &schim_core::HotkeyBinding) {}
     pub fn update_shortcuts(&self, _shortcuts: &ShortcutConfig) {}
 
     pub fn set_update_available(&mut self, _version: Option<&str>) {}

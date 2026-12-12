@@ -390,12 +390,19 @@ impl SchimApp {
         self.capture_sessions.clear();
     }
 
+    fn update_pin_menu(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_has_pins(!self.pins.is_empty());
+        }
+    }
+
     fn close_pin(&mut self, window_id: WindowId) {
         if let Some(pin) = self.pins.remove(&window_id)
             && let Some(filters) = &mut self.filters
         {
             filters.release_layer(pin.base_layer_id());
         }
+        self.update_pin_menu();
         self.release_gpu_memory_if_idle();
     }
 
@@ -406,6 +413,7 @@ impl SchimApp {
             }
         }
         self.pins.clear();
+        self.update_pin_menu();
         self.release_gpu_memory_if_idle();
     }
 
@@ -503,6 +511,7 @@ impl SchimApp {
             Ok(pin) => {
                 let wid = pin.window.id();
                 self.pins.insert(wid, pin);
+                self.update_pin_menu();
             }
             Err(e) => tracing::error!(error = %e, "failed to create PinWindow"),
         }
@@ -545,7 +554,12 @@ impl SchimApp {
                 let _ = proxy.send_event(AppUserEvent::TickRecordingHud);
             },
         ) {
-            Ok(rec) => self.recording = Some(rec),
+            Ok(rec) => {
+                self.recording = Some(rec);
+                if let Some(tray) = &self.tray {
+                    tray.set_recording(true, &self.config.shortcuts.global_record);
+                }
+            }
             Err(e) => tracing::error!(error = %e, "failed to start recording"),
         }
     }
@@ -620,6 +634,9 @@ impl SchimApp {
 
     fn stop_recording_session(&mut self) {
         if let Some(rec) = self.recording.take() {
+            if let Some(tray) = &self.tray {
+                tray.set_recording(false, &self.config.shortcuts.global_record);
+            }
             self.spawn_output(rec.finish());
         }
         self.release_gpu_memory_if_idle();
