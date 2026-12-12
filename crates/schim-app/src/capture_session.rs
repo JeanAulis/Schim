@@ -56,6 +56,10 @@ pub enum SessionAction {
         region_local: LogicalRect,
         format: RecordingFormat,
     },
+    BeginScrollCapture {
+        monitor: MonitorInfo,
+        region_local: LogicalRect,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +145,7 @@ pub struct CaptureSession {
     scene: Scene,
     /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
     cursor_icon: CursorIcon,
+    first_render_started: Option<Instant>,
     tooltip: HoverTooltip<ToolbarButtonKind>,
 }
 
@@ -149,6 +154,7 @@ impl CaptureSession {
     pub fn new(
         gpu: &GpuContext,
         doc_id: u64,
+        started: Instant,
         intent: CaptureIntent,
         monitor: MonitorInfo,
         window: Arc<Window>,
@@ -223,6 +229,7 @@ impl CaptureSession {
             shortcuts,
             scene: Scene::new(),
             cursor_icon: CursorIcon::Default,
+            first_render_started: Some(started),
             tooltip: HoverTooltip::default(),
         })
     }
@@ -305,6 +312,12 @@ impl CaptureSession {
             Some(self.base_layer.placement(full)),
         ) {
             tracing::error!(error = %e, "overlay render_scene_to_surface failed");
+        } else if let Some(started) = self.first_render_started.take() {
+            tracing::debug!(
+                display = self.monitor.id.0,
+                elapsed_us = started.elapsed().as_micros() as u64,
+                "first capture render returned"
+            );
         }
     }
 
@@ -886,6 +899,7 @@ impl CaptureSession {
                 self.toggle_ocr_mode();
                 SessionAction::Redraw
             }
+            ShortcutSlot::CaptureScroll => self.build_scroll_capture_handoff(),
             ShortcutSlot::CaptureCancel => SessionAction::CloseAll,
             _ => SessionAction::None,
         }
@@ -1037,6 +1051,7 @@ impl CaptureSession {
             }
             ToolbarButtonKind::RecordMp4 => self.build_recording_handoff(RecordingFormat::Mp4),
             ToolbarButtonKind::RecordGif => self.build_recording_handoff(RecordingFormat::Gif),
+            ToolbarButtonKind::ScrollCapture => self.build_scroll_capture_handoff(),
             ToolbarButtonKind::Save => {
                 self.save_selection_to_disk(gpu, filters, text_engine);
                 SessionAction::CloseAll
@@ -1073,6 +1088,22 @@ impl CaptureSession {
                 f64::from(sel.height),
             ),
             format,
+        }
+    }
+
+    fn build_scroll_capture_handoff(&self) -> SessionAction {
+        let sel = self
+            .selection_rect
+            .unwrap_or_else(|| self.doc.crop_logical_rect())
+            .normalized();
+        SessionAction::BeginScrollCapture {
+            monitor: self.monitor.clone(),
+            region_local: LogicalRect::new(
+                f64::from(sel.x),
+                f64::from(sel.y),
+                f64::from(sel.width),
+                f64::from(sel.height),
+            ),
         }
     }
 

@@ -160,6 +160,7 @@ catalog! {
     slot_local_copy_color => { zh: "取色器复制像素色值", en: "Copy pixel color (picker)" },
     slot_capture_copy => { zh: "复制选区并关闭", en: "Copy selection and close" },
     slot_capture_save => { zh: "保存选区为图片并关闭", en: "Save selection to file and close" },
+    slot_capture_scroll => { zh: "进入滚动长截图 (截屏时)", en: "Start scrolling capture (while capturing)" },
     slot_capture_cancel => { zh: "取消截图并关闭", en: "Cancel capture and close" },
     mouse_middle_click => { zh: "中键单击", en: "Middle Click" },
     mouse_double_left_click => { zh: "左键双击", en: "Double Left Click" },
@@ -223,6 +224,7 @@ catalog! {
     sec_config_file => { zh: "配置文件管理", en: "Configuration File" },
     sec_annotation_defaults => { zh: "标注默认样式", en: "Annotation Defaults" },
     sec_picker_ocr => { zh: "取色器与 Vision OCR", en: "Color Picker & Vision OCR" },
+    sec_scroll_capture => { zh: "滚动长截图", en: "Scrolling Capture" },
     sec_output_dirs => { zh: "文件保存目录", en: "Output Directories" },
     sec_recording_params => { zh: "屏幕录制参数", en: "Recording Parameters" },
     sec_log_config => { zh: "日志策略", en: "Logging Policy" },
@@ -278,6 +280,17 @@ catalog! {
     pref_ocr_accuracy_desc => { zh: "Apple Vision 离线识字的精度与速度权衡", en: "Accuracy vs. speed tradeoff for Vision OCR" },
     opt_ocr_accurate => { zh: "高精度 (Accurate)", en: "Accurate (Best quality)" },
     opt_ocr_fast => { zh: "极速 (Fast)", en: "Fast (Lower latency)" },
+
+    pref_scroll_rate_mode => { zh: "截取频率模式", en: "Capture Rate Mode" },
+    pref_scroll_rate_mode_desc => { zh: "自动按滚动速度动态调节抓帧频率，或切换为手动固定档位", en: "Adapt capture cadence to scroll speed automatically, or lock a manual tier" },
+    opt_scroll_mode_auto => { zh: "自动调节", en: "Auto (Adaptive)" },
+    opt_scroll_mode_manual => { zh: "手动设置", en: "Manual" },
+
+    pref_scroll_speed => { zh: "手动截取频率", en: "Manual Capture Rate" },
+    pref_scroll_speed_desc => { zh: "手动模式下的三挡抓帧频率（选择后自动切换为手动模式）", en: "Three fixed capture rates for manual mode (selecting one switches to Manual)" },
+    opt_scroll_speed_low => { zh: "低频 · 省电 (~4.5 fps)", en: "Low · Power Saver (~4.5 fps)" },
+    opt_scroll_speed_standard => { zh: "标准 · 均衡 (~7 fps)", en: "Standard · Balanced (~7 fps)" },
+    opt_scroll_speed_high => { zh: "高频 · 流畅 (~12.5 fps)", en: "High · Smooth (~12.5 fps)" },
 
     pref_save_dir => { zh: "截图保存目录", en: "Screenshot Save Folder" },
     pref_recording_dir => { zh: "录屏保存目录", en: "Recording Save Folder" },
@@ -349,6 +362,7 @@ catalog! {
     tip_ocr => { zh: "识字 (OCR)  {}", en: "Live Text (OCR)  {}" },
     tip_record_mp4 => { zh: "录制 MP4", en: "Record MP4" },
     tip_record_gif => { zh: "录制 GIF", en: "Record GIF" },
+    tip_scroll_capture => { zh: "滚动长截图  {}", en: "Scrolling Capture  {}" },
     tip_save => { zh: "保存  {}", en: "Save  {}" },
     tip_confirm => { zh: "复制并完成  {}", en: "Copy and Finish  {}" },
     tip_cancel => { zh: "取消  {}", en: "Cancel  {}" },
@@ -366,6 +380,14 @@ catalog! {
     hud_stop => { zh: "■ 停止", en: "■ Stop" },
     hud_pause => { zh: "暂停", en: "Pause" },
     hud_resume => { zh: "继续", en: "Resume" },
+
+    // ── Scrolling / Long Screenshot HUD ─────────────────────────────────────
+    scroll_hud_status => { zh: "{}×{} px · {} 帧", en: "{}×{} px · {} frames" },
+    scroll_hud_hint => { zh: "请向下滚动选区内容…", en: "Scroll down inside frame…" },
+    scroll_hud_nomatch => { zh: "滚动过快，请慢一点", en: "Too fast — scroll slower" },
+    scroll_hud_save => { zh: "保存", en: "Save" },
+    scroll_hud_copy => { zh: "复制", en: "Copy" },
+    scroll_hud_cancel => { zh: "取消", en: "Cancel" },
 }
 
 #[cfg(test)]

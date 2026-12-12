@@ -8,8 +8,8 @@ use schim_core::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, DOUBLE_CLICK_SLOP,
     GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
     LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
-    STROKE_WIDTH_PRESETS, SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutModifiers,
-    ShortcutSlot, ThemeMode,
+    STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
+    ShortcutConfig, ShortcutKey, ShortcutModifiers, ShortcutSlot, ThemeMode,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -355,6 +355,8 @@ impl SettingsWindow {
                 stroke_width: self.config.stroke_width,
                 color_format: self.config.color_format,
                 ocr_accuracy: self.config.ocr_accuracy,
+                scroll_capture_rate_mode: self.config.scroll_capture_rate_mode,
+                scroll_capture_speed: self.config.scroll_capture_speed,
                 save_dir_display: &save_dir_display,
                 recording_dir_display: &recording_dir_display,
                 default_recording_format: self.config.default_recording_format,
@@ -754,6 +756,21 @@ impl SettingsWindow {
             DropdownId::OcrAccuracy => {
                 if let Some(&acc) = OcrAccuracy::ALL.get(idx) {
                     self.config.ocr_accuracy = acc;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::ScrollCaptureRateMode => {
+                if let Some(&mode) = ScrollCaptureRateMode::ALL.get(idx) {
+                    self.config.scroll_capture_rate_mode = mode;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::ScrollCaptureSpeed => {
+                if let Some(&speed) = ScrollCaptureSpeed::ALL.get(idx) {
+                    self.config.scroll_capture_speed = speed;
+                    self.config.scroll_capture_rate_mode = ScrollCaptureRateMode::Manual;
                 } else {
                     changed = false;
                 }

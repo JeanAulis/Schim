@@ -11,6 +11,7 @@ mod ocr_job;
 mod ocr_worker;
 mod pin_window;
 mod recording_session;
+mod scroll_session;
 mod settings_window;
 
 use std::collections::HashMap;
@@ -41,6 +42,7 @@ use schim_render::{
     DirectoryTarget, FilterPipelineCache, GpuContext, TextEngine, export_document_png,
     export_document_rgba, set_preferred_gpu_power,
 };
+use scroll_session::{ScrollCapturePrefs, ScrollCaptureSession, ScrollHudOutcome};
 use settings_window::{SettingsOutcome, SettingsWindow};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -75,10 +77,53 @@ fn build_event_loop(_show_in_dock: bool) -> EventLoop<AppUserEvent> {
         .expect("failed to build winit event loop")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Copy)]
+enum Shutdown {
+    Quit,
+    Restart,
+}
+
+#[derive(Debug)]
+enum CaptureOutput {
+    File(std::path::PathBuf),
+    Png(Vec<u8>),
+}
+
+impl CaptureOutput {
+    fn publish(
+        self,
+        clipboard: &dyn schim_pal::ClipboardProvider,
+        latest: bool,
+        original_version: Option<isize>,
+    ) -> Result<(), PalError> {
+        if let Self::File(path) = &self {
+            tracing::info!(path = %path.display(), "saved capture");
+        }
+        if latest && clipboard.change_count() == original_version {
+            match self {
+                Self::File(path) => clipboard.copy_text(&path.to_string_lossy())?,
+                Self::Png(bytes) => clipboard.copy_png_bytes(&bytes)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
 enum AppUserEvent {
     Action(SystemAction),
     TickRecordingHud,
+    OutputReady {
+        id: u64,
+        clipboard_version: Option<isize>,
+        output: Result<CaptureOutput, String>,
+    },
+    TickScrollHud,
+    PinCompressed {
+        window: WindowId,
+        source: std::sync::Weak<RgbaFrame>,
+        store: Option<schim_core::BaseFrameStore>,
+    },
     /// A background OCR run finished (see `ocr_job`).
     OcrDone(Box<ocr_job::OcrDone>),
 }
@@ -132,14 +177,19 @@ struct SchimApp {
     open_settings_on_start: bool,
     gpu: Option<Arc<GpuContext>>,
     filters: Option<FilterPipelineCache>,
-    text_engine: std::cell::LazyCell<TextEngine>,
+    text_engine: Option<TextEngine>,
     tray: Option<PlatformStatusBar>,
     hotkeys: Option<PlatformGlobalHotkeys>,
     hotkey_conflicts: Vec<ShortcutSlot>,
     capturer: Box<dyn ScreenCapturer>,
     capture_sessions: HashMap<WindowId, CaptureSession>,
     pins: HashMap<WindowId, PinWindow>,
+    compressing_pin: bool,
+    latest_output: u64,
+    pending_outputs: usize,
+    shutdown: Option<Shutdown>,
     recording: Option<RecordingSession>,
+    scroll_capture: Option<ScrollCaptureSession>,
     settings_win: Option<SettingsWindow>,
     next_doc_id: u64,
 }
@@ -160,16 +210,52 @@ impl SchimApp {
             open_settings_on_start,
             gpu: None,
             filters: None,
-            text_engine: std::cell::LazyCell::new(TextEngine::new),
+            text_engine: None,
             tray: None,
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
             capturer: default_capturer(),
             capture_sessions: HashMap::new(),
             pins: HashMap::new(),
+            compressing_pin: false,
+            latest_output: 0,
+            pending_outputs: 0,
+            shutdown: None,
             recording: None,
+            scroll_capture: None,
             settings_win: None,
             next_doc_id: 1,
+        }
+    }
+
+    fn compress_next_pin(&mut self) {
+        if self.compressing_pin {
+            return;
+        }
+        let Some((window, frame)) = self
+            .pins
+            .iter_mut()
+            .find_map(|(&id, pin)| pin.next_compression_source().map(|frame| (id, frame)))
+        else {
+            return;
+        };
+        let proxy = self.proxy.clone();
+        let result = std::thread::Builder::new()
+            .name("schim-pin-compress".into())
+            .spawn(move || {
+                let source = Arc::downgrade(&frame);
+                let raw_bytes = frame.data.len();
+                let mut store = schim_core::BaseFrameStore::from_active(frame);
+                let smaller = store.compress_to_cpu().is_ok_and(|bytes| bytes < raw_bytes);
+                let _ = proxy.send_event(AppUserEvent::PinCompressed {
+                    window,
+                    source,
+                    store: smaller.then_some(store),
+                });
+            });
+        match result {
+            Ok(_) => self.compressing_pin = true,
+            Err(e) => tracing::warn!(error = %e, "could not schedule pin compression"),
         }
     }
 
@@ -187,6 +273,7 @@ impl SchimApp {
         if !self.capture_sessions.is_empty() {
             return;
         }
+        let started = Instant::now();
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
             Err(e) => {
@@ -204,7 +291,7 @@ impl SchimApp {
         };
         let windows = self.capturer.window_hierarchy().unwrap_or_default();
 
-        let captured = match self.capturer.capture_all_displays() {
+        let captured = match self.capturer.capture_displays(&topology) {
             Ok(frames) => frames,
             Err(PalError::PermissionDenied("Screen Recording")) => {
                 tracing::warn!(
@@ -256,6 +343,7 @@ impl SchimApp {
             match CaptureSession::new(
                 &gpu,
                 doc_id,
+                started,
                 intent,
                 monitor,
                 Arc::clone(&window),
@@ -317,12 +405,14 @@ impl SchimApp {
         let idle = self.capture_sessions.is_empty()
             && self.pins.is_empty()
             && self.settings_win.is_none()
-            && self.recording.is_none();
-        if !idle || self.gpu.is_none() {
+            && self.recording.is_none()
+            && self.scroll_capture.is_none();
+        if !idle || (self.gpu.is_none() && self.text_engine.is_none()) {
             return;
         }
         self.filters = None;
         self.gpu = None;
+        self.text_engine = None;
         GpuContext::release_global();
         let heap = release_free_heap_memory();
         tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
@@ -447,10 +537,118 @@ impl SchimApp {
         }
     }
 
+    fn spawn_output(
+        &mut self,
+        finish: impl FnOnce() -> Result<CaptureOutput, String> + Send + 'static,
+    ) {
+        self.latest_output += 1;
+        self.pending_outputs += 1;
+        let id = self.latest_output;
+        let clipboard_version = default_clipboard().change_count();
+        let proxy = self.proxy.clone();
+        let job = move || {
+            let output = finish();
+            let _ = proxy.send_event(AppUserEvent::OutputReady {
+                id,
+                clipboard_version,
+                output,
+            });
+        };
+        // Keep ownership until a worker exists. If the OS cannot start a thread,
+        // finish synchronously so a requested save or recording is still finalized.
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        match std::thread::Builder::new()
+            .name("schim-finish".into())
+            .spawn(move || {
+                if let Ok(job) = rx.recv() {
+                    job();
+                }
+            }) {
+            Ok(_) => {
+                if let Err(e) = tx.send(Box::new(job)) {
+                    (e.0)();
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "finishing capture on the current thread");
+                job();
+            }
+        }
+    }
+
+    fn begin_shutdown(&mut self, action: Shutdown, event_loop: &ActiveEventLoop) {
+        self.shutdown = Some(action);
+        self.stop_recording_session();
+        self.cancel_scroll_capture_session();
+        self.close_all_capture_sessions();
+        self.close_all_pins();
+        self.settings_win = None;
+        self.config.save_best_effort();
+        self.complete_shutdown(event_loop);
+    }
+
+    fn complete_shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        if self.pending_outputs != 0 {
+            return;
+        }
+        let Some(action) = self.shutdown.take() else {
+            return;
+        };
+        if let Shutdown::Restart = action {
+            let result = std::env::current_exe()
+                .and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn());
+            if let Err(e) = result {
+                tracing::error!(error = %e, "could not restart Schim");
+                return;
+            }
+        }
+        event_loop.exit();
+    }
+
     fn stop_recording_session(&mut self) {
         if let Some(rec) = self.recording.take() {
-            rec.stop_and_finish();
+            self.spawn_output(rec.finish());
         }
+        self.release_gpu_memory_if_idle();
+    }
+
+    fn start_scroll_capture_session(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        monitor: &schim_core::MonitorInfo,
+        region_local: schim_core::LogicalRect,
+    ) {
+        self.cancel_scroll_capture_session();
+        let gpu = match self.ensure_gpu() {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::error!(error = %e, "GPU missing for scroll capture HUD");
+                return;
+            }
+        };
+        let proxy = self.proxy.clone();
+        let prefs = ScrollCapturePrefs {
+            rate_mode: self.config.scroll_capture_rate_mode,
+            manual_speed: self.config.scroll_capture_speed,
+        };
+        match ScrollCaptureSession::start(
+            event_loop,
+            &gpu,
+            monitor,
+            region_local,
+            self.config.save_directory.clone(),
+            prefs,
+            move || {
+                let _ = proxy.send_event(AppUserEvent::TickScrollHud);
+            },
+        ) {
+            Ok(session) => self.scroll_capture = Some(session),
+            Err(e) => tracing::error!(error = %e, "failed to start scroll capture"),
+        }
+    }
+
+    fn cancel_scroll_capture_session(&mut self) {
+        self.scroll_capture = None;
         self.release_gpu_memory_if_idle();
     }
 
@@ -556,22 +754,6 @@ impl SchimApp {
         }
     }
 
-    fn restart_app(&mut self, event_loop: &ActiveEventLoop) {
-        self.config.save_best_effort();
-        if let Ok(exe) = std::env::current_exe() {
-            tracing::info!("restarting Schim to apply startup preferences");
-            if let Err(e) = std::process::Command::new(exe).arg("--settings").spawn() {
-                tracing::error!(error = %e, "failed to spawn restarted Schim process");
-                return;
-            }
-        }
-        self.stop_recording_session();
-        self.close_all_capture_sessions();
-        self.pins.clear();
-        self.settings_win = None;
-        event_loop.exit();
-    }
-
     fn target_dir_ref(&self, target: DirectoryTarget) -> &std::path::Path {
         match target {
             DirectoryTarget::SaveScreenshot => &self.config.save_directory,
@@ -641,6 +823,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         for pin in self.pins.values_mut() {
             handle(pin.poll_tooltip(now), &pin.window);
         }
+        self.compress_next_pin();
         event_loop.set_control_flow(match next_wake {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
@@ -649,10 +832,53 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
+            AppUserEvent::OutputReady {
+                id,
+                clipboard_version,
+                output,
+            } => {
+                self.pending_outputs -= 1;
+                match output {
+                    Ok(output) => {
+                        if let Err(e) = output.publish(
+                            default_clipboard().as_ref(),
+                            id == self.latest_output,
+                            clipboard_version,
+                        ) {
+                            tracing::error!(error = %e, "could not copy finished capture");
+                        }
+                    }
+                    Err(e) => tracing::error!(error = %e, "could not finish capture"),
+                }
+                self.complete_shutdown(event_loop);
+            }
+            _ if self.shutdown.is_some() => {}
+            AppUserEvent::PinCompressed {
+                window,
+                source,
+                store,
+            } => {
+                self.compressing_pin = false;
+                if let Some(store) = store
+                    && let Some(pin) = self.pins.get_mut(&window)
+                    && pin
+                        .doc
+                        .base_frame
+                        .active_frame()
+                        .is_some_and(|f| source.as_ptr() == Arc::as_ptr(f))
+                {
+                    pin.doc.base_frame = store;
+                }
+            }
             AppUserEvent::OcrDone(done) => self.on_ocr_done(*done),
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
                     rec.window.request_redraw();
+                }
+            }
+            AppUserEvent::TickScrollHud => {
+                if let Some(sc) = &self.scroll_capture {
+                    sc.window.request_redraw();
                 }
             }
             AppUserEvent::Action(SystemAction::StartCapture) => {
@@ -705,12 +931,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
             }
             AppUserEvent::Action(SystemAction::Quit) => {
-                self.stop_recording_session();
-                self.close_all_capture_sessions();
-                self.pins.clear();
-                self.settings_win = None;
-                self.config.save_best_effort();
-                event_loop.exit();
+                self.begin_shutdown(Shutdown::Quit, event_loop);
             }
         }
     }
@@ -734,7 +955,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             let outcome = if let Some(rec) = self.recording.as_mut() {
                 match event {
                     WindowEvent::RedrawRequested => {
-                        rec.render(&gpu, &mut self.text_engine);
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        rec.render(&gpu, te);
                         RecordingHudOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -767,6 +989,51 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             return;
         }
 
+        // 1a. Scrolling ("long") screenshot HUD events
+        if self
+            .scroll_capture
+            .as_ref()
+            .is_some_and(|s| s.window.id() == window_id)
+        {
+            let outcome = if let Some(sc) = self.scroll_capture.as_mut() {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        sc.render(&gpu, te);
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::Resized(sz) => {
+                        sc.resize(&gpu, sz.width, sz.height);
+                        sc.window.request_redraw();
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        sc.on_cursor_moved(position.x, position.y);
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        sc.on_mouse_input(state, button)
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => sc.on_key_input(&event),
+                    WindowEvent::CloseRequested => ScrollHudOutcome::Cancel,
+                    _ => ScrollHudOutcome::None,
+                }
+            } else {
+                ScrollHudOutcome::None
+            };
+            match outcome {
+                ScrollHudOutcome::None => {}
+                ScrollHudOutcome::FinishSave | ScrollHudOutcome::FinishCopy => {
+                    if let Some(sc) = self.scroll_capture.take() {
+                        self.spawn_output(sc.finish(outcome == ScrollHudOutcome::FinishSave));
+                    }
+                    self.release_gpu_memory_if_idle();
+                }
+                ScrollHudOutcome::Cancel => self.cancel_scroll_capture_session(),
+            }
+            return;
+        }
+
         // 1b. Settings window events
         if self
             .settings_win
@@ -776,7 +1043,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             let outcome = if let Some(sw) = self.settings_win.as_mut() {
                 match event {
                     WindowEvent::RedrawRequested => {
-                        sw.render(&gpu, &mut self.text_engine);
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        sw.render(&gpu, te);
                         SettingsOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -891,7 +1159,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
                 SettingsOutcome::RestartAppRequested => {
-                    self.restart_app(event_loop);
+                    self.begin_shutdown(Shutdown::Restart, event_loop);
                 }
                 SettingsOutcome::CloseWindow => {
                     self.settings_win = None;
@@ -911,7 +1179,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             if let Some(session) = self.capture_sessions.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
-                        session.render(&gpu, filters, &mut self.text_engine);
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        session.render(&gpu, filters, te);
                     }
                     WindowEvent::Resized(size) => {
                         session.resize(&gpu, size.width, size.height);
@@ -924,16 +1193,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         action = session.on_cursor_moved(position.x, position.y);
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
-                        action = session.on_mouse_input(
-                            state,
-                            button,
-                            &gpu,
-                            filters,
-                            &mut self.text_engine,
-                        );
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        action = session.on_mouse_input(state, button, &gpu, filters, te);
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
-                        action = session.on_key_input(&event, &gpu, filters, &mut self.text_engine);
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        action = session.on_key_input(&event, &gpu, filters, te);
                     }
                     WindowEvent::CloseRequested => {
                         action = SessionAction::CloseAll;
@@ -968,6 +1233,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     self.close_all_capture_sessions();
                     self.start_recording_session(event_loop, &monitor, region_local, format);
                 }
+                SessionAction::BeginScrollCapture {
+                    monitor,
+                    region_local,
+                } => {
+                    self.close_all_capture_sessions();
+                    self.start_scroll_capture_session(event_loop, &monitor, region_local);
+                }
             }
             return;
         }
@@ -978,7 +1250,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             if let Some(pin) = self.pins.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
-                        pin.render(&gpu, filters, &mut self.text_engine);
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        pin.render(&gpu, filters, te);
                     }
                     WindowEvent::Resized(size) => {
                         pin.resize_surface(&gpu, size.width, size.height);
@@ -1000,11 +1273,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         outcome = pin.on_mouse_wheel(delta);
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
-                        outcome =
-                            pin.on_mouse_input(state, button, &gpu, filters, &mut self.text_engine);
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        outcome = pin.on_mouse_input(state, button, &gpu, filters, te);
                     }
                     WindowEvent::KeyboardInput { event, .. } => {
-                        outcome = pin.on_key_input(&event, &gpu, filters, &mut self.text_engine);
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        outcome = pin.on_key_input(&event, &gpu, filters, te);
                     }
                     WindowEvent::CloseRequested => {
                         outcome = PinEventOutcome::CloseSelf;
@@ -1043,7 +1317,7 @@ fn run_self_test() -> Result<(), String> {
     let has_tcc = has_screen_capture_permission();
 
     let (capture_source, test_frame) = if has_tcc {
-        match capturer.capture_all_displays() {
+        match capturer.capture_displays(&topology) {
             Ok(mut frames) if !frames.is_empty() => {
                 ("native screen capture (live)", frames.remove(0).frame)
             }
@@ -1220,4 +1494,48 @@ fn run_self_test() -> Result<(), String> {
         ShortcutSlot::ALL.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Clipboard(Mutex<Vec<u8>>);
+
+    impl schim_pal::ClipboardProvider for Clipboard {
+        fn change_count(&self) -> Option<isize> {
+            Some(2)
+        }
+        fn copy_text(&self, text: &str) -> Result<(), PalError> {
+            self.copy_png_bytes(text.as_bytes())
+        }
+        fn copy_png_bytes(&self, bytes: &[u8]) -> Result<(), PalError> {
+            *self.0.lock().unwrap() = bytes.to_vec();
+            Ok(())
+        }
+        fn copy_rgba_frame(&self, _: &RgbaFrame) -> Result<(), PalError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn delayed_exports_respect_newer_jobs_and_clipboard_changes() {
+        let clipboard = Clipboard::default();
+        CaptureOutput::Png(vec![1])
+            .publish(&clipboard, true, Some(2))
+            .unwrap();
+        CaptureOutput::File("stale".into())
+            .publish(&clipboard, false, Some(2))
+            .unwrap();
+        CaptureOutput::Png(vec![3])
+            .publish(&clipboard, true, Some(1))
+            .unwrap();
+        assert_eq!(*clipboard.0.lock().unwrap(), [1]);
+        CaptureOutput::File("saved".into())
+            .publish(&clipboard, true, Some(2))
+            .unwrap();
+        assert_eq!(*clipboard.0.lock().unwrap(), b"saved");
+    }
 }

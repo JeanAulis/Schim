@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{DisplayId, LogicalRect, MonitorInfo, PointF};
-use schim_pal::platform::{configure_capture_overlay_window, default_clipboard, default_recorder};
+use schim_pal::platform::{configure_capture_overlay_window, default_recorder};
 use schim_pal::{MediaRecorder, RecordingConfig, RecordingFormat};
 use schim_render::{
     GpuContext, HudButtonKind, HudLayout, RecordingHudView, Scene, TextEngine, WindowSurface,
@@ -63,7 +63,7 @@ impl RecordingSession {
     ) -> Result<Self, String> {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_nanos())
             .unwrap_or(0);
         let ext = match format {
             RecordingFormat::Mp4 => "mp4",
@@ -228,22 +228,17 @@ impl RecordingSession {
         }
     }
 
-    pub fn stop_and_finish(mut self) {
-        self.ticker_stop.store(true, Ordering::SeqCst);
-        if let Some(rec) = self.recorder.take() {
-            match rec.stop() {
-                Ok(summary) => {
-                    let path_str = summary.output_path.to_string_lossy().to_string();
-                    let _ = default_clipboard().copy_text(&path_str);
-                    tracing::info!(
-                        path = %summary.output_path.display(),
-                        duration_ms = summary.duration_ms,
-                        frames = summary.frame_count,
-                        "recording finalized (file path copied to clipboard)"
-                    );
-                }
-                Err(e) => tracing::error!(error = %e, "failed to stop recording cleanly"),
-            }
+    pub fn finish(mut self) -> impl FnOnce() -> Result<crate::CaptureOutput, String> {
+        self.ticker_stop.store(true, Ordering::Release);
+        let recorder = self.recorder.take().expect("active recorder");
+        move || {
+            let summary = recorder.stop().map_err(|e| e.to_string())?;
+            tracing::info!(
+                duration_ms = summary.duration_ms,
+                frames = summary.frame_count,
+                "recording finalized"
+            );
+            Ok(crate::CaptureOutput::File(summary.output_path))
         }
     }
 }

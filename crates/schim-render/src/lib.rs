@@ -22,7 +22,8 @@ pub use export::{encode_png, export_document_png, export_document_rgba, readback
 pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{
     HudButtonKind, HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
-    draw_ocr_overlay, draw_pin_window, draw_recording_hud, pin_base_dest_phys,
+    ScrollHudButtonKind, ScrollHudLayout, ScrollHudView, draw_ocr_overlay, draw_pin_window,
+    draw_recording_hud, draw_scroll_capture_hud, pin_base_dest_phys,
 };
 pub use scratch::ScratchStats;
 pub use settings_view::{

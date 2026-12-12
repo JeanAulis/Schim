@@ -398,12 +398,14 @@ pub enum ShortcutSlot {
     CaptureCopy,
     /// After capture: save the selection as PNG and close.
     CaptureSave,
+    /// After capture: hand the selection off to scrolling ("long") screenshot mode.
+    CaptureScroll,
     /// After capture: discard and close the overlay.
     CaptureCancel,
 }
 
 impl ShortcutSlot {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
         Self::GlobalRecord,
@@ -412,6 +414,7 @@ impl ShortcutSlot {
         Self::CaptureSave,
         Self::LocalPin,
         Self::LocalOcr,
+        Self::CaptureScroll,
         Self::CaptureCancel,
         Self::LocalEditPin,
         Self::LocalPassthrough,
@@ -426,11 +429,12 @@ impl ShortcutSlot {
     ];
 
     /// Every in-app (non-global) slot; one binding may be used by only one of them.
-    pub const LOCAL_SLOTS: [Self; 8] = [
+    pub const LOCAL_SLOTS: [Self; 9] = [
         Self::CaptureCopy,
         Self::CaptureSave,
         Self::LocalPin,
         Self::LocalOcr,
+        Self::CaptureScroll,
         Self::CaptureCancel,
         Self::LocalEditPin,
         Self::LocalPassthrough,
@@ -439,11 +443,12 @@ impl ShortcutSlot {
 
     /// Actions available once a capture selection is confirmed; these also accept mouse
     /// gestures. Listed in the order the Settings window shows them.
-    pub const CAPTURE_ACTION_SLOTS: [Self; 5] = [
+    pub const CAPTURE_ACTION_SLOTS: [Self; 6] = [
         Self::CaptureCopy,
         Self::CaptureSave,
         Self::LocalPin,
         Self::LocalOcr,
+        Self::CaptureScroll,
         Self::CaptureCancel,
     ];
 
@@ -482,6 +487,7 @@ impl ShortcutSlot {
             Self::LocalCopyColor => t.slot_local_copy_color,
             Self::CaptureCopy => t.slot_capture_copy,
             Self::CaptureSave => t.slot_capture_save,
+            Self::CaptureScroll => t.slot_capture_scroll,
             Self::CaptureCancel => t.slot_capture_cancel,
         }
     }
@@ -530,6 +536,7 @@ pub struct ShortcutConfig {
     pub local_copy_color: HotkeyBinding,
     pub capture_copy: HotkeyBinding,
     pub capture_save: HotkeyBinding,
+    pub capture_scroll: HotkeyBinding,
     pub capture_cancel: HotkeyBinding,
 }
 
@@ -553,6 +560,7 @@ impl Default for ShortcutConfig {
             local_copy_color: HotkeyBinding::key_only(ShortcutKey::Char('C')),
             capture_copy: HotkeyBinding::key_only(ShortcutKey::Enter),
             capture_save: HotkeyBinding::new(ShortcutModifiers::CMD, ShortcutKey::Char('S')),
+            capture_scroll: HotkeyBinding::key_only(ShortcutKey::Char('L')),
             capture_cancel: HotkeyBinding::key_only(ShortcutKey::Escape),
         }
     }
@@ -572,6 +580,7 @@ impl ShortcutConfig {
             ShortcutSlot::LocalCopyColor => self.local_copy_color,
             ShortcutSlot::CaptureCopy => self.capture_copy,
             ShortcutSlot::CaptureSave => self.capture_save,
+            ShortcutSlot::CaptureScroll => self.capture_scroll,
             ShortcutSlot::CaptureCancel => self.capture_cancel,
         }
     }
@@ -589,6 +598,7 @@ impl ShortcutConfig {
             ShortcutSlot::LocalCopyColor => self.local_copy_color = binding,
             ShortcutSlot::CaptureCopy => self.capture_copy = binding,
             ShortcutSlot::CaptureSave => self.capture_save = binding,
+            ShortcutSlot::CaptureScroll => self.capture_scroll = binding,
             ShortcutSlot::CaptureCancel => self.capture_cancel = binding,
         }
     }

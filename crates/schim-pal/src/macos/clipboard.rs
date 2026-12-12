@@ -16,6 +16,10 @@ impl MacClipboard {
 }
 
 impl ClipboardProvider for MacClipboard {
+    fn change_count(&self) -> Option<isize> {
+        Some(NSPasteboard::generalPasteboard().changeCount())
+    }
+
     fn copy_text(&self, text: &str) -> Result<(), PalError> {
         let pb = NSPasteboard::generalPasteboard();
         pb.clearContents();

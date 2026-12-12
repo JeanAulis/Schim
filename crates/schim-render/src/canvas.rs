@@ -353,8 +353,8 @@ fn draw_arrow(
     scene.fill(Fill::NonZero, transform, to_peniko(color), None, &tri);
 }
 
-fn smooth_path(mut iter: impl Iterator<Item = PointF>) -> BezPath {
-    let mut path = BezPath::new();
+fn smooth_path(mut iter: impl ExactSizeIterator<Item = PointF>) -> BezPath {
+    let mut path = BezPath::with_capacity(iter.len() + 1);
     let Some(first) = iter.next() else {
         return path;
     };

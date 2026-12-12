@@ -73,6 +73,45 @@ impl OcrAccuracy {
     }
 }
 
+/// How scrolling ("long") screenshot capture adjusts its frame-polling interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum ScrollCaptureRateMode {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "manual")]
+    Manual,
+}
+
+impl ScrollCaptureRateMode {
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Manual];
+}
+
+/// Three manual capture-frequency tiers for scrolling ("long") screenshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum ScrollCaptureSpeed {
+    #[serde(rename = "low")]
+    Low,
+    #[default]
+    #[serde(rename = "standard")]
+    Standard,
+    #[serde(rename = "high")]
+    High,
+}
+
+impl ScrollCaptureSpeed {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Standard, Self::High];
+
+    /// Polling interval in milliseconds for this manual tier.
+    pub const fn interval_ms(self) -> u64 {
+        match self {
+            Self::Low => 220,
+            Self::Standard => 140,
+            Self::High => 80,
+        }
+    }
+}
+
 /// Default recording format preference persisted in `config.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub enum RecordingFormatPref {

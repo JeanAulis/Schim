@@ -2002,6 +2002,7 @@ name = "schim-app"
 version = "0.5.0"
 dependencies = [
  "libc",
+ "png",
  "schim-core",
  "schim-gif",
  "schim-pal",

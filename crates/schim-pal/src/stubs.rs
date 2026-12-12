@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 
 use raw_window_handle::HasWindowHandle;
 use schim_core::{
-    LogicalRect, MonitorTopology, OcrDocument, RectF, RgbaFrame, ShortcutConfig, ShortcutSlot,
-    TextStyle, WindowRectInfo,
+    DisplayId, LogicalRect, MonitorTopology, OcrDocument, RectF, RgbaFrame, ShortcutConfig,
+    ShortcutSlot, TextStyle, WindowRectInfo,
 };
 
 use crate::{
     CapturedDisplayFrame, ClipboardProvider, MediaRecorder, OcrHints, OcrProvider, PalError,
-    RecordingConfig, RecordingSummary, ScreenCapturer, SystemAction,
+    RecordingConfig, RecordingSummary, RegionCapturer, ScreenCapturer, SystemAction,
 };
 
 #[derive(Debug, Default)]
@@ -33,6 +33,28 @@ impl ScreenCapturer for StubPlatform {
 
     fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError> {
         Err(PalError::UnsupportedPlatform)
+    }
+}
+
+pub struct StubRegionCapturer;
+
+impl StubRegionCapturer {
+    pub fn open(_display_id: DisplayId, _region_logical: LogicalRect) -> Result<Self, PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+}
+
+impl RegionCapturer for StubRegionCapturer {
+    fn capture_frame(&self) -> Result<RgbaFrame, PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn scale_factor(&self) -> f32 {
+        1.0
     }
 }
 
@@ -156,3 +178,13 @@ pub fn has_screen_capture_permission() -> bool {
 }
 
 pub fn open_screen_recording_settings() {}
+
+pub struct StubScrollFrameOverlay;
+
+impl StubScrollFrameOverlay {
+    pub fn open(_global_rect: LogicalRect) -> Result<Self, PalError> {
+        Ok(Self)
+    }
+
+    pub fn set_warning(&self, _warning: bool) {}
+}

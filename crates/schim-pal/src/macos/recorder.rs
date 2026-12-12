@@ -344,12 +344,13 @@ fn stop_mp4(mp4: SendMp4Handles) -> Result<RecordingSummary, PalError> {
         .map_err(PalError::RecordingFailed)?;
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        match mp4.events_rx.recv_timeout(Duration::from_millis(200)) {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match mp4.events_rx.recv_timeout(remaining) {
             Ok(RecEvent::Finished) => break,
             Ok(RecEvent::Failed(e)) => return Err(PalError::RecordingFailed(e)),
-            Ok(RecEvent::Started) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(RecEvent::Started) => continue,
+            Err(e) => return Err(PalError::RecordingFailed(format!("MP4 finalization: {e}"))),
         }
     }
 

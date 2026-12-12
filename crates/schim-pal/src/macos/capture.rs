@@ -29,7 +29,7 @@ use schim_core::{
 };
 
 use crate::macos::permissions;
-use crate::{CapturedDisplayFrame, PalError, ScreenCapturer};
+use crate::{CapturedDisplayFrame, PalError, RegionCapturer, ScreenCapturer};
 
 #[derive(Debug, Default)]
 pub struct MacScreenCapturer;
@@ -56,6 +56,13 @@ impl ScreenCapturer for MacScreenCapturer {
     }
 
     fn capture_all_displays(&self) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        self.capture_displays(&self.displays()?)
+    }
+
+    fn capture_displays(
+        &self,
+        topology: &MonitorTopology,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         if !permissions::has_screen_capture_permission() {
             let _ = permissions::request_screen_capture_permission();
             if !permissions::has_screen_capture_permission() {
@@ -63,7 +70,6 @@ impl ScreenCapturer for MacScreenCapturer {
             }
         }
 
-        let topology = enumerate_cg_displays()?;
         let content = fetch_shareable_content()?;
         let sc_displays = unsafe { content.displays() };
         let empty_windows: Retained<NSArray<SCWindow>> = NSArray::new();
@@ -106,6 +112,155 @@ impl ScreenCapturer for MacScreenCapturer {
 
     fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError> {
         enumerate_onscreen_windows()
+    }
+}
+
+/// Reusable ScreenCaptureKit region capturer locked to one display sub-rectangle
+/// with all windows owned by this Schim process excluded.
+pub struct MacRegionCapturer {
+    filter: Retained<SCContentFilter>,
+    config: Retained<SCStreamConfiguration>,
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+}
+
+// ScreenCaptureKit filter and configuration objects are immutable after setup and safe to move
+// to the dedicated scroll-capture polling thread.
+unsafe impl Send for MacRegionCapturer {}
+
+impl MacRegionCapturer {
+    pub fn open(display_id: DisplayId, region_logical: LogicalRect) -> Result<Self, PalError> {
+        if !permissions::has_screen_capture_permission() {
+            let _ = permissions::request_screen_capture_permission();
+            if !permissions::has_screen_capture_permission() {
+                return Err(PalError::PermissionDenied("Screen Recording"));
+            }
+        }
+
+        let topology = enumerate_cg_displays()?;
+        let monitor = topology
+            .monitor_by_id(display_id)
+            .or_else(|| topology.primary_monitor())
+            .ok_or_else(|| {
+                PalError::CaptureFailed("no display available for region capture".into())
+            })?;
+
+        let content = fetch_shareable_content()?;
+        let displays = unsafe { content.displays() };
+        let mut target_display: Option<Retained<SCDisplay>> = None;
+        for i in 0..displays.count() {
+            let d = displays.objectAtIndex(i);
+            if unsafe { d.displayID() } == monitor.id.0 {
+                target_display = Some(d);
+                break;
+            }
+        }
+        let sc_display = target_display.ok_or_else(|| {
+            PalError::CaptureFailed("target display not found in SCShareableContent".into())
+        })?;
+
+        // Exclude all windows owned by this Schim process (HUD / border / overlays).
+        let self_pid = std::process::id() as i32;
+        let all_windows = unsafe { content.windows() };
+        let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
+        for i in 0..all_windows.count() {
+            let w = all_windows.objectAtIndex(i);
+            let is_own_pid = unsafe { w.owningApplication() }
+                .map(|app| unsafe { app.processID() } == self_pid)
+                .unwrap_or(false);
+            if is_own_pid {
+                excluded.push(w);
+            }
+        }
+        let excluded_arr = NSArray::from_retained_slice(&excluded);
+
+        let filter = unsafe {
+            SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &sc_display,
+                &excluded_arr,
+            )
+        };
+
+        let scale = f64::from(monitor.scale_factor.max(1.0));
+        let clamped_x = region_logical.x.max(0.0);
+        let clamped_y = region_logical.y.max(0.0);
+        let clamped_w = region_logical
+            .width
+            .max(16.0)
+            .min((monitor.logical_rect.width - clamped_x).max(16.0));
+        let clamped_h = region_logical
+            .height
+            .max(16.0)
+            .min((monitor.logical_rect.height - clamped_y).max(16.0));
+
+        let out_w = ((clamped_w * scale).round() as u32).max(16);
+        let out_h = ((clamped_h * scale).round() as u32).max(16);
+
+        let config = unsafe { SCStreamConfiguration::new() };
+        unsafe {
+            config.setSourceRect(CGRect::new(
+                CGPoint::new(clamped_x, clamped_y),
+                CGSize::new(clamped_w, clamped_h),
+            ));
+            config.setWidth(out_w as usize);
+            config.setHeight(out_h as usize);
+            config.setShowsCursor(false);
+            config.setScalesToFit(true);
+        }
+
+        Ok(Self {
+            filter,
+            config,
+            width: out_w,
+            height: out_h,
+            scale_factor: monitor.scale_factor,
+        })
+    }
+}
+
+impl RegionCapturer for MacRegionCapturer {
+    fn capture_frame(&self) -> Result<RgbaFrame, PalError> {
+        let (tx, rx) = mpsc::channel::<Result<CFRetained<CGImage>, String>>();
+        let block = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
+            if !err.is_null() {
+                let err_ref = unsafe { &*err };
+                let _ = tx.send(Err(err_ref.localizedDescription().to_string()));
+                return;
+            }
+            let Some(nn) = NonNull::new(img) else {
+                let _ = tx.send(Err("SCScreenshotManager returned null CGImage".into()));
+                return;
+            };
+            let retained = unsafe { CFRetained::retain(nn) };
+            let _ = tx.send(Ok(retained));
+        });
+
+        unsafe {
+            SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                &self.filter,
+                &self.config,
+                Some(&block),
+            );
+        }
+
+        let cg_img = rx
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|_| {
+                PalError::CaptureFailed("timed out capturing region via SCScreenshotManager".into())
+            })?
+            .map_err(PalError::CaptureFailed)?;
+
+        cg_image_to_rgba_frame(&cg_img, self.scale_factor)
+    }
+
+    fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn scale_factor(&self) -> f32 {
+        self.scale_factor
     }
 }
 
