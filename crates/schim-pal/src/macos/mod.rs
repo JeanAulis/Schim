@@ -32,6 +32,5 @@ pub use window::{
     MacScrollFrameOverlay, appkit_view_and_window, choose_directory_dialog,
     configure_capture_overlay_window, configure_pin_window, double_click_interval_secs,
     focus_regular_window, open_file_in_default_app, open_url_in_browser,
-    place_and_configure_pin_window,
-    set_window_top_left_frame,
+    place_and_configure_pin_window, set_window_top_left_frame,
 };

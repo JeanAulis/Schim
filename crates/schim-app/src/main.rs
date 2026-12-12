@@ -769,22 +769,6 @@ impl SchimApp {
         }
     }
 
-    fn restart_app(&mut self, event_loop: &ActiveEventLoop) {
-        self.config.save_best_effort();
-        if let Ok(exe) = std::env::current_exe() {
-            tracing::info!("restarting Schim to apply startup preferences");
-            if let Err(e) = std::process::Command::new(exe).arg("--settings").spawn() {
-                tracing::error!(error = %e, "failed to spawn restarted Schim process");
-                return;
-            }
-        }
-        self.stop_recording_session();
-        self.close_all_capture_sessions();
-        self.pins.clear();
-        self.settings_win = None;
-        event_loop.exit();
-    }
-
     fn set_update_status(&mut self, status: UpdateStatus) {
         self.update_status = status.clone();
         if let Some(sw) = &mut self.settings_win {
