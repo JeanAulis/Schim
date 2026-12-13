@@ -43,9 +43,10 @@ pub use shortcut::{
     ShortcutSlot,
 };
 pub use update::{
-    AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, GITHUB_RELEASES_PAGE_URL, ReleaseAsset,
-    ReleaseCheckResult, ReleaseInfo, Sha256, UpdateParseError, UpdateStatus, evaluate_releases,
-    format_bytes, parse_github_releases_json, parse_sha256sums, sha256_file,
+    AppVersion, AvailableUpdate, GITHUB_FEEDBACK_URL, GITHUB_RELEASES_API_URL,
+    GITHUB_RELEASES_PAGE_URL, ReleaseAsset, ReleaseCheckResult, ReleaseInfo, Sha256,
+    UpdateParseError, UpdateStatus, evaluate_releases, format_bytes, parse_github_releases_json,
+    parse_sha256sums, sha256_file,
 };
 
 #[derive(Debug, Error)]

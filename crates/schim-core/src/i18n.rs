@@ -225,6 +225,10 @@ catalog! {
     cat_logs_sub => { zh: "日志级别、滚动文件大小限制与实时日志查看", en: "Log verbosity, rotating file limit, and live log viewer" },
 
     sec_appearance_system => { zh: "界面与系统行为", en: "Appearance & System" },
+    settings_btn_feedback => { zh: "提交反馈", en: "Send Feedback" },
+    pref_feedback => { zh: "问题与建议", en: "Bugs and Suggestions" },
+    pref_feedback_desc => { zh: "在浏览器中打开 GitHub 反馈表单", en: "Open the GitHub feedback form in your browser" },
+    settings_status_feedback_failed => { zh: "无法打开 GitHub 反馈表单，请检查默认浏览器设置", en: "Couldn’t open the GitHub feedback form. Check your default browser settings." },
     sec_software_updates => { zh: "软件更新", en: "Software Updates" },
     sec_config_file => { zh: "配置文件管理", en: "Configuration File" },
     sec_annotation_defaults => { zh: "标注默认样式", en: "Annotation Defaults" },

@@ -1451,6 +1451,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 SettingsOutcome::CancelUpdateRequested => {
                     self.cancel_update_install();
                 }
+                SettingsOutcome::OpenFeedbackRequested => {
+                    if !open_url_in_browser(schim_core::GITHUB_FEEDBACK_URL)
+                        && let Some(sw) = &mut self.settings_win
+                    {
+                        sw.set_status(i18n::t().settings_status_feedback_failed.to_string(), true);
+                    }
+                }
                 SettingsOutcome::OpenReleasePageRequested => {
                     let url = self
                         .update_status

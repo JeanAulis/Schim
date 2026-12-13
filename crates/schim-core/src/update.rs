@@ -15,6 +15,8 @@ pub const GITHUB_REPO_OWNER: &str = "JeanAulis";
 pub const GITHUB_REPO_NAME: &str = "Schim";
 pub const GITHUB_RELEASES_API_URL: &str =
     "https://api.github.com/repos/JeanAulis/Schim/releases?per_page=20";
+pub const GITHUB_FEEDBACK_URL: &str =
+    "https://github.com/JeanAulis/Schim/issues/new?template=feedback.yml";
 pub const GITHUB_RELEASES_PAGE_URL: &str = "https://github.com/JeanAulis/Schim/releases";
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
