@@ -215,6 +215,7 @@ struct SchimApp {
     update_cancel: Option<Arc<AtomicBool>>,
     post_update_record: Option<PostUpdateRecord>,
     startup_whats_new_checked: bool,
+    notes_request_id: u64,
     components: components::ComponentManager,
     startup_update_checked: bool,
     next_doc_id: u64,
@@ -257,6 +258,7 @@ impl SchimApp {
             update_cancel: None,
             post_update_record: updater::load_post_update_record(),
             startup_whats_new_checked: false,
+            notes_request_id: 0,
             components: components::ComponentManager::new(ComponentRegistry::builtin()),
             startup_update_checked: false,
             next_doc_id: 1,
@@ -792,7 +794,6 @@ impl SchimApp {
             return;
         };
         if let Some(win) = &mut self.whats_new_win {
-            win.set_loading();
             win.focus();
             self.fetch_whats_new_notes();
             return;
@@ -834,9 +835,17 @@ impl SchimApp {
         }
         let proxy = self.proxy.clone();
         let locale = i18n::locale();
-        if let Err(e) = updater::spawn_fetch_release_notes(prev, updated, locale, move |ev| {
-            let _ = proxy.send_event(AppUserEvent::Update(Box::new(ev)));
-        }) {
+        // A retry, reopen or language change supersedes any in-flight response.
+        self.notes_request_id += 1;
+        if let Err(e) = updater::spawn_fetch_release_notes(
+            self.notes_request_id,
+            prev,
+            updated,
+            locale,
+            move |ev| {
+                let _ = proxy.send_event(AppUserEvent::Update(Box::new(ev)));
+            },
+        ) {
             tracing::error!(error = %e, "failed to spawn release notes fetch thread");
             if let Some(win) = &mut self.whats_new_win {
                 win.set_failed();
@@ -1094,15 +1103,17 @@ impl SchimApp {
                 self.whats_new_win = None;
                 event_loop.exit();
             }
-            updater::UpdateEvent::ReleaseNotesLoaded { notes } => {
-                if let Some(wn) = &mut self.whats_new_win {
-                    wn.set_loaded(notes);
-                }
-            }
-            updater::UpdateEvent::ReleaseNotesFailed { message } => {
-                tracing::warn!(error = %message, "could not load post-update release notes");
-                if let Some(wn) = &mut self.whats_new_win {
-                    wn.set_failed();
+            updater::UpdateEvent::ReleaseNotes { request_id, result } => {
+                if request_id == self.notes_request_id
+                    && let Some(wn) = &mut self.whats_new_win
+                {
+                    match result {
+                        Ok(notes) => wn.set_loaded(notes),
+                        Err(message) => {
+                            tracing::warn!(error = %message, "could not load post-update release notes");
+                            wn.set_failed();
+                        }
+                    }
                 }
             }
         }

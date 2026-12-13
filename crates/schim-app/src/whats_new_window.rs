@@ -103,6 +103,7 @@ impl WhatsNewWindow {
     }
 
     pub fn focus(&self) {
+        self.window.set_minimized(false);
         let _ = focus_regular_window(&*self.window);
         self.window.request_redraw();
     }

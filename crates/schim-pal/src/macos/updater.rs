@@ -59,6 +59,7 @@ pub fn fetch_text_url(url: &str, user_agent: &str, max_secs: u32) -> Result<Stri
             "--max-time",
         ])
         .arg(max_secs.to_string())
+        .args(["-H", "Cache-Control: no-cache"])
         .args(["-H", "Accept: application/vnd.github+json"])
         .args(["-H", &format!("User-Agent: {user_agent}")])
         .arg(url)

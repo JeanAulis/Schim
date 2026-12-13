@@ -62,11 +62,9 @@ pub enum UpdateEvent {
         message: String,
         release_url: Option<String>,
     },
-    ReleaseNotesLoaded {
-        notes: Vec<VersionReleaseNote>,
-    },
-    ReleaseNotesFailed {
-        message: String,
+    ReleaseNotes {
+        request_id: u64,
+        result: Result<Vec<VersionReleaseNote>, String>,
     },
 }
 
@@ -97,9 +95,20 @@ fn save_post_update_record_to(path: &Path, record: &PostUpdateRecord) -> Result<
     fs::write(path, serialized).map_err(|e| format!("failed to write update record: {e}"))
 }
 
+fn fetch_notes(
+    previous: &AppVersion,
+    updated: &AppVersion,
+    locale: Locale,
+    fetch: impl FnOnce() -> Result<String, String>,
+) -> Result<Vec<VersionReleaseNote>, String> {
+    let releases = parse_github_releases_json(&fetch()?).map_err(|err| err.to_string())?;
+    Ok(collect_release_notes(&releases, previous, updated, locale))
+}
+
 /// Spawns a single background thread to fetch GitHub Releases and collect localized release notes
 /// for every non-draft version in `(previous, updated]`. Never retries in a loop.
 pub fn spawn_fetch_release_notes<F>(
+    request_id: u64,
     previous: AppVersion,
     updated: AppVersion,
     locale: Locale,
@@ -116,26 +125,10 @@ where
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| GITHUB_RELEASES_API_URL.to_string());
             let user_agent = format!("Schim/{}", current_runtime_version());
-            let body = match fetch_secure_text(&api_url, &user_agent, 25) {
-                Ok(text) => text,
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to fetch release notes");
-                    on_event(UpdateEvent::ReleaseNotesFailed { message: err });
-                    return;
-                }
-            };
-            let releases = match parse_github_releases_json(&body) {
-                Ok(list) => list,
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to parse releases JSON for release notes");
-                    on_event(UpdateEvent::ReleaseNotesFailed {
-                        message: err.to_string(),
-                    });
-                    return;
-                }
-            };
-            let notes = collect_release_notes(&releases, &previous, &updated, locale);
-            on_event(UpdateEvent::ReleaseNotesLoaded { notes });
+            let result = fetch_notes(&previous, &updated, locale, || {
+                fetch_secure_text(&api_url, &user_agent, 25)
+            });
+            on_event(UpdateEvent::ReleaseNotes { request_id, result });
         })
         .map(|_| ())
 }
@@ -450,6 +443,25 @@ mod tests {
     fn rejects_plain_http_download_urls_by_default() {
         assert!(validate_download_url("https://github.com/JeanAulis/Schim/releases").is_ok());
         assert!(validate_download_url("http://example.com/Schim.dmg").is_err());
+    }
+
+    #[test]
+    fn reopening_notes_fetches_edited_body_in_current_language() {
+        let prev = AppVersion::parse("0.5.3-rc.2").unwrap();
+        let target = AppVersion::parse("0.5.3-rc.3").unwrap();
+        let mut replies = [
+            r#"[{"tag_name":"v0.5.3-rc.3","body":"old"}]"#,
+            r###"[{"tag_name":"v0.5.3-rc.3","body":"## 中文\r\n修复\r\n## English\r\nFixed"}]"###,
+        ]
+        .into_iter();
+        let mut open = || {
+            fetch_notes(&prev, &target, Locale::ZhHans, || {
+                replies.next().map(String::from).ok_or("offline".into())
+            })
+        };
+        assert_eq!(open().unwrap()[0].notes, "old");
+        assert_eq!(open().unwrap()[0].notes, "修复");
+        assert_eq!(open().unwrap_err(), "offline");
     }
 
     #[test]
