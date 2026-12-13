@@ -241,6 +241,23 @@ impl AppConfig {
         }
     }
 
+    pub fn backup(&self, dir: &std::path::Path) -> std::io::Result<PathBuf> {
+        let source = Self::config_path();
+        if !source.try_exists()? {
+            self.save_best_effort();
+        }
+        let stamp = schim_pal::platform::local_timestamp_now()
+            .replace(['-', ':'], "")
+            .replace(' ', "-");
+        let target = dir.join(format!("schim-config-{stamp}.toml"));
+        fs::File::create_new(&target)?;
+        if let Err(err) = fs::copy(source, &target) {
+            let _ = fs::remove_file(&target);
+            return Err(err);
+        }
+        Ok(target)
+    }
+
     pub fn save_best_effort(&self) {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {

@@ -1419,6 +1419,24 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.set_status(i18n::t().settings_status_logs_copied.to_string(), false);
                     }
                 }
+                SettingsOutcome::BackupRequested => {
+                    if let Some(dir) = choose_directory_dialog(None) {
+                        let result = self.config.backup(&dir);
+                        if let Some(sw) = &mut self.settings_win {
+                            let t = i18n::t();
+                            match result {
+                                Ok(path) => sw.set_status(
+                                    i18n::fill(t.backup_ok, &[&path.display().to_string()]),
+                                    false,
+                                ),
+                                Err(e) => sw.set_status(
+                                    i18n::fill(t.backup_failed, &[&e.to_string()]),
+                                    true,
+                                ),
+                            }
+                        }
+                    }
+                }
                 SettingsOutcome::ClearLogsRequested => {
                     let success = logging::clear();
                     if let Some(sw) = &mut self.settings_win {

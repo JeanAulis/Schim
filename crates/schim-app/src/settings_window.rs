@@ -130,6 +130,7 @@ pub enum SettingsOutcome {
     OpenDirectoryRequested(DirectoryTarget),
     OpenLogFileRequested,
     CopyLogsRequested,
+    BackupRequested,
     ClearLogsRequested,
     ReloadRequested,
     OpenConfigRequested,
@@ -626,6 +627,7 @@ impl SettingsWindow {
                 self.window.set_theme(winit_theme(self.config.theme));
                 SettingsOutcome::ConfigUpdated(self.config.clone(), change)
             }
+            SettingsButtonKind::BackupConfig => SettingsOutcome::BackupRequested,
             SettingsButtonKind::OpenConfigFile => {
                 self.recording_slot = None;
                 self.status_message = i18n::t().settings_status_opened_config.to_string();

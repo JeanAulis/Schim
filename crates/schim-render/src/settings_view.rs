@@ -355,6 +355,7 @@ pub enum SettingsButtonKind {
     ModalPanel,
     CancelModal,
     ConfirmModal,
+    BackupConfig,
     ResetPageDefaults,
     ResetAllDefaults,
     OpenConfigFile,
@@ -902,16 +903,9 @@ fn draw_content_header(
 
     let mut right = main_x + main_w - CONTENT_PAD_X;
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
-    for (kind, label) in [
-        (
-            SettingsButtonKind::ResetAllDefaults,
-            t.settings_btn_reset_all,
-        ),
-        (
-            SettingsButtonKind::ResetPageDefaults,
-            t.settings_btn_reset_page,
-        ),
-    ] {
+    {
+        let kind = SettingsButtonKind::ResetPageDefaults;
+        let label = t.settings_btn_reset_page;
         let width = text_engine.measure_styled_text(label, style, None).0 + 20.0;
         right -= width;
         draw_compact_button(
@@ -927,7 +921,6 @@ fn draw_content_header(
             view.hovered_button,
             None,
         );
-        right -= 6.0;
     }
 
     let sep = Rect::new(
@@ -1295,7 +1288,69 @@ fn draw_general_tab(
         bx -= 5.0;
     }
 
-    row_rect.bottom()
+    let top = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        row_rect.bottom() + SECTION_GAP,
+        width,
+        t.maintenance,
+        112.,
+    );
+    draw_row_sep(
+        scene,
+        pal,
+        ui_to_phys,
+        x + CARD_PAD_X,
+        top + 56.,
+        width - 2. * CARD_PAD_X,
+    );
+    for (offset, kind, label, desc) in [
+        (
+            0.,
+            SettingsButtonKind::BackupConfig,
+            t.backup_config,
+            t.backup_desc,
+        ),
+        (
+            56.,
+            SettingsButtonKind::ResetAllDefaults,
+            t.settings_btn_reset_all,
+            t.reset_desc,
+        ),
+    ] {
+        let bw = text_engine.measure_styled_text(label, btn_style, None).0 + 24.;
+        let rect = RectF::new(
+            x + width - CARD_PAD_X - bw,
+            top + offset + (56. - CONTROL_H) * 0.5,
+            bw,
+            CONTROL_H,
+        );
+        text_engine.draw_styled_text(
+            scene,
+            desc,
+            PointF::new(x + CARD_PAD_X, top + offset + 19.),
+            btn_style,
+            Some(width - 2. * CARD_PAD_X - bw - 12.),
+            ui_to_phys,
+        );
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            rect,
+            kind,
+            label,
+            false,
+            view.hovered_button,
+            Some(layout.body_rect),
+        );
+    }
+    top + 112.
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4085,10 +4140,8 @@ mod tests {
                     };
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
 
-                    for kind in [
-                        SettingsButtonKind::ResetPageDefaults,
-                        SettingsButtonKind::ResetAllDefaults,
-                    ] {
+                    {
+                        let kind = SettingsButtonKind::ResetPageDefaults;
                         let (_, rect) = layout.buttons.iter().find(|(k, _)| *k == kind).unwrap();
                         assert_eq!(layout.hit_test(rect.center()), Some(kind));
                     }
