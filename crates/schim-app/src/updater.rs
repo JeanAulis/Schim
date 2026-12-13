@@ -11,12 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use schim_core::i18n;
+use schim_core::i18n::{self, Locale};
 use schim_core::{
-    AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, ReleaseCheckResult, evaluate_releases,
-    parse_github_releases_json, parse_sha256sums, sha256_file,
+    AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, PostUpdateRecord, ReleaseCheckResult,
+    VersionReleaseNote, collect_release_notes, evaluate_releases, parse_github_releases_json,
+    parse_sha256sums, sha256_file,
 };
 use schim_pal::PalError;
+use schim_pal::paths::post_update_record_path;
 use schim_pal::platform::{
     current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
     fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable,
@@ -60,6 +62,82 @@ pub enum UpdateEvent {
         message: String,
         release_url: Option<String>,
     },
+    ReleaseNotesLoaded {
+        notes: Vec<VersionReleaseNote>,
+    },
+    ReleaseNotesFailed {
+        message: String,
+    },
+}
+
+/// Loads the persisted post-update record (`last_update.toml`) if present and valid.
+pub fn load_post_update_record() -> Option<PostUpdateRecord> {
+    load_post_update_record_from(&post_update_record_path())
+}
+
+fn load_post_update_record_from(path: &Path) -> Option<PostUpdateRecord> {
+    let raw = fs::read_to_string(path).ok()?;
+    let record: PostUpdateRecord = toml::from_str(&raw).ok()?;
+    record.parsed_range()?;
+    Some(record)
+}
+
+/// Saves the compact post-update record (version numbers + read flag only) to disk.
+pub fn save_post_update_record(record: &PostUpdateRecord) -> Result<(), String> {
+    save_post_update_record_to(&post_update_record_path(), record)
+}
+
+fn save_post_update_record_to(path: &Path, record: &PostUpdateRecord) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create update state dir: {e}"))?;
+    }
+    let serialized =
+        toml::to_string_pretty(record).map_err(|e| format!("failed to serialize record: {e}"))?;
+    fs::write(path, serialized).map_err(|e| format!("failed to write update record: {e}"))
+}
+
+/// Spawns a single background thread to fetch GitHub Releases and collect localized release notes
+/// for every non-draft version in `(previous, updated]`. Never retries in a loop.
+pub fn spawn_fetch_release_notes<F>(
+    previous: AppVersion,
+    updated: AppVersion,
+    locale: Locale,
+    on_event: F,
+) -> std::io::Result<()>
+where
+    F: Fn(UpdateEvent) + Send + 'static,
+{
+    thread::Builder::new()
+        .name("schim-release-notes".into())
+        .spawn(move || {
+            let api_url = std::env::var("SCHIM_UPDATE_API_URL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| GITHUB_RELEASES_API_URL.to_string());
+            let user_agent = format!("Schim/{}", current_runtime_version());
+            let body = match fetch_secure_text(&api_url, &user_agent, 25) {
+                Ok(text) => text,
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to fetch release notes");
+                    on_event(UpdateEvent::ReleaseNotesFailed { message: err });
+                    return;
+                }
+            };
+            let releases = match parse_github_releases_json(&body) {
+                Ok(list) => list,
+                Err(err) => {
+                    tracing::warn!(error = %err, "failed to parse releases JSON for release notes");
+                    on_event(UpdateEvent::ReleaseNotesFailed {
+                        message: err.to_string(),
+                    });
+                    return;
+                }
+            };
+            let notes = collect_release_notes(&releases, &previous, &updated, locale);
+            on_event(UpdateEvent::ReleaseNotesLoaded { notes });
+        })
+        .map(|_| ())
 }
 
 /// Reads the running application version (preferring OS bundle metadata when packaged,
@@ -236,8 +314,11 @@ where
     let _work_guard = TempDirGuard(work_dir.clone());
     let tmp_dmg = work_dir.join(dmg_name);
 
+    // Capture the running version BEFORE replacing the `.app` bundle on disk.
+    let previous_version = current_runtime_version();
+
     // 1. Download package with periodic progress reporting and cancellation.
-    let user_agent = format!("Schim/{}", current_runtime_version());
+    let user_agent = format!("Schim/{previous_version}");
     on_event(UpdateEvent::DownloadProgress {
         version: update.version.clone(),
         downloaded_bytes: 0,
@@ -288,6 +369,14 @@ where
         version: update.version.clone(),
     });
     install_dmg_into_app_bundle(&tmp_dmg, &work_dir, &target_app).map_err(pal_err_message)?;
+
+    // Record the old -> new version range so the relaunched build shows What's New once.
+    if let Ok(target_ver) = AppVersion::parse(&update.version) {
+        let record = PostUpdateRecord::new_pending(&previous_version, &target_ver);
+        if let Err(err) = save_post_update_record(&record) {
+            tracing::warn!(error = %err, "failed to write post-update record");
+        }
+    }
 
     Ok(InstallOutcome::Installed(target_app))
 }
@@ -361,5 +450,35 @@ mod tests {
     fn rejects_plain_http_download_urls_by_default() {
         assert!(validate_download_url("https://github.com/JeanAulis/Schim/releases").is_ok());
         assert!(validate_download_url("http://example.com/Schim.dmg").is_err());
+    }
+
+    #[test]
+    fn post_update_record_file_roundtrip_and_read_flag() {
+        let dir = std::env::temp_dir().join(format!(
+            "schim-post-update-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let path = dir.join("last_update.toml");
+
+        let prev = AppVersion::parse("0.5.1").unwrap();
+        let target = AppVersion::parse("0.5.3-rc.1").unwrap();
+        let mut record = PostUpdateRecord::new_pending(&prev, &target);
+        save_post_update_record_to(&path, &record).unwrap();
+
+        let loaded = load_post_update_record_from(&path).expect("should load pending record");
+        assert!(loaded.should_auto_show(&target));
+        assert!(!loaded.shown);
+
+        record.mark_shown();
+        save_post_update_record_to(&path, &record).unwrap();
+        let loaded_after = load_post_update_record_from(&path).expect("should load read record");
+        assert!(loaded_after.shown);
+        assert!(!loaded_after.should_auto_show(&target));
+        assert!(loaded_after.parsed_range().is_some());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

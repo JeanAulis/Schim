@@ -157,12 +157,9 @@ pub fn open_file_in_default_app(path: &Path) {
 }
 
 /// Opens an `https://` URL in the user's default browser.
-pub fn open_url_in_browser(url: &str) {
-    let ns_str = NSString::from_str(url);
-    if let Some(ns_url) = NSURL::URLWithString(&ns_str) {
-        let ws = NSWorkspace::sharedWorkspace();
-        let _ = ws.openURL(&ns_url);
-    }
+pub fn open_url_in_browser(url: &str) -> bool {
+    NSURL::URLWithString(&NSString::from_str(url))
+        .is_some_and(|url| NSWorkspace::sharedWorkspace().openURL(&url))
 }
 
 /// Displays a native macOS folder selection dialog and returns the chosen path.

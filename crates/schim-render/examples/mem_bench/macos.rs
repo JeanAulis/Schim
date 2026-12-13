@@ -59,6 +59,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
     SettingsValuesView {
         language: Language::default(),
         theme: ThemeMode::default(),
+        menu_bar_click: Default::default(),
         show_in_dock: false,
         gpu_power_preference: GpuPowerPreference::default(),
         update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,
@@ -69,6 +70,8 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         ocr_accuracy: OcrAccuracy::default(),
         scroll_capture_rate_mode: schim_core::ScrollCaptureRateMode::default(),
         scroll_capture_speed: schim_core::ScrollCaptureSpeed::default(),
+        screenshot_format: schim_core::ScreenshotFormat::default(),
+        jpeg_quality: schim_core::DEFAULT_JPEG_QUALITY,
         save_dir_display: "~/Pictures/Schim",
         recording_dir_display: "~/Movies/Schim",
         default_recording_format: RecordingFormatPref::default(),
@@ -80,6 +83,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         capture_microphone: false,
         shortcuts,
         log_bytes: 0,
+        undo: None,
         pending_confirmation: None,
         retention_days: 7,
         log_level: LogLevel::default(),
@@ -119,6 +123,8 @@ fn render_settings(gpu: &GpuContext, te: &mut TextEngine) -> wgpu::Texture {
                     values: settings_values(&shortcuts),
                     app_version: env!("CARGO_PKG_VERSION"),
                     update_status: &schim_core::UpdateStatus::Idle,
+                    update_notes_range: None,
+                    optional_components: &[],
                     restart_needed: false,
                     dock_restart_pending: false,
                     gpu_restart_pending: false,
@@ -130,6 +136,7 @@ fn render_settings(gpu: &GpuContext, te: &mut TextEngine) -> wgpu::Texture {
                     body_scroll_y: 0.0,
                     log_scroll_y: 0.0,
                     status_message: "",
+                    status_saved: false,
                     status_is_error: false,
                 };
                 draw_settings_panel(&mut scene, &view, te);

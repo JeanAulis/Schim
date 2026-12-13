@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use raw_window_handle::HasWindowHandle;
 use schim_core::{
-    DisplayId, LogicalRect, MonitorTopology, OcrDocument, RectF, RgbaFrame, ShortcutConfig,
-    ShortcutSlot, TextStyle, WindowRectInfo,
+    ComponentPrompt, ComponentPromptAction, DisplayId, LogicalRect, MonitorTopology, OcrDocument,
+    RectF, RgbaFrame, ShortcutConfig, ShortcutSlot, TextStyle, WindowRectInfo,
 };
 
 use crate::{
@@ -126,6 +126,7 @@ impl StubStatusBar {
 
     pub fn set_has_pins(&self, _has_pins: bool) {}
     pub fn set_recording(&self, _recording: bool, _binding: &schim_core::HotkeyBinding) {}
+    pub fn set_menu_bar_click(&self, _click: schim_core::settings::MenuBarClick) {}
     pub fn update_shortcuts(&self, _shortcuts: &ShortcutConfig) {}
 
     pub fn set_update_available(&mut self, _version: Option<&str>) {}
@@ -173,7 +174,9 @@ pub fn focus_regular_window(_window: &impl HasWindowHandle) -> Result<(), PalErr
 
 pub fn open_file_in_default_app(_path: &Path) {}
 
-pub fn open_url_in_browser(_url: &str) {}
+pub fn open_url_in_browser(_url: &str) -> bool {
+    false
+}
 
 pub fn choose_directory_dialog(_initial_dir: Option<&Path>) -> Option<PathBuf> {
     None
@@ -231,6 +234,28 @@ pub fn install_dmg_into_app_bundle(
 }
 
 pub fn schedule_relaunch_app(_app_bundle: &Path) -> Result<(), PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn probe_optional_component(_install_rel_path: &str) -> Result<bool, PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn install_optional_component(
+    _url: &str,
+    _install_rel_path: &str,
+    _expected_sha256: &str,
+    _expected_bytes: u64,
+    _user_agent: &str,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _on_progress: &dyn Fn(u64, u64),
+) -> Result<bool, PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn show_optional_component_prompt(
+    _prompt: &ComponentPrompt,
+) -> Result<ComponentPromptAction, PalError> {
     Err(PalError::UnsupportedPlatform)
 }
 

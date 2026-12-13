@@ -9,16 +9,16 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use schim_core::{
     AnnotationNode, ClickButton, ClickTracker, ColorFormat, ColorRgba, ControlHandleKind,
     DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId,
-    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, ShortcutKey,
-    ShortcutSlot, TextStyle, ToolKind, WindowRectInfo,
+    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig,
+    ShortcutKey, ShortcutSlot, TextStyle, ToolKind, WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
 };
 use schim_pal::RecordingFormat;
 use schim_pal::platform::{default_clipboard, double_click_interval};
 use schim_render::{
     BaseLayer, CaptureOverlayView, FilterPipelineCache, GpuContext, Scene, TextEngine,
-    ToolbarButtonKind, ToolbarLayout, WindowSurface, draw_capture_overlay, export_document_png,
-    export_document_rgba, peniko,
+    ToolbarButtonKind, ToolbarLayout, WindowSurface, draw_capture_overlay, export_document_rgba,
+    export_document_screenshot, peniko,
 };
 use winit::event::{ElementState, KeyEvent, MouseButton};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -141,6 +141,7 @@ pub struct CaptureSession {
     /// right double-click bound to an action can put it back and run the action instead.
     right_click_restore: Option<SelectionSnapshot>,
     save_dir: PathBuf,
+    screenshot_export: ScreenshotExportOptions,
     shortcuts: ShortcutConfig,
     scene: Scene,
     /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
@@ -165,6 +166,7 @@ impl CaptureSession {
         color_format: ColorFormat,
         ocr_accurate: bool,
         save_dir: PathBuf,
+        screenshot_export: ScreenshotExportOptions,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
         let phys = window.inner_size();
@@ -226,6 +228,7 @@ impl CaptureSession {
             clicks: ClickTracker::new(double_click_interval(), DOUBLE_CLICK_SLOP),
             right_click_restore: None,
             save_dir,
+            screenshot_export,
             shortcuts,
             scene: Scene::new(),
             cursor_icon: CursorIcon::Default,
@@ -239,11 +242,13 @@ impl CaptureSession {
         color_format: ColorFormat,
         ocr_accurate: bool,
         save_dir: PathBuf,
+        screenshot_export: ScreenshotExportOptions,
         shortcuts: ShortcutConfig,
     ) {
         self.color_format = color_format;
         self.ocr_accurate = ocr_accurate;
         self.save_dir = save_dir;
+        self.screenshot_export = screenshot_export;
         self.shortcuts = shortcuts;
     }
 
@@ -1246,14 +1251,15 @@ impl CaptureSession {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        match export_document_png(
+        match export_document_screenshot(
             gpu,
             filters,
             text_engine,
             &mut self.doc,
             Some(&self.base_layer),
+            self.screenshot_export,
         ) {
-            Ok(png_bytes) => {
+            Ok(bytes) => {
                 if let Err(e) = fs::create_dir_all(&self.save_dir) {
                     tracing::error!(error = %e, dir = %self.save_dir.display(), "mkdir failed");
                     return;
@@ -1262,14 +1268,20 @@ impl CaptureSession {
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let out_path = self.save_dir.join(format!("Schim_{ts}.png"));
-                if let Err(e) = fs::write(&out_path, &png_bytes) {
+                let ext = self.screenshot_export.format.extension();
+                let out_path = self.save_dir.join(format!("Schim_{ts}.{ext}"));
+                if let Err(e) = fs::write(&out_path, &bytes) {
                     tracing::error!(error = %e, path = %out_path.display(), "save failed");
                 } else {
-                    tracing::info!(path = %out_path.display(), bytes = png_bytes.len(), "saved PNG");
+                    tracing::info!(
+                        path = %out_path.display(),
+                        format = ?self.screenshot_export.format,
+                        bytes = bytes.len(),
+                        "saved screenshot"
+                    );
                 }
             }
-            Err(e) => tracing::error!(error = %e, "offscreen PNG export failed"),
+            Err(e) => tracing::error!(error = %e, "offscreen screenshot export failed"),
         }
     }
 }

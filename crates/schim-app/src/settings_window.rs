@@ -5,11 +5,12 @@ use std::time::Instant;
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, DOUBLE_CLICK_SLOP,
-    GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
-    LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
-    STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutKey,
-    ShortcutModifiers, ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, ComponentStateView,
+    DOUBLE_CLICK_SLOP, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS,
+    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy,
+    PointF, RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureRateMode,
+    ScrollCaptureSpeed, SettingsCategory, ShortcutKey, ShortcutModifiers, ShortcutSlot, ThemeMode,
+    UpdateCheckFrequency, UpdateStatus,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -130,13 +131,19 @@ pub enum SettingsOutcome {
     OpenDirectoryRequested(DirectoryTarget),
     OpenLogFileRequested,
     CopyLogsRequested,
+    UndoRequested,
+    BackupRequested,
     ClearLogsRequested,
     ReloadRequested,
     OpenConfigRequested,
     CheckForUpdatesRequested,
     InstallUpdateRequested,
     CancelUpdateRequested,
+    OpenFeedbackRequested,
     OpenReleasePageRequested,
+    OpenWhatsNewRequested,
+    InstallComponentRequested(usize),
+    CancelComponentRequested(usize),
     RestartAppRequested,
     CloseWindow,
 }
@@ -163,6 +170,7 @@ pub struct SettingsWindow {
     cached_log_gen: u64,
     log_bytes: u64,
     pending_confirmation: Option<SettingsButtonKind>,
+    saved_until: Option<Instant>,
     status_message: String,
     status_is_error: bool,
     cursor_logical: PointF,
@@ -245,6 +253,7 @@ impl SettingsWindow {
             cached_log_gen: 0,
             log_bytes: 0,
             pending_confirmation: None,
+            saved_until: None,
             status_message,
             status_is_error,
             cursor_logical: PointF::new(0.0, 0.0),
@@ -290,7 +299,29 @@ impl SettingsWindow {
         &self.cached_logs
     }
 
+    pub fn show_save_result(&mut self, result: std::io::Result<()>) {
+        if let Err(err) = result {
+            self.set_status(i18n::fill(i18n::t().settings_save_failed, &[&err]), true);
+            return;
+        }
+        let stamp = schim_pal::platform::local_timestamp_now();
+        let time = stamp.rsplit(' ').next().unwrap_or(&stamp);
+        self.status_message.push_str(" · ");
+        self.status_message.push_str(time);
+        self.status_is_error = false;
+        self.saved_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+    }
+
+    pub fn poll_saved_status(&mut self, now: Instant) -> Option<Instant> {
+        if self.saved_until.is_some_and(|at| now >= at) {
+            self.saved_until = None;
+            self.window.request_redraw();
+        }
+        self.saved_until
+    }
+
     pub fn set_status(&mut self, msg: String, is_error: bool) {
+        self.saved_until = None;
         self.status_message = msg;
         self.status_is_error = is_error;
         self.window.request_redraw();
@@ -309,6 +340,7 @@ impl SettingsWindow {
         self.os_conflict_slots = os_conflict_slots;
         self.recording_slot = None;
         self.open_dropdown = None;
+        self.saved_until = None;
         self.status_message = status_message;
         self.status_is_error = status_is_error;
         if self.active_category == SettingsCategory::Logs {
@@ -327,6 +359,7 @@ impl SettingsWindow {
     pub fn set_os_conflicts(&mut self, os_conflict_slots: Vec<ShortcutSlot>) {
         self.os_conflict_slots = os_conflict_slots;
         if !self.os_conflict_slots.is_empty() {
+            self.saved_until = None;
             self.status_message = i18n::t().settings_status_register_failed.to_string();
             self.status_is_error = true;
         }
@@ -354,7 +387,14 @@ impl SettingsWindow {
         }
     }
 
-    pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+    pub fn render(
+        &mut self,
+        gpu: &GpuContext,
+        text_engine: &mut TextEngine,
+        undo: Option<(Option<SettingsCategory>, bool)>,
+        update_notes_range: Option<(&str, &str)>,
+        optional_components: &[ComponentStateView<'_>],
+    ) {
         if self.active_category == SettingsCategory::Logs {
             let log_gen = logging::generation();
             if log_gen != self.cached_log_gen {
@@ -381,6 +421,7 @@ impl SettingsWindow {
             values: SettingsValuesView {
                 language: self.config.language,
                 theme: self.config.theme,
+                menu_bar_click: self.config.menu_bar_click,
                 show_in_dock: self.config.show_in_dock,
                 gpu_power_preference: self.config.gpu_power_preference,
                 update_check_frequency: self.config.update_check_frequency,
@@ -391,6 +432,8 @@ impl SettingsWindow {
                 ocr_accuracy: self.config.ocr_accuracy,
                 scroll_capture_rate_mode: self.config.scroll_capture_rate_mode,
                 scroll_capture_speed: self.config.scroll_capture_speed,
+                screenshot_format: self.config.screenshot_format,
+                jpeg_quality: self.config.jpeg_quality,
                 save_dir_display: &save_dir_display,
                 recording_dir_display: &recording_dir_display,
                 default_recording_format: self.config.default_recording_format,
@@ -409,6 +452,7 @@ impl SettingsWindow {
                 capture_microphone: self.config.capture_microphone,
                 shortcuts: &self.config.shortcuts,
                 log_bytes: self.log_bytes,
+                undo,
                 pending_confirmation: self.pending_confirmation,
                 retention_days: self.config.logging.retention_days,
                 log_level: self.config.logging.level,
@@ -418,6 +462,8 @@ impl SettingsWindow {
             },
             app_version: &self.app_version,
             update_status: &self.update_status,
+            update_notes_range,
+            optional_components,
             restart_needed: self.config.needs_restart_since(&self.boot),
             dock_restart_pending: self.config.show_in_dock != self.boot.show_in_dock,
             gpu_restart_pending: self.config.gpu_power_preference != self.boot.gpu_power_preference,
@@ -429,6 +475,7 @@ impl SettingsWindow {
             body_scroll_y: self.body_scroll_y,
             log_scroll_y: self.log_scroll_y,
             status_message: &self.status_message,
+            status_saved: self.saved_until.is_some(),
             status_is_error: self.status_is_error,
         };
         self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
@@ -459,6 +506,9 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
+        if self.pending_confirmation.is_some() {
+            return SettingsOutcome::None;
+        }
         let dy = match delta {
             MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
             MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale_factor.max(0.1),
@@ -506,9 +556,15 @@ impl SettingsWindow {
         }
 
         let hit = self.layout.hit_test(self.cursor_logical);
-        if self.pending_confirmation.is_some() && self.pending_confirmation != hit {
-            self.pending_confirmation = None;
-            self.window.request_redraw();
+        if self.pending_confirmation.is_some() {
+            match hit {
+                Some(SettingsButtonKind::ConfirmModal) => {}
+                Some(SettingsButtonKind::ModalPanel) => return SettingsOutcome::None,
+                _ => {
+                    self.pending_confirmation = None;
+                    return SettingsOutcome::Redraw;
+                }
+            }
         }
 
         // Dismiss open dropdown if clicking outside it unless clicking an option or its trigger.
@@ -540,6 +596,7 @@ impl SettingsWindow {
 
         let Some(btn) = hit else {
             if self.recording_slot.take().is_some() {
+                self.saved_until = None;
                 self.status_message = i18n::t().settings_status_cancelled.to_string();
                 self.status_is_error = false;
                 return SettingsOutcome::Redraw;
@@ -572,6 +629,7 @@ impl SettingsWindow {
             SettingsButtonKind::SlotPill(slot) => {
                 if self.recording_slot == Some(slot) {
                     self.recording_slot = None;
+                    self.saved_until = None;
                     self.status_message = i18n::t().settings_status_cancelled.to_string();
                     self.status_is_error = false;
                 } else {
@@ -582,6 +640,7 @@ impl SettingsWindow {
                     } else {
                         i18n::t().settings_status_recording
                     };
+                    self.saved_until = None;
                     self.status_message = i18n::fill(template, &[&slot.label()]);
                     self.status_is_error = false;
                 }
@@ -591,11 +650,16 @@ impl SettingsWindow {
             | SettingsButtonKind::ResetAllDefaults
             | SettingsButtonKind::ClearLogs => {
                 self.recording_slot = None;
-                if self.pending_confirmation.take() != Some(btn) {
-                    self.pending_confirmation = Some(btn);
-                    self.status_message.clear();
-                    return SettingsOutcome::Redraw;
-                }
+                self.pending_confirmation = Some(btn);
+                SettingsOutcome::Redraw
+            }
+            SettingsButtonKind::ModalPanel | SettingsButtonKind::CancelModal => {
+                SettingsOutcome::None
+            }
+            SettingsButtonKind::ConfirmModal => {
+                let Some(btn) = self.pending_confirmation.take() else {
+                    return SettingsOutcome::None;
+                };
                 if btn == SettingsButtonKind::ClearLogs {
                     return SettingsOutcome::ClearLogsRequested;
                 }
@@ -612,8 +676,11 @@ impl SettingsWindow {
                 self.window.set_theme(winit_theme(self.config.theme));
                 SettingsOutcome::ConfigUpdated(self.config.clone(), change)
             }
+            SettingsButtonKind::UndoReset => SettingsOutcome::UndoRequested,
+            SettingsButtonKind::BackupConfig => SettingsOutcome::BackupRequested,
             SettingsButtonKind::OpenConfigFile => {
                 self.recording_slot = None;
+                self.saved_until = None;
                 self.status_message = i18n::t().settings_status_opened_config.to_string();
                 self.status_is_error = false;
                 SettingsOutcome::OpenConfigRequested
@@ -634,9 +701,25 @@ impl SettingsWindow {
                 self.recording_slot = None;
                 SettingsOutcome::CancelUpdateRequested
             }
+            SettingsButtonKind::OpenFeedback => {
+                self.recording_slot = None;
+                SettingsOutcome::OpenFeedbackRequested
+            }
             SettingsButtonKind::OpenReleasePage => {
                 self.recording_slot = None;
                 SettingsOutcome::OpenReleasePageRequested
+            }
+            SettingsButtonKind::OpenWhatsNew => {
+                self.recording_slot = None;
+                SettingsOutcome::OpenWhatsNewRequested
+            }
+            SettingsButtonKind::InstallComponent(idx) => {
+                self.recording_slot = None;
+                SettingsOutcome::InstallComponentRequested(idx)
+            }
+            SettingsButtonKind::CancelComponent(idx) => {
+                self.recording_slot = None;
+                SettingsOutcome::CancelComponentRequested(idx)
             }
             SettingsButtonKind::OpenLogFile => SettingsOutcome::OpenLogFileRequested,
             SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,
@@ -662,6 +745,7 @@ impl SettingsWindow {
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
                 self.recording_slot = None;
+                self.saved_until = None;
                 self.status_message = i18n::t().settings_status_cancelled.to_string();
                 self.status_is_error = false;
                 return SettingsOutcome::Redraw;
@@ -749,6 +833,7 @@ impl SettingsWindow {
         match self.config.shortcuts.try_set(slot, binding) {
             Ok(()) => {
                 self.recording_slot = None;
+                self.saved_until = None;
                 self.status_message = i18n::fill(
                     i18n::t().settings_status_updated,
                     &[&slot.label(), &binding.display_macos()],
@@ -757,6 +842,7 @@ impl SettingsWindow {
                 SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit)
             }
             Err(err) => {
+                self.saved_until = None;
                 self.status_message = err.to_string();
                 self.status_is_error = true;
                 SettingsOutcome::Redraw
@@ -796,6 +882,13 @@ impl SettingsWindow {
                 if let Some(&mode) = ThemeMode::ALL.get(idx) {
                     self.config.theme = mode;
                     self.window.set_theme(winit_theme(mode));
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::MenuClick => {
+                if let Some(&click) = schim_core::settings::MenuBarClick::ALL.get(idx) {
+                    self.config.menu_bar_click = click;
                 } else {
                     changed = false;
                 }
@@ -870,6 +963,20 @@ impl SettingsWindow {
                 if let Some(&speed) = ScrollCaptureSpeed::ALL.get(idx) {
                     self.config.scroll_capture_speed = speed;
                     self.config.scroll_capture_rate_mode = ScrollCaptureRateMode::Manual;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::ScreenshotFormat => {
+                if let Some(&fmt) = ScreenshotFormat::ALL.get(idx) {
+                    self.config.screenshot_format = fmt;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::JpegQuality => {
+                if let Some(&q) = JPEG_QUALITY_PRESETS.get(idx) {
+                    self.config.jpeg_quality = q;
                 } else {
                     changed = false;
                 }
@@ -964,6 +1071,7 @@ impl SettingsWindow {
             return SettingsOutcome::Redraw;
         }
 
+        self.saved_until = None;
         self.status_message = if restart_item && self.config.needs_restart_since(&self.boot) {
             i18n::t().settings_status_pref_restart.to_string()
         } else {

@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod clipboard;
+pub mod components;
 pub mod hotkey;
 pub mod ime;
 pub mod ocr;
@@ -15,6 +16,9 @@ pub use capture::{
     MacRegionCapturer, MacScreenCapturer, enumerate_cg_displays, enumerate_onscreen_windows,
 };
 pub use clipboard::{MacClipboard, encode_rgba_frame_as_png};
+pub use components::{
+    install_optional_component, probe_optional_component, show_optional_component_prompt,
+};
 pub use hotkey::MacGlobalHotkeys;
 pub use ime::NativeImeSession;
 pub use ocr::MacVisionOcr;

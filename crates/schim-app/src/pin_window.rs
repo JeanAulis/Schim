@@ -8,13 +8,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
     AnnotationNode, ColorRgba, ControlHandleKind, FilterMode, LogicalRect, MonitorInfo, NodeId,
-    PointF, RectF, RgbaFrame, SchimDocument, ShortcutConfig, TextStyle, ToolKind,
+    PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig, TextStyle,
+    ToolKind,
 };
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     BaseDraw, BaseLayer, FilterPipelineCache, GpuContext, PIN_TOOLBAR_MIN_WIDTH, PinActionKind,
     PinOverlayLayout, PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface,
-    draw_pin_window, estimate_pin_toolbar_height, export_document_png, export_document_rgba,
+    draw_pin_window, estimate_pin_toolbar_height, export_document_rgba, export_document_screenshot,
     peniko, pin_base_dest_phys,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
@@ -93,6 +94,7 @@ pub struct PinWindow {
     modifiers: ModifiersState,
     last_click: Option<(Instant, PointF)>,
     save_dir: PathBuf,
+    screenshot_export: ScreenshotExportOptions,
     shortcuts: ShortcutConfig,
     scene: Scene,
     /// Tooltip of the hovered button in either the action bar or the editing toolbar.
@@ -110,6 +112,7 @@ impl PinWindow {
         stroke_width: f32,
         ocr_accurate: bool,
         save_dir: PathBuf,
+        screenshot_export: ScreenshotExportOptions,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
         let started = Instant::now();
@@ -187,6 +190,7 @@ impl PinWindow {
             modifiers: ModifiersState::empty(),
             last_click: None,
             save_dir,
+            screenshot_export,
             shortcuts,
             scene: Scene::new(),
             tooltip: HoverTooltip::default(),
@@ -210,10 +214,12 @@ impl PinWindow {
         &mut self,
         ocr_accurate: bool,
         save_dir: PathBuf,
+        screenshot_export: ScreenshotExportOptions,
         shortcuts: ShortcutConfig,
     ) {
         self.ocr_accurate = ocr_accurate;
         self.save_dir = save_dir;
+        self.screenshot_export = screenshot_export;
         self.shortcuts = shortcuts;
     }
 
@@ -997,21 +1003,27 @@ impl PinWindow {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        if let Ok(png_bytes) = export_document_png(
+        if let Ok(bytes) = export_document_screenshot(
             gpu,
             filters,
             text_engine,
             &mut self.doc,
             Some(&self.base_layer),
+            self.screenshot_export,
         ) && fs::create_dir_all(&self.save_dir).is_ok()
         {
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let out_path = self.save_dir.join(format!("Schim_Pin_{ts}.png"));
-            let _ = fs::write(&out_path, &png_bytes);
-            tracing::info!(path = %out_path.display(), "saved Pin PNG");
+            let ext = self.screenshot_export.format.extension();
+            let out_path = self.save_dir.join(format!("Schim_Pin_{ts}.{ext}"));
+            let _ = fs::write(&out_path, &bytes);
+            tracing::info!(
+                path = %out_path.display(),
+                format = ?self.screenshot_export.format,
+                "saved Pin screenshot"
+            );
         }
     }
 }

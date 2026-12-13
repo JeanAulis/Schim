@@ -35,6 +35,8 @@ pub enum PalError {
     RecordingFailed(String),
     #[error("update failed: {0}")]
     UpdateFailed(String),
+    #[error("optional component operation failed: {0}")]
+    ComponentFailed(String),
 }
 
 /// Captured display pixel snapshot bound to a display ID.

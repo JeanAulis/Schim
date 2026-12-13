@@ -2,9 +2,10 @@
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, GIF_FPS_PRESETS,
-    GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel,
-    MP4_FPS_PRESETS, OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
+    ComponentStatus, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
+    JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS,
+    OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS, ScreenshotFormat,
     ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
     ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus, format_bytes,
 };
@@ -313,6 +314,7 @@ pub const fn settings_window_bg(dark: bool) -> Color {
 pub enum DropdownId {
     Language,
     Appearance,
+    MenuClick,
     DockVisibility,
     GpuPower,
     AutoCheckUpdates,
@@ -323,6 +325,8 @@ pub enum DropdownId {
     OcrAccuracy,
     ScrollCaptureRateMode,
     ScrollCaptureSpeed,
+    ScreenshotFormat,
+    JpegQuality,
     DefaultRecordingFormat,
     Mp4Resolution,
     Mp4Quality,
@@ -352,6 +356,11 @@ pub enum SettingsButtonKind {
     ChooseDirectory(DirectoryTarget),
     OpenDirectory(DirectoryTarget),
     SlotPill(ShortcutSlot),
+    ModalPanel,
+    CancelModal,
+    ConfirmModal,
+    UndoReset,
+    BackupConfig,
     ResetPageDefaults,
     ResetAllDefaults,
     OpenConfigFile,
@@ -359,7 +368,11 @@ pub enum SettingsButtonKind {
     CheckForUpdates,
     InstallUpdate,
     CancelUpdate,
+    OpenFeedback,
     OpenReleasePage,
+    OpenWhatsNew,
+    InstallComponent(usize),
+    CancelComponent(usize),
     OpenLogFile,
     CopyLogs,
     ClearLogs,
@@ -401,6 +414,7 @@ impl SettingsLayout {
 pub struct SettingsValuesView<'a> {
     pub language: Language,
     pub theme: ThemeMode,
+    pub menu_bar_click: schim_core::settings::MenuBarClick,
     pub show_in_dock: bool,
     pub gpu_power_preference: GpuPowerPreference,
     pub update_check_frequency: UpdateCheckFrequency,
@@ -411,6 +425,8 @@ pub struct SettingsValuesView<'a> {
     pub ocr_accuracy: OcrAccuracy,
     pub scroll_capture_rate_mode: ScrollCaptureRateMode,
     pub scroll_capture_speed: ScrollCaptureSpeed,
+    pub screenshot_format: ScreenshotFormat,
+    pub jpeg_quality: u8,
     pub save_dir_display: &'a str,
     pub recording_dir_display: &'a str,
     pub default_recording_format: RecordingFormatPref,
@@ -422,6 +438,7 @@ pub struct SettingsValuesView<'a> {
     pub capture_microphone: bool,
     pub shortcuts: &'a ShortcutConfig,
     pub log_bytes: u64,
+    pub undo: Option<(Option<SettingsCategory>, bool)>,
     pub pending_confirmation: Option<SettingsButtonKind>,
     pub retention_days: u32,
     pub log_level: LogLevel,
@@ -438,6 +455,8 @@ pub struct SettingsPanelView<'a> {
     pub values: SettingsValuesView<'a>,
     pub app_version: &'a str,
     pub update_status: &'a UpdateStatus,
+    pub update_notes_range: Option<(&'a str, &'a str)>,
+    pub optional_components: &'a [ComponentStateView<'a>],
     pub restart_needed: bool,
     pub dock_restart_pending: bool,
     pub gpu_restart_pending: bool,
@@ -449,6 +468,7 @@ pub struct SettingsPanelView<'a> {
     pub body_scroll_y: f32,
     pub log_scroll_y: f32,
     pub status_message: &'a str,
+    pub status_saved: bool,
     pub status_is_error: bool,
 }
 
@@ -652,6 +672,81 @@ pub fn draw_settings_panel(
         );
     }
 
+    if let Some(action) = view.values.pending_confirmation {
+        use SettingsButtonKind::*;
+        let t = i18n::t();
+        let (title, detail) = match action {
+            ResetPageDefaults => (t.settings_confirm_page, t.reset_page_detail),
+            ResetAllDefaults => (t.settings_confirm_all, t.reset_all_detail),
+            ClearLogs => (t.btn_clear_logs, t.clear_logs_detail),
+            _ => return layout,
+        };
+        layout.buttons.clear();
+        layout.dropdown_items.clear();
+        scene.fill(
+            Fill::NonZero,
+            ui_to_phys,
+            Color::from_rgba8(0, 0, 0, 115),
+            None,
+            &bg,
+        );
+        let w = (vw - 48.).min(420.);
+        let style = TextStyle::new(14., WEIGHT_REGULAR, pal.text_primary);
+        let h = 124.
+            + text_engine
+                .measure_styled_text(detail, style, Some(w - 48.))
+                .1;
+        let x = (vw - w) * 0.5;
+        let y = (vh - h) * 0.5;
+        let rect = RectF::new(x, y, w, h);
+        layout.buttons.push((ModalPanel, rect));
+        scene.fill(
+            Fill::NonZero,
+            ui_to_phys,
+            pal.bg_card,
+            None,
+            &RoundedRect::from_rect(to_kurbo_rect(rect), 14.),
+        );
+        text_engine.draw_styled_text(
+            scene,
+            title,
+            PointF::new(x + 24., y + 20.),
+            TextStyle::new(17., WEIGHT_MEDIUM, pal.text_status_err),
+            Some(w - 48.),
+            ui_to_phys,
+        );
+        text_engine.draw_styled_text(
+            scene,
+            detail,
+            PointF::new(x + 24., y + 54.),
+            style,
+            Some(w - 48.),
+            ui_to_phys,
+        );
+        let danger = Palette {
+            accent_fill: Color::from_rgba8(198, 42, 49, 255),
+            accent_fill_hover: Color::from_rgba8(175, 30, 39, 255),
+            ..pal
+        };
+        for (kind, label, offset) in [
+            (CancelModal, t.btn_cancel_update, 212.),
+            (ConfirmModal, t.confirm_action, 112.),
+        ] {
+            draw_compact_button(
+                scene,
+                text_engine,
+                &danger,
+                &mut layout,
+                ui_to_phys,
+                RectF::new(x + w - offset, y + h - 52., 88., CONTROL_H),
+                kind,
+                label,
+                kind == ConfirmModal,
+                view.hovered_button,
+                None,
+            );
+        }
+    }
     layout
 }
 
@@ -823,21 +918,26 @@ fn draw_content_header(
     );
 
     let mut right = main_x + main_w - CONTENT_PAD_X;
+    if let Some((Some(page), enabled)) = view.values.undo
+        && page == view.active_category
+    {
+        right = draw_undo(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            view,
+            ui_to_phys,
+            right,
+            6.,
+            enabled,
+            None,
+        );
+    }
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
-    for (kind, label, confirm) in [
-        (
-            SettingsButtonKind::ResetAllDefaults,
-            t.settings_btn_reset_all,
-            t.settings_confirm_all,
-        ),
-        (
-            SettingsButtonKind::ResetPageDefaults,
-            t.settings_btn_reset_page,
-            t.settings_confirm_page,
-        ),
-    ] {
-        let pending = view.values.pending_confirmation == Some(kind);
-        let label = if pending { confirm } else { label };
+    {
+        let kind = SettingsButtonKind::ResetPageDefaults;
+        let label = t.settings_btn_reset_page;
         let width = text_engine.measure_styled_text(label, style, None).0 + 20.0;
         right -= width;
         draw_compact_button(
@@ -849,11 +949,10 @@ fn draw_content_header(
             RectF::new(right, 6.0, width, CONTROL_H),
             kind,
             label,
-            pending,
+            false,
             view.hovered_button,
             None,
         );
-        right -= 6.0;
     }
 
     let sep = Rect::new(
@@ -953,6 +1052,12 @@ fn draw_footer(
     if !view.status_message.is_empty() {
         let color = if view.status_is_error {
             pal.text_status_err
+        } else if view.status_saved {
+            if view.dark {
+                ColorRgba::new(83, 208, 133, 255)
+            } else {
+                ColorRgba::new(15, 123, 60, 255)
+            }
         } else {
             pal.text_muted
         };
@@ -1016,6 +1121,7 @@ fn draw_general_tab(
         &[
             DropdownId::Language,
             DropdownId::Appearance,
+            DropdownId::MenuClick,
             DropdownId::DockVisibility,
             DropdownId::GpuPower,
         ],
@@ -1025,6 +1131,7 @@ fn draw_general_tab(
     let r1_h = measure_dropdown_row_h(text_engine, t.pref_language_desc, width, card1_dd_w);
     let r2_h = measure_dropdown_row_h(text_engine, t.pref_appearance_desc, width, card1_dd_w);
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_dock_desc, width, card1_dd_w);
+    let click_h = measure_dropdown_row_h(text_engine, t.click_detail, width, card1_dd_w);
     let r4_h = measure_dropdown_row_h(text_engine, t.pref_gpu_desc, width, card1_dd_w);
 
     let card1_y = draw_section_card(
@@ -1036,7 +1143,7 @@ fn draw_general_tab(
         y,
         width,
         t.sec_appearance_system,
-        r1_h + r2_h + r3_h + r4_h,
+        r1_h + r2_h + r3_h + r4_h + click_h,
     );
 
     let mut ry = card1_y;
@@ -1130,6 +1237,28 @@ fn draw_general_tab(
         None,
     );
     ry += r4_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, click_h),
+        card1_dd_w,
+        RowText {
+            title: t.click_pref,
+            desc: t.click_detail,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::MenuClick,
+        view.values.menu_bar_click.label(),
+        None,
+    );
+    ry += click_h;
 
     y = ry + SECTION_GAP;
 
@@ -1141,6 +1270,19 @@ fn draw_general_tab(
         pal,
         layout,
         triggers,
+        ui_to_phys,
+        x,
+        y,
+        width,
+    ) + SECTION_GAP;
+
+    // ── Optional Components Card ─────────────────────────────────────────────
+    y = draw_optional_components_card(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
         ui_to_phys,
         x,
         y,
@@ -1221,7 +1363,86 @@ fn draw_general_tab(
         bx -= 5.0;
     }
 
-    row_rect.bottom()
+    let top = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        row_rect.bottom() + SECTION_GAP,
+        width,
+        t.maintenance,
+        112.,
+    );
+    draw_row_sep(
+        scene,
+        pal,
+        ui_to_phys,
+        x + CARD_PAD_X,
+        top + 56.,
+        width - 2. * CARD_PAD_X,
+    );
+    for (offset, kind, label, desc) in [
+        (
+            0.,
+            SettingsButtonKind::BackupConfig,
+            t.backup_config,
+            t.backup_desc,
+        ),
+        (
+            56.,
+            SettingsButtonKind::ResetAllDefaults,
+            t.settings_btn_reset_all,
+            t.reset_desc,
+        ),
+    ] {
+        let bw = text_engine.measure_styled_text(label, btn_style, None).0 + 24.;
+        let rect = RectF::new(
+            x + width - CARD_PAD_X - bw,
+            top + offset + (56. - CONTROL_H) * 0.5,
+            bw,
+            CONTROL_H,
+        );
+        if kind == SettingsButtonKind::ResetAllDefaults
+            && let Some((None, enabled)) = view.values.undo
+        {
+            draw_undo(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                view,
+                ui_to_phys,
+                rect.x - 6.,
+                rect.y,
+                enabled,
+                Some(layout.body_rect),
+            );
+        } else {
+            text_engine.draw_styled_text(
+                scene,
+                desc,
+                PointF::new(x + CARD_PAD_X, top + offset + 19.),
+                btn_style,
+                Some(width - 2. * CARD_PAD_X - bw - 12.),
+                ui_to_phys,
+            );
+        }
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            rect,
+            kind,
+            label,
+            false,
+            view.hovered_button,
+            Some(layout.body_rect),
+        );
+    }
+    top + 112.
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1382,6 +1603,21 @@ fn draw_updates_card(
     );
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_update_channel_desc, width, card_dd_w);
 
+    let whats_new_desc = match view.update_notes_range {
+        Some((prev, new)) => i18n::fill(t.pref_whats_new_range_desc, &[&prev, &new]),
+        None => t.pref_whats_new_empty_desc.to_string(),
+    };
+    let (wn_tw, _) = text_engine.measure_styled_text(t.btn_view_whats_new, btn_style, None);
+    let wn_btn_w = (wn_tw + 20.0).max(88.0);
+    let wn_desc_max_w = (width - CARD_PAD_X * 2.0 - wn_btn_w - 16.0).max(110.0);
+    let r4_h = measure_row_text_h(text_engine, &whats_new_desc, wn_desc_max_w);
+
+    let feedback_w = text_engine
+        .measure_styled_text(t.settings_btn_feedback, btn_style, None)
+        .0
+        + 20.0;
+    let feedback_text_w = width - CARD_PAD_X * 2.0 - feedback_w - 16.0;
+    let feedback_h = measure_row_text_h(text_engine, t.pref_feedback_desc, feedback_text_w);
     let card_y = draw_section_card(
         scene,
         text_engine,
@@ -1391,7 +1627,7 @@ fn draw_updates_card(
         y,
         width,
         t.sec_software_updates,
-        r1_h + r2_h + r3_h,
+        r1_h + r2_h + r3_h + r4_h + feedback_h,
     );
 
     // Row 1: version status + progress bar + action buttons.
@@ -1569,7 +1805,389 @@ fn draw_updates_card(
         bool_enabled_label(view.values.include_prereleases),
         None,
     );
-    ry + r3_h
+    ry += r3_h;
+
+    // Row 4: post-update What's New entry (enabled only when a previous update record exists).
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    let row4_rect = RectF::new(x, ry, width, r4_h);
+    draw_row_text_block(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        row4_rect,
+        RowText {
+            title: t.pref_whats_new,
+            desc: &whats_new_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        wn_desc_max_w,
+    );
+    let wn_brect = RectF::new(
+        row4_rect.right() - CARD_PAD_X - wn_btn_w,
+        row4_rect.y + (row4_rect.height - CONTROL_H) * 0.5,
+        wn_btn_w,
+        CONTROL_H,
+    );
+    if view.update_notes_range.is_some() {
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            wn_brect,
+            SettingsButtonKind::OpenWhatsNew,
+            t.btn_view_whats_new,
+            false,
+            view.hovered_button,
+            Some(layout.body_rect),
+        );
+    } else {
+        let rr = RoundedRect::from_rect(to_kurbo_rect(wn_brect), RADIUS_CONTROL);
+        scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &rr);
+        let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted);
+        let (ltw, lth) = text_engine.measure_styled_text(t.btn_view_whats_new, style, None);
+        text_engine.draw_styled_text(
+            scene,
+            t.btn_view_whats_new,
+            PointF::new(
+                wn_brect.x + (wn_brect.width - ltw) * 0.5,
+                wn_brect.y + (wn_brect.height - lth) * 0.5,
+            ),
+            style,
+            None,
+            ui_to_phys,
+        );
+    }
+    ry += r4_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    let row = RectF::new(x, ry, width, feedback_h);
+    draw_row_text_block(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        row,
+        RowText {
+            title: t.pref_feedback,
+            desc: t.pref_feedback_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        feedback_text_w,
+    );
+    draw_compact_button(
+        scene,
+        text_engine,
+        pal,
+        layout,
+        ui_to_phys,
+        RectF::new(
+            row.right() - CARD_PAD_X - feedback_w,
+            ry + (feedback_h - CONTROL_H) * 0.5,
+            feedback_w,
+            CONTROL_H,
+        ),
+        SettingsButtonKind::OpenFeedback,
+        t.settings_btn_feedback,
+        false,
+        view.hovered_button,
+        Some(layout.body_rect),
+    );
+    row.bottom()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_optional_components_card(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    ui_to_phys: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> f32 {
+    let t = i18n::t();
+
+    if view.optional_components.is_empty() {
+        let desc_max_w = (width - CARD_PAD_X * 2.0).max(120.0);
+        let row_h = measure_row_text_h(text_engine, t.comp_empty_desc, desc_max_w);
+        let card_y = draw_section_card(
+            scene,
+            text_engine,
+            pal,
+            ui_to_phys,
+            x,
+            y,
+            width,
+            t.sec_optional_components,
+            row_h,
+        );
+        draw_row_text_block(
+            scene,
+            text_engine,
+            pal,
+            ui_to_phys,
+            RectF::new(x, card_y, width, row_h),
+            RowText {
+                title: t.comp_empty_title,
+                desc: t.comp_empty_desc,
+                restart_badge: false,
+                restart_pending: false,
+            },
+            desc_max_w,
+        );
+        return card_y + row_h;
+    }
+
+    struct RowSpec<'a> {
+        title: &'a str,
+        desc: String,
+        is_error: bool,
+        requires_restart: bool,
+        progress: Option<f32>,
+        action_kind: Option<SettingsButtonKind>,
+        action_label: &'a str,
+        action_primary: bool,
+        btn_w: f32,
+        desc_max_w: f32,
+        row_h: f32,
+    }
+
+    let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
+    let mut rows: Vec<RowSpec<'_>> = Vec::with_capacity(view.optional_components.len());
+    let mut total_h = 0.0f32;
+
+    for (idx, item) in view.optional_components.iter().enumerate() {
+        let desc = item.descriptor;
+        let size_label = format_bytes(desc.estimated_size_bytes);
+        let mut is_error = false;
+        let mut progress = None;
+        let (status_line, action_kind, action_label, action_primary) = match item.status {
+            ComponentStatus::Unknown => (
+                format!("{} · {}", desc.purpose_text(), t.comp_status_unknown),
+                Some(SettingsButtonKind::InstallComponent(idx)),
+                t.comp_btn_download,
+                false,
+            ),
+            ComponentStatus::NotInstalled => (
+                format!(
+                    "{} · {}",
+                    desc.purpose_text(),
+                    i18n::fill(t.comp_status_not_installed, &[&size_label])
+                ),
+                Some(SettingsButtonKind::InstallComponent(idx)),
+                t.comp_btn_download,
+                true,
+            ),
+            ComponentStatus::Installed => (
+                format!("{} · {}", desc.purpose_text(), t.comp_status_installed),
+                None,
+                t.comp_btn_installed,
+                false,
+            ),
+            ComponentStatus::Installing {
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                let text = if *total_bytes > 0 {
+                    let frac = (*downloaded_bytes as f32 / *total_bytes as f32).clamp(0.0, 1.0);
+                    let pct = (frac * 100.0).round() as u32;
+                    progress = Some(frac);
+                    let dl = format_bytes(*downloaded_bytes);
+                    let tot = format_bytes(*total_bytes);
+                    i18n::fill(t.comp_status_downloading, &[&pct, &dl, &tot])
+                } else {
+                    progress = Some(0.2);
+                    let dl = format_bytes(*downloaded_bytes);
+                    i18n::fill(t.comp_status_downloading_unknown, &[&dl])
+                };
+                (
+                    text,
+                    Some(SettingsButtonKind::CancelComponent(idx)),
+                    t.btn_cancel_update,
+                    false,
+                )
+            }
+            ComponentStatus::Failed { reason } => {
+                is_error = true;
+                (
+                    i18n::fill(t.comp_status_failed, &[reason]),
+                    Some(SettingsButtonKind::InstallComponent(idx)),
+                    t.comp_btn_download,
+                    false,
+                )
+            }
+        };
+
+        let (tw, _) = text_engine.measure_styled_text(action_label, btn_style, None);
+        let btn_w = (tw + 20.0).max(68.0);
+        let desc_max_w = (width - CARD_PAD_X * 2.0 - btn_w - 16.0).max(110.0);
+        let extra_progress_h = if progress.is_some() { 11.0 } else { 0.0 };
+        let row_h = measure_row_text_h(text_engine, &status_line, desc_max_w) + extra_progress_h;
+        total_h += row_h;
+
+        rows.push(RowSpec {
+            title: desc.display_name(),
+            desc: status_line,
+            is_error,
+            requires_restart: desc.requires_restart,
+            progress,
+            action_kind,
+            action_label,
+            action_primary,
+            btn_w,
+            desc_max_w,
+            row_h,
+        });
+    }
+
+    let card_y = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_optional_components,
+        total_h,
+    );
+
+    let mut ry = card_y;
+    for (idx, spec) in rows.into_iter().enumerate() {
+        if idx > 0 {
+            draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+        }
+        let row_rect = RectF::new(x, ry, width, spec.row_h);
+        let title_style = TextStyle::new(FONT_ROW_TITLE, WEIGHT_REGULAR, pal.text_primary);
+        let desc_color = if spec.is_error {
+            pal.text_status_err
+        } else {
+            pal.text_muted
+        };
+        let desc_style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, desc_color);
+        let (tw, title_h) = text_engine.measure_styled_text(spec.title, title_style, None);
+        let (_, desc_h) =
+            text_engine.measure_styled_text(&spec.desc, desc_style, Some(spec.desc_max_w));
+        let extra_progress_h = if spec.progress.is_some() { 11.0 } else { 0.0 };
+        let gap = 2.5f32;
+        let block_h = title_h + gap + desc_h + extra_progress_h;
+        let title_x = row_rect.x + CARD_PAD_X;
+        let title_y = row_rect.y + (row_rect.height - block_h) * 0.5;
+
+        text_engine.draw_styled_text(
+            scene,
+            spec.title,
+            PointF::new(title_x, title_y),
+            title_style,
+            None,
+            ui_to_phys,
+        );
+
+        if spec.requires_restart {
+            let badge_text = t.badge_restart_needed;
+            let badge_style = TextStyle::new(FONT_BADGE, WEIGHT_MEDIUM, pal.badge_fg);
+            let (bw, bh) = text_engine.measure_styled_text(badge_text, badge_style, None);
+            let badge_h = 16.0f32;
+            let badge_w = bw + 10.0;
+            let badge_rect = RectF::new(
+                title_x + tw + 8.0,
+                title_y + (title_h - badge_h) * 0.5,
+                badge_w,
+                badge_h,
+            );
+            let brr = RoundedRect::from_rect(to_kurbo_rect(badge_rect), RADIUS_BADGE);
+            scene.fill(Fill::NonZero, ui_to_phys, pal.badge_bg, None, &brr);
+            text_engine.draw_styled_text(
+                scene,
+                badge_text,
+                PointF::new(badge_rect.x + 5.0, badge_rect.y + (badge_h - bh) * 0.5),
+                badge_style,
+                None,
+                ui_to_phys,
+            );
+        }
+
+        let desc_y = title_y + title_h + gap;
+        text_engine.draw_styled_text(
+            scene,
+            &spec.desc,
+            PointF::new(title_x, desc_y),
+            desc_style,
+            Some(spec.desc_max_w),
+            ui_to_phys,
+        );
+
+        if let Some(frac) = spec.progress {
+            let bar_y = desc_y + desc_h + 6.0;
+            let bar_w = spec.desc_max_w.min(280.0);
+            let bar_h = 4.0f32;
+            let track = RoundedRect::new(
+                f64::from(title_x),
+                f64::from(bar_y),
+                f64::from(title_x + bar_w),
+                f64::from(bar_y + bar_h),
+                2.0,
+            );
+            scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &track);
+            let fill_w = (bar_w * frac.clamp(0.0, 1.0)).max(bar_h);
+            let fill_rr = RoundedRect::new(
+                f64::from(title_x),
+                f64::from(bar_y),
+                f64::from(title_x + fill_w.min(bar_w)),
+                f64::from(bar_y + bar_h),
+                2.0,
+            );
+            scene.fill(Fill::NonZero, ui_to_phys, pal.accent_fill, None, &fill_rr);
+        }
+
+        let brect = RectF::new(
+            row_rect.right() - CARD_PAD_X - spec.btn_w,
+            row_rect.y + (row_rect.height - CONTROL_H) * 0.5,
+            spec.btn_w,
+            CONTROL_H,
+        );
+        if let Some(kind) = spec.action_kind {
+            draw_compact_button(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                ui_to_phys,
+                brect,
+                kind,
+                spec.action_label,
+                spec.action_primary,
+                view.hovered_button,
+                Some(layout.body_rect),
+            );
+        } else {
+            let rr = RoundedRect::from_rect(to_kurbo_rect(brect), RADIUS_CONTROL);
+            scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &rr);
+            let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted);
+            let (ltw, lth) = text_engine.measure_styled_text(spec.action_label, style, None);
+            text_engine.draw_styled_text(
+                scene,
+                spec.action_label,
+                PointF::new(
+                    brect.x + (brect.width - ltw) * 0.5,
+                    brect.y + (brect.height - lth) * 0.5,
+                ),
+                style,
+                None,
+                ui_to_phys,
+            );
+        }
+
+        ry += spec.row_h;
+    }
+
+    ry
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1789,7 +2407,81 @@ fn draw_capture_tab(
         None,
     );
 
-    card3_y + r5_h + r6_h
+    y = card3_y + r5_h + r6_h + SECTION_GAP;
+
+    let export_fmt_lbl = screenshot_format_label(view.values.screenshot_format);
+    let jpeg_enabled = view.values.screenshot_format == ScreenshotFormat::Jpeg;
+    let jpeg_quality_lbl = jpeg_quality_label(view.values.jpeg_quality);
+    let card4_dd_w = card_dropdown_width(
+        text_engine,
+        &[DropdownId::ScreenshotFormat, DropdownId::JpegQuality],
+        &view.values,
+    );
+    let r7_h = measure_dropdown_row_h(
+        text_engine,
+        t.pref_screenshot_format_desc,
+        width,
+        card4_dd_w,
+    );
+    let r8_h = measure_dropdown_row_h(text_engine, t.pref_jpeg_quality_desc, width, card4_dd_w);
+
+    let card4_y = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_screenshot_export,
+        r7_h + r8_h,
+    );
+
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card4_y, width, r7_h),
+        card4_dd_w,
+        RowText {
+            title: t.pref_screenshot_format,
+            desc: t.pref_screenshot_format_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::ScreenshotFormat,
+        export_fmt_lbl,
+        None,
+    );
+    draw_row_sep(scene, pal, ui_to_phys, x, card4_y + r7_h, width);
+
+    draw_dropdown_row_with_enabled(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card4_y + r7_h, width, r8_h),
+        card4_dd_w,
+        RowText {
+            title: t.pref_jpeg_quality,
+            desc: t.pref_jpeg_quality_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::JpegQuality,
+        &jpeg_quality_lbl,
+        None,
+        jpeg_enabled,
+    );
+
+    card4_y + r7_h + r8_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2317,14 +3009,7 @@ fn draw_logs_tab(
     let btn_style = TextStyle::new(11.0, WEIGHT_REGULAR, pal.text_control);
     let mut bx = x + width;
     for (kind, label) in [
-        (
-            SettingsButtonKind::ClearLogs,
-            if view.values.pending_confirmation == Some(SettingsButtonKind::ClearLogs) {
-                t.btn_confirm_clear_logs
-            } else {
-                t.btn_clear_logs
-            },
-        ),
+        (SettingsButtonKind::ClearLogs, t.btn_clear_logs),
         (SettingsButtonKind::CopyLogs, t.btn_copy_logs),
     ] {
         let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
@@ -2569,6 +3254,18 @@ fn card_dropdown_width(
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, ColorRgba::WHITE);
     let mut widest = DROPDOWN_MIN_W;
     for &id in dd_ids {
+        if matches!(
+            id,
+            DropdownId::GpuPower
+                | DropdownId::OcrAccuracy
+                | DropdownId::ScrollCaptureRateMode
+                | DropdownId::DefaultRecordingFormat
+                | DropdownId::Mp4Codec
+                | DropdownId::ScreenshotFormat
+        ) {
+            widest = widest.max(184.);
+            continue;
+        }
         for opt in build_dropdown_options(id, values) {
             let (tw, _) = text_engine.measure_styled_text(&opt.label, style, None);
             let swatch_w = if opt.swatch.is_some() { 15.0 } else { 0.0 };
@@ -2698,6 +3395,41 @@ fn draw_dropdown_row(
     selected_label: &str,
     swatch: Option<ColorRgba>,
 ) {
+    draw_dropdown_row_with_enabled(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        row_rect,
+        trig_w,
+        row_text,
+        dd_id,
+        selected_label,
+        swatch,
+        true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dropdown_row_with_enabled(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    triggers: &mut Vec<(DropdownId, RectF)>,
+    ui_to_phys: Affine,
+    row_rect: RectF,
+    trig_w: f32,
+    row_text: RowText<'_>,
+    dd_id: DropdownId,
+    selected_label: &str,
+    swatch: Option<ColorRgba>,
+    enabled: bool,
+) {
     let trig_rect = RectF::new(
         row_rect.right() - CARD_PAD_X - trig_w,
         row_rect.y + (row_rect.height - CONTROL_H) * 0.5,
@@ -2706,19 +3438,141 @@ fn draw_dropdown_row(
     );
 
     let desc_max_w = (trig_rect.x - (row_rect.x + CARD_PAD_X) - 16.0).max(96.0);
-    draw_row_text_block(
-        scene,
-        text_engine,
-        pal,
-        ui_to_phys,
-        row_rect,
-        row_text,
-        desc_max_w,
-    );
+    if enabled {
+        draw_row_text_block(
+            scene,
+            text_engine,
+            pal,
+            ui_to_phys,
+            row_rect,
+            row_text,
+            desc_max_w,
+        );
+    } else {
+        let mut muted_pal = *pal;
+        muted_pal.text_primary = pal.text_muted;
+        draw_row_text_block(
+            scene,
+            text_engine,
+            &muted_pal,
+            ui_to_phys,
+            row_rect,
+            row_text,
+            desc_max_w,
+        );
+    }
 
+    use DropdownId::*;
+    let v = &view.values;
+    let toggle = match dd_id {
+        DockVisibility => Some((v.show_in_dock, 1)),
+        UpdateChannel => Some((v.include_prereleases, 0)),
+        SystemAudio => Some((v.capture_system_audio, 0)),
+        Microphone => Some((v.capture_microphone, 0)),
+        LogToFile => Some((v.log_file_enabled, 0)),
+        _ => None,
+    };
+    if let Some((on, true_index)) = toggle {
+        let rect = RectF::new(
+            trig_rect.right() - 38.,
+            trig_rect.y + CONTROL_H * 0.5 - 11.,
+            38.,
+            22.,
+        );
+        let kind = SettingsButtonKind::DropdownOption(dd_id, true_index ^ usize::from(on));
+        let hover = view.hovered_button == Some(kind);
+        let fill = match (on, hover) {
+            (true, true) => pal.accent_fill_hover,
+            (true, false) => pal.accent_fill,
+            (false, true) => pal.bg_control_hover,
+            _ => pal.border_structural,
+        };
+        let track = RoundedRect::from_rect(to_kurbo_rect(rect), 11.);
+        scene.fill(Fill::NonZero, ui_to_phys, fill, None, &track);
+        if hover {
+            scene.stroke(
+                &Stroke::new(1.),
+                ui_to_phys,
+                pal.accent_focus_border,
+                None,
+                &track,
+            );
+        }
+        let knob = Circle::new(
+            (
+                f64::from(rect.x + if on { 27. } else { 11. }),
+                f64::from(rect.y + 11.),
+            ),
+            9.,
+        );
+        scene.fill(
+            Fill::NonZero,
+            ui_to_phys,
+            to_peniko(ColorRgba::WHITE),
+            None,
+            &knob,
+        );
+        if let Some(hit) = clip_rect_to_bounds(rect, layout.body_rect) {
+            layout.buttons.push((kind, hit));
+        }
+        return;
+    }
+    let t = i18n::t();
+    let segments = match dd_id {
+        GpuPower => Some((
+            [t.opt_gpu_high, t.opt_gpu_low],
+            v.gpu_power_preference == GpuPowerPreference::ALL[1],
+        )),
+        OcrAccuracy => Some((
+            [t.opt_ocr_accurate, t.opt_ocr_fast],
+            v.ocr_accuracy == schim_core::settings::OcrAccuracy::ALL[1],
+        )),
+        ScrollCaptureRateMode => Some((
+            [t.opt_scroll_mode_auto, t.opt_scroll_mode_manual],
+            v.scroll_capture_rate_mode == schim_core::settings::ScrollCaptureRateMode::ALL[1],
+        )),
+        ScreenshotFormat => Some((
+            [t.opt_screenshot_png, t.opt_screenshot_jpeg],
+            v.screenshot_format == schim_core::ScreenshotFormat::Jpeg,
+        )),
+        DefaultRecordingFormat => Some((
+            ["MP4", "GIF"],
+            v.default_recording_format == RecordingFormatPref::Gif,
+        )),
+        Mp4Codec => Some((
+            ["H.264", "HEVC"],
+            v.mp4.codec == schim_core::recording::Codec::ALL[1],
+        )),
+        _ => None,
+    };
+    if let Some((labels, second)) = segments {
+        let w = (trig_w - 2.) * 0.5;
+        for (idx, label) in labels.into_iter().enumerate() {
+            let rect = RectF::new(
+                trig_rect.x + idx as f32 * (w + 2.),
+                trig_rect.y,
+                w,
+                CONTROL_H,
+            );
+            draw_compact_button(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                ui_to_phys,
+                rect,
+                SettingsButtonKind::DropdownOption(dd_id, idx),
+                label,
+                idx == usize::from(second),
+                view.hovered_button,
+                Some(layout.body_rect),
+            );
+        }
+        return;
+    }
     let kind = SettingsButtonKind::DropdownTrigger(dd_id);
-    let is_open = view.open_dropdown == Some(dd_id);
-    let is_hovered = view.hovered_button == Some(kind);
+    let is_open = enabled && view.open_dropdown == Some(dd_id);
+    let is_hovered = enabled && view.hovered_button == Some(kind);
 
     let fill = if is_open || is_hovered {
         pal.bg_control_hover
@@ -2750,7 +3604,12 @@ fn draw_dropdown_row(
         label_x += 15.0;
     }
 
-    let val_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control);
+    let val_color = if enabled {
+        pal.text_control
+    } else {
+        pal.text_muted
+    };
+    let val_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, val_color);
     let max_val_w = (trig_rect.right() - label_x - 24.0).max(32.0);
     let (_, val_h) = text_engine.measure_styled_text(selected_label, val_style, Some(max_val_w));
     text_engine.draw_styled_text(
@@ -2775,9 +3634,11 @@ fn draw_dropdown_row(
         ui_to_phys,
     );
 
-    triggers.push((dd_id, trig_rect));
-    if let Some(clipped) = clip_rect_to_bounds(trig_rect, layout.body_rect) {
-        layout.buttons.push((kind, clipped));
+    if enabled {
+        triggers.push((dd_id, trig_rect));
+        if let Some(clipped) = clip_rect_to_bounds(trig_rect, layout.body_rect) {
+            layout.buttons.push((kind, clipped));
+        }
     }
 }
 
@@ -3241,6 +4102,57 @@ fn draw_open_dropdown_menu(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_undo(
+    scene: &mut Scene,
+    text: &mut TextEngine,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    view: &SettingsPanelView<'_>,
+    transform: Affine,
+    right: f32,
+    y: f32,
+    enabled: bool,
+    clip: Option<RectF>,
+) -> f32 {
+    let t = i18n::t();
+    let label = if enabled {
+        t.undo_reset
+    } else {
+        t.undo_expired
+    };
+    let width =
+        text.measure_styled_text(
+            label,
+            TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control),
+            None,
+        )
+        .0 + 20.;
+    let rect = RectF::new(right - width, y, width, CONTROL_H);
+    let mut colors = *pal;
+    if !enabled {
+        colors.text_control = pal.text_muted;
+    }
+    let count = layout.buttons.len();
+    draw_compact_button(
+        scene,
+        text,
+        &colors,
+        layout,
+        transform,
+        rect,
+        SettingsButtonKind::UndoReset,
+        label,
+        false,
+        view.hovered_button.filter(|_| enabled),
+        clip,
+    );
+    if !enabled {
+        layout.buttons.truncate(count);
+    }
+    rect.x - 6.
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_compact_button(
     scene: &mut Scene,
     text_engine: &mut TextEngine,
@@ -3384,6 +4296,14 @@ fn build_dropdown_options(
                 selected: values.theme == mode,
             })
             .collect(),
+        DropdownId::MenuClick => schim_core::settings::MenuBarClick::ALL
+            .into_iter()
+            .map(|click| DropdownOption {
+                label: click.label().into(),
+                selected: click == values.menu_bar_click,
+                swatch: None,
+            })
+            .collect(),
         DropdownId::DockVisibility => [false, true]
             .into_iter()
             .map(|show| DropdownOption {
@@ -3466,6 +4386,22 @@ fn build_dropdown_options(
                 label: scroll_speed_label(speed).to_string(),
                 swatch: None,
                 selected: values.scroll_capture_speed == speed,
+            })
+            .collect(),
+        DropdownId::ScreenshotFormat => ScreenshotFormat::ALL
+            .into_iter()
+            .map(|fmt| DropdownOption {
+                label: screenshot_format_label(fmt).to_string(),
+                swatch: None,
+                selected: values.screenshot_format == fmt,
+            })
+            .collect(),
+        DropdownId::JpegQuality => JPEG_QUALITY_PRESETS
+            .into_iter()
+            .map(|q| DropdownOption {
+                label: jpeg_quality_label(q),
+                swatch: None,
+                selected: values.jpeg_quality == q,
             })
             .collect(),
         DropdownId::DefaultRecordingFormat => RecordingFormatPref::ALL
@@ -3680,6 +4616,23 @@ fn scroll_speed_label(speed: ScrollCaptureSpeed) -> &'static str {
     }
 }
 
+fn screenshot_format_label(fmt: ScreenshotFormat) -> &'static str {
+    let t = i18n::t();
+    match fmt {
+        ScreenshotFormat::Png => t.opt_screenshot_png,
+        ScreenshotFormat::Jpeg => t.opt_screenshot_jpeg,
+    }
+}
+
+fn jpeg_quality_label(quality: u8) -> String {
+    let q = quality.clamp(1, 100);
+    if q == DEFAULT_JPEG_QUALITY {
+        i18n::fill(i18n::t().opt_jpeg_quality_default, &[&q])
+    } else {
+        format!("{q}%")
+    }
+}
+
 fn recording_format_label(fmt: RecordingFormatPref) -> &'static str {
     let t = i18n::t();
     match fmt {
@@ -3751,6 +4704,7 @@ mod tests {
         SettingsValuesView {
             language: Language::Auto,
             theme: ThemeMode::System,
+            menu_bar_click: Default::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             update_check_frequency: UpdateCheckFrequency::OnLaunch,
@@ -3761,6 +4715,8 @@ mod tests {
             ocr_accuracy: OcrAccuracy::Accurate,
             scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
             scroll_capture_speed: ScrollCaptureSpeed::Standard,
+            screenshot_format: ScreenshotFormat::Png,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
             save_dir_display: "~/Pictures/Schim",
             recording_dir_display: "~/Movies/Schim",
             default_recording_format: RecordingFormatPref::Mp4,
@@ -3772,6 +4728,7 @@ mod tests {
             capture_microphone: false,
             shortcuts,
             log_bytes: 0,
+            undo: None,
             pending_confirmation: None,
             retention_days: 7,
             log_level: LogLevel::Info,
@@ -3803,6 +4760,8 @@ mod tests {
                     values: sample_values(&shortcuts),
                     app_version: "0.5.0",
                     update_status: &UpdateStatus::Idle,
+                    update_notes_range: None,
+                    optional_components: &[],
                     restart_needed: cat == SettingsCategory::General,
                     dock_restart_pending: cat == SettingsCategory::General,
                     gpu_restart_pending: false,
@@ -3814,6 +4773,7 @@ mod tests {
                     body_scroll_y: 0.0,
                     log_scroll_y: 0.0,
                     status_message: "ready",
+                    status_saved: false,
                     status_is_error: false,
                 };
                 let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
@@ -3851,6 +4811,8 @@ mod tests {
             values: sample_values(&shortcuts),
             app_version: "0.5.0",
             update_status: &UpdateStatus::Idle,
+            update_notes_range: None,
+            optional_components: &[],
             restart_needed: false,
             dock_restart_pending: false,
             gpu_restart_pending: false,
@@ -3862,12 +4824,50 @@ mod tests {
             body_scroll_y: 0.0,
             log_scroll_y: 0.0,
             status_message: "",
+            status_saved: false,
             status_is_error: false,
         };
         let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
         assert_eq!(layout.dropdown_items.len(), ThemeMode::ALL.len());
         let (first_kind, first_rect) = layout.dropdown_items[0];
         assert_eq!(layout.hit_test(first_rect.center()), Some(first_kind));
+        let mut view = view;
+        use SettingsButtonKind::*;
+        for action in [ResetPageDefaults, ResetAllDefaults, ClearLogs] {
+            view.values.pending_confirmation = Some(action);
+            let modal = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            assert!(modal.dropdown_items.is_empty());
+            assert_eq!(modal.hit_test(PointF::new(10., 10.)), None);
+            assert_eq!(modal.buttons.len(), 3);
+            for kind in [CancelModal, ConfirmModal] {
+                let (_, rect) = modal.buttons.iter().find(|(k, _)| *k == kind).unwrap();
+                assert_eq!(modal.hit_test(rect.center()), Some(kind));
+            }
+        }
+        view.values.pending_confirmation = None;
+        view.open_dropdown = None;
+        for enabled in [true, false] {
+            for scope in [Some(SettingsCategory::General), None] {
+                view.values.undo = Some((scope, enabled));
+                view.body_scroll_y = if scope.is_some() {
+                    0.
+                } else {
+                    layout.body_max_scroll
+                };
+                let after = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                assert_eq!(
+                    after.buttons.iter().any(|(kind, _)| *kind == UndoReset),
+                    enabled
+                );
+                assert_eq!(
+                    after
+                        .buttons
+                        .iter()
+                        .any(|(kind, _)| *kind == ResetAllDefaults),
+                    scope.is_none()
+                );
+            }
+        }
     }
 
     #[test]
@@ -3888,6 +4888,8 @@ mod tests {
                         values: sample_values(&shortcuts),
                         app_version: "0.5.0",
                         update_status: &UpdateStatus::Idle,
+                        update_notes_range: None,
+                        optional_components: &[],
                         restart_needed: cat == SettingsCategory::General,
                         dock_restart_pending: true,
                         gpu_restart_pending: true,
@@ -3899,14 +4901,13 @@ mod tests {
                         body_scroll_y: 0.0,
                         log_scroll_y: 0.0,
                         status_message: "conflict detected",
+                        status_saved: false,
                         status_is_error: true,
                     };
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
 
-                    for kind in [
-                        SettingsButtonKind::ResetPageDefaults,
-                        SettingsButtonKind::ResetAllDefaults,
-                    ] {
+                    {
+                        let kind = SettingsButtonKind::ResetPageDefaults;
                         let (_, rect) = layout.buttons.iter().find(|(k, _)| *k == kind).unwrap();
                         assert_eq!(layout.hit_test(rect.center()), Some(kind));
                     }
@@ -4015,6 +5016,8 @@ mod tests {
                 values: sample_values(&shortcuts),
                 app_version: "0.5.0",
                 update_status: status,
+                update_notes_range: Some(("0.4.9", "0.5.0")),
+                optional_components: &[],
                 restart_needed: false,
                 dock_restart_pending: false,
                 gpu_restart_pending: false,
@@ -4026,15 +5029,215 @@ mod tests {
                 body_scroll_y: 0.0,
                 log_scroll_y: 0.0,
                 status_message: "",
+                status_saved: false,
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            let scrolled = SettingsPanelView {
+                body_scroll_y: layout.body_max_scroll,
+                ..view
+            };
+            let bottom = draw_settings_panel(&mut scene, &scrolled, &mut text_engine);
+            assert!(
+                bottom
+                    .buttons
+                    .iter()
+                    .any(|(k, _)| *k == SettingsButtonKind::OpenFeedback),
+                "missing feedback button for status {status:?}"
+            );
             if let Some(btn) = expected_btn {
                 assert!(
                     layout.buttons.iter().any(|(k, _)| k == btn),
                     "expected button {btn:?} for status {status:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn jpeg_quality_dropdown_is_disabled_for_png_and_enabled_for_jpeg() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        for (fmt, expect_quality_clickable) in [
+            (ScreenshotFormat::Png, false),
+            (ScreenshotFormat::Jpeg, true),
+        ] {
+            let mut values = sample_values(&shortcuts);
+            values.screenshot_format = fmt;
+            values.jpeg_quality = 85;
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 760.0),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::Capture,
+                values,
+                app_version: "0.5.3-rc.1",
+                update_status: &UpdateStatus::Idle,
+                update_notes_range: None,
+                optional_components: &[],
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_saved: false,
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            for idx in 0..ScreenshotFormat::ALL.len() {
+                let kind = SettingsButtonKind::DropdownOption(DropdownId::ScreenshotFormat, idx);
+                let (_, rect) = layout
+                    .buttons
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .expect("missing format segment");
+                assert_eq!(layout.hit_test(rect.center()), Some(kind));
+            }
+            assert_eq!(
+                layout.buttons.iter().any(
+                    |(k, _)| *k == SettingsButtonKind::DropdownTrigger(DropdownId::JpegQuality)
+                ),
+                expect_quality_clickable,
+                "unexpected JpegQuality enabled state for {fmt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn optional_components_card_renders_registered_component_states() {
+        use schim_core::{ComponentDescriptor, ComponentText};
+
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        let desc = ComponentDescriptor {
+            id: "test-ocr-pack",
+            name: ComponentText::new("sec_optional_components", |s| s.sec_optional_components),
+            purpose: ComponentText::new("comp_empty_desc", |s| s.comp_empty_desc),
+            estimated_size_bytes: 12 * 1024 * 1024,
+            requires_restart: true,
+            download_url: "https://example.com/pack.bin",
+            expected_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            install_rel_path: "ocr/pack.bin",
+        };
+
+        let cases = [
+            (
+                ComponentStatus::NotInstalled,
+                Some(SettingsButtonKind::InstallComponent(0)),
+            ),
+            (
+                ComponentStatus::Installing {
+                    downloaded_bytes: 6 * 1024 * 1024,
+                    total_bytes: 12 * 1024 * 1024,
+                },
+                Some(SettingsButtonKind::CancelComponent(0)),
+            ),
+            (ComponentStatus::Installed, None),
+            (
+                ComponentStatus::Failed {
+                    reason: "network error".into(),
+                },
+                Some(SettingsButtonKind::InstallComponent(0)),
+            ),
+        ];
+
+        for (status, expected_btn) in &cases {
+            let items = [ComponentStateView {
+                descriptor: &desc,
+                status,
+            }];
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 960.0),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::General,
+                values: sample_values(&shortcuts),
+                app_version: "0.5.3-rc.1",
+                update_status: &UpdateStatus::Idle,
+                update_notes_range: None,
+                optional_components: &items,
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_saved: false,
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            match expected_btn {
+                Some(btn) => assert!(
+                    layout.buttons.iter().any(|(k, _)| k == btn),
+                    "expected {btn:?} for component status {status:?}"
+                ),
+                None => assert!(
+                    !layout.buttons.iter().any(|(k, _)| matches!(
+                        k,
+                        SettingsButtonKind::InstallComponent(_)
+                            | SettingsButtonKind::CancelComponent(_)
+                    )),
+                    "installed component should not expose download/cancel button"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn whats_new_button_is_enabled_only_when_update_record_exists() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        for (range, expected_clickable) in [(None, false), (Some(("0.5.1", "0.5.3-rc.1")), true)] {
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 960.0),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::General,
+                values: sample_values(&shortcuts),
+                app_version: "0.5.3-rc.1",
+                update_status: &UpdateStatus::Idle,
+                update_notes_range: range,
+                optional_components: &[],
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_saved: false,
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            assert_eq!(
+                layout
+                    .buttons
+                    .iter()
+                    .any(|(k, _)| *k == SettingsButtonKind::OpenWhatsNew),
+                expected_clickable,
+                "unexpected OpenWhatsNew button state for range {range:?}"
+            );
         }
     }
 }

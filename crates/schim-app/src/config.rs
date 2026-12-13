@@ -4,10 +4,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use schim_core::i18n::{self, fill};
+use schim_core::settings::MenuBarClick;
 use schim_core::{
-    ColorFormat, ColorRgba, GpuPowerPreference, Language, LogLevel, OcrAccuracy,
-    RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
-    ShortcutConfig, ThemeMode,
+    ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY, GpuPowerPreference, Language, LogLevel,
+    OcrAccuracy, RecordingFormatPref, ScreenshotExportOptions, ScreenshotFormat,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
     config_file_path, default_log_dir, default_recording_dir, default_save_dir,
@@ -45,6 +46,10 @@ impl Default for LogConfig {
     }
 }
 
+fn default_jpeg_quality() -> u8 {
+    DEFAULT_JPEG_QUALITY
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -53,6 +58,7 @@ pub struct AppConfig {
     /// Settings window color theme: `"system"`, `"light"`, or `"dark"`.
     #[serde(default)]
     pub theme: ThemeMode,
+    pub menu_bar_click: MenuBarClick,
     /// Whether Schim appears in the macOS Dock (`ActivationPolicy::Regular` vs `Accessory`).
     pub show_in_dock: bool,
     /// `wgpu` adapter power preference (`"high-performance"` or `"low-power"`).
@@ -62,7 +68,7 @@ pub struct AppConfig {
     /// Automatic update check frequency.
     #[serde(default)]
     pub update_check_frequency: schim_core::UpdateCheckFrequency,
-    /// Unix timestamp (seconds) of the last automatic update check.
+    /// Runtime metadata for update scheduling, preserved across page and full resets.
     #[serde(default)]
     pub last_update_check_epoch_secs: Option<u64>,
     /// Include pre-release builds when checking for updates.
@@ -75,6 +81,10 @@ pub struct AppConfig {
     pub scroll_capture_rate_mode: ScrollCaptureRateMode,
     #[serde(default)]
     pub scroll_capture_speed: ScrollCaptureSpeed,
+    #[serde(default)]
+    pub screenshot_format: ScreenshotFormat,
+    #[serde(default = "default_jpeg_quality")]
+    pub jpeg_quality: u8,
     #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
@@ -96,6 +106,7 @@ impl Default for AppConfig {
         Self {
             language: Language::Auto,
             theme: ThemeMode::System,
+            menu_bar_click: MenuBarClick::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             auto_check_updates: true,
@@ -108,6 +119,8 @@ impl Default for AppConfig {
             ocr_accuracy: OcrAccuracy::Accurate,
             scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
             scroll_capture_speed: ScrollCaptureSpeed::Standard,
+            screenshot_format: ScreenshotFormat::Png,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             default_recording_format: RecordingFormatPref::Mp4,
@@ -124,6 +137,7 @@ impl Default for AppConfig {
 
 #[derive(Clone, Copy)]
 pub enum ConfigChange {
+    Undo,
     Reload,
     Edit,
     ResetPage(SettingsCategory),
@@ -132,40 +146,46 @@ pub enum ConfigChange {
 
 impl AppConfig {
     pub fn reset_page(&mut self, page: SettingsCategory) {
-        let defaults = Self::default();
+        self.restore_page(page, Self::default());
+    }
+
+    pub fn restore_page(&mut self, page: SettingsCategory, source: Self) {
         match page {
             SettingsCategory::General => {
-                self.language = defaults.language;
-                self.theme = defaults.theme;
-                self.show_in_dock = defaults.show_in_dock;
-                self.gpu_power_preference = defaults.gpu_power_preference;
-                self.auto_check_updates = defaults.auto_check_updates;
-                self.update_check_frequency = defaults.update_check_frequency;
-                self.include_prereleases = defaults.include_prereleases;
+                self.language = source.language;
+                self.theme = source.theme;
+                self.show_in_dock = source.show_in_dock;
+                self.menu_bar_click = source.menu_bar_click;
+                self.gpu_power_preference = source.gpu_power_preference;
+                self.auto_check_updates = source.auto_check_updates;
+                self.update_check_frequency = source.update_check_frequency;
+                self.include_prereleases = source.include_prereleases;
             }
             SettingsCategory::Capture => {
-                self.default_color = defaults.default_color;
-                self.stroke_width = defaults.stroke_width;
-                self.color_format = defaults.color_format;
-                self.ocr_accuracy = defaults.ocr_accuracy;
-                self.scroll_capture_rate_mode = defaults.scroll_capture_rate_mode;
-                self.scroll_capture_speed = defaults.scroll_capture_speed;
-                self.save_directory = defaults.save_directory;
+                self.default_color = source.default_color;
+                self.stroke_width = source.stroke_width;
+                self.color_format = source.color_format;
+                self.ocr_accuracy = source.ocr_accuracy;
+                self.scroll_capture_rate_mode = source.scroll_capture_rate_mode;
+                self.scroll_capture_speed = source.scroll_capture_speed;
+                self.screenshot_format = source.screenshot_format;
+                self.jpeg_quality = source.jpeg_quality;
             }
             SettingsCategory::Recording => {
-                self.recording_directory = defaults.recording_directory;
-                self.default_recording_format = defaults.default_recording_format;
-                self.mp4 = defaults.mp4;
-                self.mp4_fps = defaults.mp4_fps;
-                self.gif_fps = defaults.gif_fps;
-                self.capture_system_audio = defaults.capture_system_audio;
-                self.capture_microphone = defaults.capture_microphone;
+                self.save_directory = source.save_directory;
+                self.recording_directory = source.recording_directory;
+                self.default_recording_format = source.default_recording_format;
+                self.mp4 = source.mp4;
+                self.mp4_fps = source.mp4_fps;
+                self.gif_fps = source.gif_fps;
+                self.capture_system_audio = source.capture_system_audio;
+                self.capture_microphone = source.capture_microphone;
             }
             SettingsCategory::Shortcuts => {
-                self.shortcuts = defaults.shortcuts;
+                self.shortcuts = source.shortcuts;
             }
             SettingsCategory::Logs => {
-                self.logging = defaults.logging;
+                self.logging = source.logging;
             }
         }
     }
@@ -198,11 +218,15 @@ impl AppConfig {
 
     /// Clamps numeric fields into safe runtime ranges after loading from disk.
     pub fn sanitize(&mut self) {
+        if self.menu_bar_click == MenuBarClick::Unknown {
+            self.menu_bar_click = MenuBarClick::default();
+        }
         if !self.stroke_width.is_finite() {
             self.stroke_width = 3.0;
         } else {
             self.stroke_width = self.stroke_width.clamp(1.0, 24.0);
         }
+        self.jpeg_quality = self.jpeg_quality.clamp(1, 100);
         self.mp4_fps = self.mp4_fps.clamp(1, 120);
         self.gif_fps = self.gif_fps.clamp(1, 30);
         if !schim_core::LOG_RETENTION_DAYS.contains(&self.logging.retention_days) {
@@ -215,6 +239,10 @@ impl AppConfig {
                 "mouse gesture can't be bound to this shortcut; reset to default"
             );
         }
+    }
+
+    pub fn screenshot_export_options(&self) -> ScreenshotExportOptions {
+        ScreenshotExportOptions::new(self.screenshot_format, self.jpeg_quality)
     }
 
     pub fn boot_snapshot(&self) -> BootSnapshot {
@@ -241,20 +269,81 @@ impl AppConfig {
         }
     }
 
+    pub fn backup(&self, dir: &std::path::Path) -> std::io::Result<PathBuf> {
+        let source = Self::config_path();
+        if !source.try_exists()? {
+            self.save()?;
+        }
+        let stamp = schim_pal::platform::local_timestamp_now()
+            .replace(['-', ':'], "")
+            .replace(' ', "-");
+        let target = dir.join(format!("schim-config-{stamp}.toml"));
+        fs::File::create_new(&target)?;
+        if let Err(err) = fs::copy(source, &target) {
+            let _ = fs::remove_file(&target);
+            return Err(err);
+        }
+        Ok(target)
+    }
+
     pub fn save_best_effort(&self) {
+        let _ = self.save();
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(serialized) = toml::to_string_pretty(self) {
-            let _ = fs::write(path, serialized);
-        }
+        let serialized = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        fs::write(path, serialized)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_click_compatibility() {
+        for raw in ["", "menu_bar_click = 'future'"] {
+            let mut cfg: AppConfig = toml::from_str(raw).unwrap();
+            cfg.sanitize();
+            assert_eq!(cfg.menu_bar_click, MenuBarClick::Capture);
+        }
+        for menu_bar_click in MenuBarClick::ALL {
+            let cfg = AppConfig {
+                menu_bar_click,
+                ..Default::default()
+            };
+            assert_eq!(
+                toml::from_str::<AppConfig>(&toml::to_string(&cfg).unwrap())
+                    .unwrap()
+                    .menu_bar_click,
+                menu_bar_click
+            );
+        }
+    }
+    #[test]
+    fn undo_page_preserves_later_edits() {
+        let mut cfg = AppConfig {
+            stroke_width: 8.,
+            ..Default::default()
+        };
+        let old = cfg.clone();
+        cfg.reset_page(SettingsCategory::Capture);
+        cfg.gif_fps = 15;
+        cfg.save_directory = PathBuf::from("later");
+        cfg.restore_page(SettingsCategory::Capture, old);
+        assert_eq!(cfg.stroke_width, 8.);
+        assert_eq!(cfg.gif_fps, 15);
+        assert_eq!(cfg.save_directory, PathBuf::from("later"));
+        let before = cfg.clone();
+        cfg.reset_page(SettingsCategory::Recording);
+        assert_ne!(cfg.save_directory, before.save_directory);
+        cfg.restore_page(SettingsCategory::Recording, before);
+        assert_eq!(cfg.save_directory, PathBuf::from("later"));
+    }
 
     #[test]
     fn page_resets_are_isolated() {
@@ -264,6 +353,8 @@ mod tests {
             update_check_frequency: schim_core::UpdateCheckFrequency::Manual,
             include_prereleases: true,
             last_update_check_epoch_secs: Some(123),
+            screenshot_format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 75,
             stroke_width: 8.,
             gif_fps: 15,
             ..Default::default()
@@ -275,6 +366,13 @@ mod tests {
             let mut reset = cfg.clone();
             reset.reset_page(page);
             assert_eq!(reset.last_update_check_epoch_secs, Some(123));
+            let export = if page == SettingsCategory::Capture {
+                &defaults
+            } else {
+                &cfg
+            };
+            assert_eq!(reset.screenshot_format, export.screenshot_format);
+            assert_eq!(reset.jpeg_quality, export.jpeg_quality);
             let expected = if page == SettingsCategory::General {
                 &defaults
             } else {
@@ -331,6 +429,8 @@ mod tests {
         cfg.stroke_width = 5.0;
         cfg.color_format = ColorFormat::Oklch;
         cfg.ocr_accuracy = OcrAccuracy::Fast;
+        cfg.screenshot_format = ScreenshotFormat::Jpeg;
+        cfg.jpeg_quality = 75;
         cfg.default_recording_format = RecordingFormatPref::Gif;
         cfg.mp4_fps = 30;
         cfg.mp4.quality = schim_core::recording::Quality::High;
@@ -355,6 +455,8 @@ mod tests {
         assert!((parsed.stroke_width - 5.0).abs() < f32::EPSILON);
         assert_eq!(parsed.color_format, ColorFormat::Oklch);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Fast);
+        assert_eq!(parsed.screenshot_format, ScreenshotFormat::Jpeg);
+        assert_eq!(parsed.jpeg_quality, 75);
         assert_eq!(parsed.default_recording_format, RecordingFormatPref::Gif);
         assert_eq!(parsed.mp4_fps, 30);
         assert_eq!(parsed.mp4, cfg.mp4);
@@ -383,6 +485,8 @@ global_capture = "Cmd+Shift+A"
         assert!(parsed.auto_check_updates);
         assert!(!parsed.include_prereleases);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
+        assert_eq!(parsed.screenshot_format, ScreenshotFormat::Png);
+        assert_eq!(parsed.jpeg_quality, DEFAULT_JPEG_QUALITY);
         assert_eq!(parsed.logging.level, LogLevel::Info);
         assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
@@ -433,5 +537,16 @@ local_ocr = "DoubleClickRight"
             parsed.shortcuts.local_ocr,
             "DoubleClickRight".parse::<HotkeyBinding>().unwrap()
         );
+    }
+
+    #[test]
+    fn jpeg_quality_sanitizes_to_1_through_100() {
+        let mut low: AppConfig = toml::from_str("jpeg_quality = 0").unwrap();
+        low.sanitize();
+        assert_eq!(low.jpeg_quality, 1);
+
+        let mut high: AppConfig = toml::from_str("jpeg_quality = 250").unwrap();
+        high.sanitize();
+        assert_eq!(high.jpeg_quality, 100);
     }
 }
