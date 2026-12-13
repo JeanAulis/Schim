@@ -3261,6 +3261,7 @@ fn card_dropdown_width(
                 | DropdownId::ScrollCaptureRateMode
                 | DropdownId::DefaultRecordingFormat
                 | DropdownId::Mp4Codec
+                | DropdownId::ScreenshotFormat
         ) {
             widest = widest.max(184.);
             continue;
@@ -3529,6 +3530,10 @@ fn draw_dropdown_row_with_enabled(
         ScrollCaptureRateMode => Some((
             [t.opt_scroll_mode_auto, t.opt_scroll_mode_manual],
             v.scroll_capture_rate_mode == schim_core::settings::ScrollCaptureRateMode::ALL[1],
+        )),
+        ScreenshotFormat => Some((
+            [t.opt_screenshot_png, t.opt_screenshot_jpeg],
+            v.screenshot_format == schim_core::ScreenshotFormat::Jpeg,
         )),
         DefaultRecordingFormat => Some((
             ["MP4", "GIF"],
@@ -5083,14 +5088,19 @@ mod tests {
                 body_scroll_y: 0.0,
                 log_scroll_y: 0.0,
                 status_message: "",
+                status_saved: false,
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
-            assert!(
-                layout.buttons.iter().any(|(k, _)| *k
-                    == SettingsButtonKind::DropdownTrigger(DropdownId::ScreenshotFormat)),
-                "missing ScreenshotFormat dropdown for {fmt:?}"
-            );
+            for idx in 0..ScreenshotFormat::ALL.len() {
+                let kind = SettingsButtonKind::DropdownOption(DropdownId::ScreenshotFormat, idx);
+                let (_, rect) = layout
+                    .buttons
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .expect("missing format segment");
+                assert_eq!(layout.hit_test(rect.center()), Some(kind));
+            }
             assert_eq!(
                 layout.buttons.iter().any(
                     |(k, _)| *k == SettingsButtonKind::DropdownTrigger(DropdownId::JpegQuality)
@@ -5167,6 +5177,7 @@ mod tests {
                 body_scroll_y: 0.0,
                 log_scroll_y: 0.0,
                 status_message: "",
+                status_saved: false,
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
@@ -5215,6 +5226,7 @@ mod tests {
                 body_scroll_y: 0.0,
                 log_scroll_y: 0.0,
                 status_message: "",
+                status_saved: false,
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);

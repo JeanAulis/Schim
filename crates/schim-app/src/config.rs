@@ -68,7 +68,7 @@ pub struct AppConfig {
     /// Automatic update check frequency.
     #[serde(default)]
     pub update_check_frequency: schim_core::UpdateCheckFrequency,
-    /// Unix timestamp (seconds) of the last automatic update check.
+    /// Runtime metadata for update scheduling, preserved across page and full resets.
     #[serde(default)]
     pub last_update_check_epoch_secs: Option<u64>,
     /// Include pre-release builds when checking for updates.
@@ -353,6 +353,8 @@ mod tests {
             update_check_frequency: schim_core::UpdateCheckFrequency::Manual,
             include_prereleases: true,
             last_update_check_epoch_secs: Some(123),
+            screenshot_format: ScreenshotFormat::Jpeg,
+            jpeg_quality: 75,
             stroke_width: 8.,
             gif_fps: 15,
             ..Default::default()
@@ -364,6 +366,13 @@ mod tests {
             let mut reset = cfg.clone();
             reset.reset_page(page);
             assert_eq!(reset.last_update_check_epoch_secs, Some(123));
+            let export = if page == SettingsCategory::Capture {
+                &defaults
+            } else {
+                &cfg
+            };
+            assert_eq!(reset.screenshot_format, export.screenshot_format);
+            assert_eq!(reset.jpeg_quality, export.jpeg_quality);
             let expected = if page == SettingsCategory::General {
                 &defaults
             } else {

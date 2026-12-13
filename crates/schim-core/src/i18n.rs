@@ -396,7 +396,7 @@ catalog! {
 
     pref_screenshot_format => { zh: "截图格式", en: "Screenshot Format" },
     pref_screenshot_format_desc => { zh: "保存到文件与拖拽导出使用的图片格式（复制到剪贴板始终为无损 PNG）", en: "Format for saved files and drag export (clipboard copy stays lossless PNG)" },
-    opt_screenshot_png => { zh: "PNG（无损）", en: "PNG (Lossless)" },
+    opt_screenshot_png => { zh: "PNG", en: "PNG" },
     opt_screenshot_jpeg => { zh: "JPEG", en: "JPEG" },
     pref_jpeg_quality => { zh: "JPEG 清晰度", en: "JPEG Quality" },
     pref_jpeg_quality_desc => { zh: "仅在 JPEG 格式时生效，数值越高画质越清晰、体积越大", en: "Used only for JPEG; higher values improve clarity with larger files" },
