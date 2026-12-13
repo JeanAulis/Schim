@@ -12,6 +12,7 @@ use objc2_app_kit::{
 use objc2_foundation::{
     MainThreadMarker, NSData, NSLocale, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString,
 };
+use schim_core::settings::MenuBarClick;
 use schim_core::{HotkeyBinding, ShortcutConfig, ShortcutKey, i18n};
 
 use crate::{PalError, SystemAction};
@@ -59,7 +60,6 @@ fn set_shortcut(item: &NSMenuItem, binding: &HotkeyBinding) {
     item.setKeyEquivalentModifierMask(flags);
 }
 
-use schim_core::settings::MenuBarClick;
 struct TrayTargetIvars {
     click: std::cell::Cell<MenuBarClick>,
     menu: Retained<NSMenu>,
@@ -86,13 +86,13 @@ define_class!(
                 );
                 button.highlight(false);
             } else {
-                let action=match self.ivars().click.get(){
- MenuBarClick::Capture|MenuBarClick::Unknown=>SystemAction::StartCapture,
- MenuBarClick::QuickOcr=>SystemAction::StartOcrCapture,
- MenuBarClick::Record=>SystemAction::StartRecording,
- MenuBarClick::Disabled=>return,
-};
-(self.ivars().on_action)(action);
+                let action = match self.ivars().click.get() {
+                    MenuBarClick::Capture | MenuBarClick::Unknown => SystemAction::StartCapture,
+                    MenuBarClick::QuickOcr => SystemAction::StartOcrCapture,
+                    MenuBarClick::Record => SystemAction::StartRecording,
+                    MenuBarClick::Disabled => return,
+                };
+                (self.ivars().on_action)(action);
             }
         }
 
