@@ -430,6 +430,7 @@ pub fn extract_localized_release_notes(body: &str, locale: Locale) -> String {
     let mut found_target = false;
     let mut section_lines: Vec<&str> = Vec::new();
 
+    let body = body.trim_start_matches('\u{feff}');
     for raw_line in body.lines() {
         let trimmed = raw_line.trim();
         if let Some(heading) = trimmed.strip_prefix("## ") {
@@ -1309,6 +1310,19 @@ mod tests {
             legacy
         );
         assert_eq!(extract_localized_release_notes(legacy, Locale::En), legacy);
+    }
+
+    #[test]
+    fn edited_notes_accept_bom_crlf_and_fall_back_for_empty_section() {
+        let body = "\u{feff}## 中文\r\n### 修复\r\n- 设置\r\n## English\r\n";
+        assert_eq!(
+            extract_localized_release_notes(body, Locale::ZhHans),
+            "### 修复\n- 设置"
+        );
+        assert_eq!(
+            extract_localized_release_notes(body, Locale::En),
+            body.trim_start_matches('\u{feff}').trim()
+        );
     }
 
     #[test]

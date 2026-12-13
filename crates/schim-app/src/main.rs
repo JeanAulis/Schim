@@ -215,6 +215,7 @@ struct SchimApp {
     update_cancel: Option<Arc<AtomicBool>>,
     post_update_record: Option<PostUpdateRecord>,
     startup_whats_new_checked: bool,
+    notes_request_id: u64,
     components: components::ComponentManager,
     startup_update_checked: bool,
     next_doc_id: u64,
@@ -257,6 +258,7 @@ impl SchimApp {
             update_cancel: None,
             post_update_record: updater::load_post_update_record(),
             startup_whats_new_checked: false,
+            notes_request_id: 0,
             components: components::ComponentManager::new(ComponentRegistry::builtin()),
             startup_update_checked: false,
             next_doc_id: 1,
@@ -792,7 +794,6 @@ impl SchimApp {
             return;
         };
         if let Some(win) = &mut self.whats_new_win {
-            win.set_loading();
             win.focus();
             self.fetch_whats_new_notes();
             return;
@@ -807,6 +808,15 @@ impl SchimApp {
         match WhatsNewWindow::create(event_loop, &gpu, self.config.theme, prev_ver, updated_ver) {
             Ok(win) => {
                 self.whats_new_win = Some(win);
+                if let Some(record) = self.post_update_record.as_mut()
+                    && !record.shown
+                {
+                    record.mark_shown();
+                    if let Err(e) = updater::save_post_update_record(record) {
+                        tracing::warn!(error = %e, "failed to persist What's New shown flag");
+                    }
+                }
+
                 self.fetch_whats_new_notes();
             }
             Err(e) => tracing::error!(error = %e, "failed to create WhatsNewWindow"),
@@ -825,9 +835,17 @@ impl SchimApp {
         }
         let proxy = self.proxy.clone();
         let locale = i18n::locale();
-        if let Err(e) = updater::spawn_fetch_release_notes(prev, updated, locale, move |ev| {
-            let _ = proxy.send_event(AppUserEvent::Update(Box::new(ev)));
-        }) {
+        // A retry, reopen or language change supersedes any in-flight response.
+        self.notes_request_id += 1;
+        if let Err(e) = updater::spawn_fetch_release_notes(
+            self.notes_request_id,
+            prev,
+            updated,
+            locale,
+            move |ev| {
+                let _ = proxy.send_event(AppUserEvent::Update(Box::new(ev)));
+            },
+        ) {
             tracing::error!(error = %e, "failed to spawn release notes fetch thread");
             if let Some(win) = &mut self.whats_new_win {
                 win.set_failed();
@@ -837,14 +855,6 @@ impl SchimApp {
 
     fn close_whats_new_window(&mut self) {
         if self.whats_new_win.take().is_some() {
-            if let Some(record) = self.post_update_record.as_mut()
-                && !record.shown
-            {
-                record.mark_shown();
-                if let Err(e) = updater::save_post_update_record(record) {
-                    tracing::warn!(error = %e, "failed to persist What's New shown flag");
-                }
-            }
             self.release_gpu_memory_if_idle();
         }
     }
@@ -1093,15 +1103,17 @@ impl SchimApp {
                 self.whats_new_win = None;
                 event_loop.exit();
             }
-            updater::UpdateEvent::ReleaseNotesLoaded { notes } => {
-                if let Some(wn) = &mut self.whats_new_win {
-                    wn.set_loaded(notes);
-                }
-            }
-            updater::UpdateEvent::ReleaseNotesFailed { message } => {
-                tracing::warn!(error = %message, "could not load post-update release notes");
-                if let Some(wn) = &mut self.whats_new_win {
-                    wn.set_failed();
+            updater::UpdateEvent::ReleaseNotes { request_id, result } => {
+                if request_id == self.notes_request_id
+                    && let Some(wn) = &mut self.whats_new_win
+                {
+                    match result {
+                        Ok(notes) => wn.set_loaded(notes),
+                        Err(message) => {
+                            tracing::warn!(error = %message, "could not load post-update release notes");
+                            wn.set_failed();
+                        }
+                    }
                 }
             }
         }
@@ -1122,6 +1134,22 @@ impl SchimApp {
             DirectoryTarget::LogDir => self.config.logging.directory = path,
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StartupWindow {
+    WhatsNew,
+    Settings,
+}
+
+// Both native windows become key on creation. Explicit settings requests must win.
+fn startup_windows(auto_show: bool, settings: bool) -> impl Iterator<Item = StartupWindow> {
+    [
+        auto_show.then_some(StartupWindow::WhatsNew),
+        settings.then_some(StartupWindow::Settings),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 impl ApplicationHandler<AppUserEvent> for SchimApp {
@@ -1157,20 +1185,20 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             self.start_capture_session(event_loop, CaptureIntent::Standard);
         }
 
-        if self.open_settings_on_start {
-            self.open_settings_on_start = false;
-            self.open_or_focus_settings_window(event_loop);
-        }
-
-        if !self.startup_whats_new_checked {
-            self.startup_whats_new_checked = true;
-            let running = updater::current_runtime_version();
-            if self
+        let auto_show = !self.startup_whats_new_checked
+            && self
                 .post_update_record
                 .as_ref()
-                .is_some_and(|r| r.should_auto_show(&running))
-            {
-                self.open_or_focus_whats_new_window(event_loop);
+                .is_some_and(|r| r.should_auto_show(&updater::current_runtime_version()));
+        self.startup_whats_new_checked = true;
+        let settings_requested = std::mem::take(&mut self.open_settings_on_start);
+        for target in startup_windows(
+            auto_show,
+            settings_requested || (auto_show && self.settings_win.is_some()),
+        ) {
+            match target {
+                StartupWindow::WhatsNew => self.open_or_focus_whats_new_window(event_loop),
+                StartupWindow::Settings => self.open_or_focus_settings_window(event_loop),
             }
         }
 
@@ -2177,4 +2205,15 @@ mod output_tests {
             .unwrap();
         assert_eq!(*clipboard.0.lock().unwrap(), b"saved");
     }
+}
+
+#[test]
+fn settings_gets_focus_after_automatic_notes_or_with_notes_already_open() {
+    use StartupWindow::*;
+    assert_eq!(
+        startup_windows(true, true).collect::<Vec<_>>(),
+        [WhatsNew, Settings]
+    );
+    assert_eq!(startup_windows(false, true).collect::<Vec<_>>(), [Settings]);
+    assert_eq!(startup_windows(true, false).collect::<Vec<_>>(), [WhatsNew]);
 }

@@ -425,6 +425,69 @@ fn draw_status_card(
     y + card_h
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum NoteLine {
+    Heading,
+    Subheading,
+    Bullet,
+    Paragraph,
+}
+
+fn parse_note_line(line: &str) -> (NoteLine, String) {
+    let line = line.trim();
+    let (kind, content) = if let Some(title) = line.strip_prefix("## ") {
+        (NoteLine::Heading, title)
+    } else if let Some(title) = line.strip_prefix("### ") {
+        (NoteLine::Subheading, title)
+    } else if let Some(item) = ["- ", "* ", "+ "]
+        .into_iter()
+        .find_map(|prefix| line.strip_prefix(prefix))
+    {
+        (NoteLine::Bullet, item)
+    } else {
+        (NoteLine::Paragraph, line)
+    };
+    let mut text = if kind == NoteLine::Bullet {
+        String::from("• ")
+    } else {
+        String::new()
+    };
+    let mut rest = content;
+    // Keep Markdown labels, abbreviate bare links to their host.
+    while let Some(start) = [rest.find("https://"), rest.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        let prefix = &rest[..start];
+        let url = &rest[start..];
+        if let Some(before) = prefix.strip_suffix("](")
+            && let Some((leading, label)) = before.rsplit_once('[')
+            && let Some((_, tail)) = url.split_once(')')
+        {
+            text.push_str(leading);
+            text.push_str(label);
+            rest = tail;
+            continue;
+        }
+        text.push_str(prefix);
+        let end = url
+            .find(|c: char| c.is_whitespace() || "，。；）)>".contains(c))
+            .unwrap_or(url.len());
+        let host = url[..end]
+            .split_once("://")
+            .unwrap()
+            .1
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        text.push_str(host);
+        rest = &url[end..];
+    }
+    text.push_str(rest);
+    (kind, text.replace("**", ""))
+}
+
 fn draw_release_card(
     scene: &mut Scene,
     text_engine: &mut TextEngine,
@@ -444,7 +507,7 @@ fn draw_release_card(
     let (title_w, title_h) = text_engine.measure_styled_text(&note.title, title_style, None);
 
     // Pre-measure every line so we know exact card height before painting the card backdrop.
-    let mut lines_measured: Vec<(&str, TextStyle, f32, f32)> = Vec::new();
+    let mut lines_measured: Vec<(String, TextStyle, f32)> = Vec::new();
     let mut body_h = 0.0f32;
     for raw_line in note.notes.lines() {
         let trimmed = raw_line.trim();
@@ -452,11 +515,12 @@ fn draw_release_card(
             body_h += 5.0;
             continue;
         }
-        let is_subhead = trimmed.starts_with("### ");
-        let style = if is_subhead {
-            subhead_style
-        } else {
-            body_style
+        let (kind, line) = parse_note_line(trimmed);
+        let is_subhead = matches!(kind, NoteLine::Heading | NoteLine::Subheading);
+        let style = match kind {
+            NoteLine::Heading => title_style,
+            NoteLine::Subheading => subhead_style,
+            _ => body_style,
         };
         let top_gap = if is_subhead && !lines_measured.is_empty() {
             8.0
@@ -465,9 +529,9 @@ fn draw_release_card(
         } else {
             0.0
         };
-        let (_, lh) = text_engine.measure_styled_text(raw_line, style, Some(inner_w));
+        let (_, lh) = text_engine.measure_styled_text(&line, style, Some(inner_w));
         body_h += top_gap;
-        lines_measured.push((raw_line, style, body_h, lh));
+        lines_measured.push((line, style, body_h));
         body_h += lh;
     }
 
@@ -526,10 +590,10 @@ fn draw_release_card(
     }
 
     let body_origin_y = title_y + title_h + title_to_body_gap;
-    for (line, style, rel_y, _) in lines_measured {
+    for (line, style, rel_y) in lines_measured {
         text_engine.draw_styled_text(
             scene,
-            line,
+            &line,
             PointF::new(title_x, body_origin_y + rel_y),
             style,
             Some(inner_w),
@@ -616,6 +680,25 @@ mod tests {
     use schim_core::AppVersion;
 
     use super::*;
+
+    #[test]
+    fn markdown_notes_keep_structure_and_link_labels() {
+        use NoteLine::*;
+        assert_eq!(parse_note_line("## 中文"), (Heading, "中文".into()));
+        assert_eq!(parse_note_line("### 修复"), (Subheading, "修复".into()));
+        assert_eq!(
+            parse_note_line("- [设置窗口](https://example.org/settings)已修复"),
+            (Bullet, "• 设置窗口已修复".into())
+        );
+        assert_eq!(
+            parse_note_line("* fix by @user in https://github.com/a/b/pull/1"),
+            (Bullet, "• fix by @user in github.com".into())
+        );
+        assert_eq!(
+            parse_note_line("**Full Changelog**: http://github.com/a/b"),
+            (Paragraph, "Full Changelog: github.com".into())
+        );
+    }
 
     #[test]
     fn renders_loading_loaded_and_failed_states_across_themes_and_locales() {
