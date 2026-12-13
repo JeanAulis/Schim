@@ -367,6 +367,7 @@ impl SchimApp {
                 self.config.color_format,
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
+                self.config.screenshot_export_options(),
                 self.config.shortcuts.clone(),
             ) {
                 Ok(session) => {
@@ -506,6 +507,7 @@ impl SchimApp {
             self.config.stroke_width,
             self.config.ocr_accuracy.is_accurate(),
             self.config.save_directory.clone(),
+            self.config.screenshot_export_options(),
             self.config.shortcuts.clone(),
         ) {
             Ok(pin) => {
@@ -661,6 +663,7 @@ impl SchimApp {
         let prefs = ScrollCapturePrefs {
             rate_mode: self.config.scroll_capture_rate_mode,
             manual_speed: self.config.scroll_capture_speed,
+            screenshot_export: self.config.screenshot_export_options(),
         };
         match ScrollCaptureSession::start(
             event_loop,
@@ -717,11 +720,13 @@ impl SchimApp {
         {
             tray.update_shortcuts(&self.config.shortcuts);
         }
+        let export_opts = self.config.screenshot_export_options();
         for session in self.capture_sessions.values_mut() {
             session.set_runtime_prefs(
                 self.config.color_format,
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
+                export_opts,
                 self.config.shortcuts.clone(),
             );
         }
@@ -729,6 +734,7 @@ impl SchimApp {
             pin.set_runtime_prefs(
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
+                export_opts,
                 self.config.shortcuts.clone(),
             );
         }

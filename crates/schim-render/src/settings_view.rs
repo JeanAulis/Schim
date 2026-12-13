@@ -2,11 +2,12 @@
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, GIF_FPS_PRESETS,
-    GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel,
-    MP4_FPS_PRESETS, OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
-    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus, format_bytes,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY,
+    GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS,
+    Language, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, PointF, RecordingFormatPref, RectF,
+    STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureRateMode, ScrollCaptureSpeed,
+    SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency,
+    UpdateStatus, format_bytes,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -323,6 +324,8 @@ pub enum DropdownId {
     OcrAccuracy,
     ScrollCaptureRateMode,
     ScrollCaptureSpeed,
+    ScreenshotFormat,
+    JpegQuality,
     DefaultRecordingFormat,
     Mp4Resolution,
     Mp4Quality,
@@ -411,6 +414,8 @@ pub struct SettingsValuesView<'a> {
     pub ocr_accuracy: OcrAccuracy,
     pub scroll_capture_rate_mode: ScrollCaptureRateMode,
     pub scroll_capture_speed: ScrollCaptureSpeed,
+    pub screenshot_format: ScreenshotFormat,
+    pub jpeg_quality: u8,
     pub save_dir_display: &'a str,
     pub recording_dir_display: &'a str,
     pub default_recording_format: RecordingFormatPref,
@@ -1789,7 +1794,81 @@ fn draw_capture_tab(
         None,
     );
 
-    card3_y + r5_h + r6_h
+    y = card3_y + r5_h + r6_h + SECTION_GAP;
+
+    let export_fmt_lbl = screenshot_format_label(view.values.screenshot_format);
+    let jpeg_enabled = view.values.screenshot_format == ScreenshotFormat::Jpeg;
+    let jpeg_quality_lbl = jpeg_quality_label(view.values.jpeg_quality);
+    let card4_dd_w = card_dropdown_width(
+        text_engine,
+        &[DropdownId::ScreenshotFormat, DropdownId::JpegQuality],
+        &view.values,
+    );
+    let r7_h = measure_dropdown_row_h(
+        text_engine,
+        t.pref_screenshot_format_desc,
+        width,
+        card4_dd_w,
+    );
+    let r8_h = measure_dropdown_row_h(text_engine, t.pref_jpeg_quality_desc, width, card4_dd_w);
+
+    let card4_y = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_screenshot_export,
+        r7_h + r8_h,
+    );
+
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card4_y, width, r7_h),
+        card4_dd_w,
+        RowText {
+            title: t.pref_screenshot_format,
+            desc: t.pref_screenshot_format_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::ScreenshotFormat,
+        export_fmt_lbl,
+        None,
+    );
+    draw_row_sep(scene, pal, ui_to_phys, x, card4_y + r7_h, width);
+
+    draw_dropdown_row_with_enabled(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card4_y + r7_h, width, r8_h),
+        card4_dd_w,
+        RowText {
+            title: t.pref_jpeg_quality,
+            desc: t.pref_jpeg_quality_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::JpegQuality,
+        &jpeg_quality_lbl,
+        None,
+        jpeg_enabled,
+    );
+
+    card4_y + r7_h + r8_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2698,6 +2777,41 @@ fn draw_dropdown_row(
     selected_label: &str,
     swatch: Option<ColorRgba>,
 ) {
+    draw_dropdown_row_with_enabled(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        row_rect,
+        trig_w,
+        row_text,
+        dd_id,
+        selected_label,
+        swatch,
+        true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dropdown_row_with_enabled(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    triggers: &mut Vec<(DropdownId, RectF)>,
+    ui_to_phys: Affine,
+    row_rect: RectF,
+    trig_w: f32,
+    row_text: RowText<'_>,
+    dd_id: DropdownId,
+    selected_label: &str,
+    swatch: Option<ColorRgba>,
+    enabled: bool,
+) {
     let trig_rect = RectF::new(
         row_rect.right() - CARD_PAD_X - trig_w,
         row_rect.y + (row_rect.height - CONTROL_H) * 0.5,
@@ -2706,19 +2820,33 @@ fn draw_dropdown_row(
     );
 
     let desc_max_w = (trig_rect.x - (row_rect.x + CARD_PAD_X) - 16.0).max(96.0);
-    draw_row_text_block(
-        scene,
-        text_engine,
-        pal,
-        ui_to_phys,
-        row_rect,
-        row_text,
-        desc_max_w,
-    );
+    if enabled {
+        draw_row_text_block(
+            scene,
+            text_engine,
+            pal,
+            ui_to_phys,
+            row_rect,
+            row_text,
+            desc_max_w,
+        );
+    } else {
+        let mut muted_pal = *pal;
+        muted_pal.text_primary = pal.text_muted;
+        draw_row_text_block(
+            scene,
+            text_engine,
+            &muted_pal,
+            ui_to_phys,
+            row_rect,
+            row_text,
+            desc_max_w,
+        );
+    }
 
     let kind = SettingsButtonKind::DropdownTrigger(dd_id);
-    let is_open = view.open_dropdown == Some(dd_id);
-    let is_hovered = view.hovered_button == Some(kind);
+    let is_open = enabled && view.open_dropdown == Some(dd_id);
+    let is_hovered = enabled && view.hovered_button == Some(kind);
 
     let fill = if is_open || is_hovered {
         pal.bg_control_hover
@@ -2750,7 +2878,12 @@ fn draw_dropdown_row(
         label_x += 15.0;
     }
 
-    let val_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control);
+    let val_color = if enabled {
+        pal.text_control
+    } else {
+        pal.text_muted
+    };
+    let val_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, val_color);
     let max_val_w = (trig_rect.right() - label_x - 24.0).max(32.0);
     let (_, val_h) = text_engine.measure_styled_text(selected_label, val_style, Some(max_val_w));
     text_engine.draw_styled_text(
@@ -2775,9 +2908,11 @@ fn draw_dropdown_row(
         ui_to_phys,
     );
 
-    triggers.push((dd_id, trig_rect));
-    if let Some(clipped) = clip_rect_to_bounds(trig_rect, layout.body_rect) {
-        layout.buttons.push((kind, clipped));
+    if enabled {
+        triggers.push((dd_id, trig_rect));
+        if let Some(clipped) = clip_rect_to_bounds(trig_rect, layout.body_rect) {
+            layout.buttons.push((kind, clipped));
+        }
     }
 }
 
@@ -3468,6 +3603,22 @@ fn build_dropdown_options(
                 selected: values.scroll_capture_speed == speed,
             })
             .collect(),
+        DropdownId::ScreenshotFormat => ScreenshotFormat::ALL
+            .into_iter()
+            .map(|fmt| DropdownOption {
+                label: screenshot_format_label(fmt).to_string(),
+                swatch: None,
+                selected: values.screenshot_format == fmt,
+            })
+            .collect(),
+        DropdownId::JpegQuality => JPEG_QUALITY_PRESETS
+            .into_iter()
+            .map(|q| DropdownOption {
+                label: jpeg_quality_label(q),
+                swatch: None,
+                selected: values.jpeg_quality == q,
+            })
+            .collect(),
         DropdownId::DefaultRecordingFormat => RecordingFormatPref::ALL
             .into_iter()
             .map(|fmt| DropdownOption {
@@ -3680,6 +3831,23 @@ fn scroll_speed_label(speed: ScrollCaptureSpeed) -> &'static str {
     }
 }
 
+fn screenshot_format_label(fmt: ScreenshotFormat) -> &'static str {
+    let t = i18n::t();
+    match fmt {
+        ScreenshotFormat::Png => t.opt_screenshot_png,
+        ScreenshotFormat::Jpeg => t.opt_screenshot_jpeg,
+    }
+}
+
+fn jpeg_quality_label(quality: u8) -> String {
+    let q = quality.clamp(1, 100);
+    if q == DEFAULT_JPEG_QUALITY {
+        i18n::fill(i18n::t().opt_jpeg_quality_default, &[&q])
+    } else {
+        format!("{q}%")
+    }
+}
+
 fn recording_format_label(fmt: RecordingFormatPref) -> &'static str {
     let t = i18n::t();
     match fmt {
@@ -3761,6 +3929,8 @@ mod tests {
             ocr_accuracy: OcrAccuracy::Accurate,
             scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
             scroll_capture_speed: ScrollCaptureSpeed::Standard,
+            screenshot_format: ScreenshotFormat::Png,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
             save_dir_display: "~/Pictures/Schim",
             recording_dir_display: "~/Movies/Schim",
             default_recording_format: RecordingFormatPref::Mp4,
@@ -4035,6 +4205,56 @@ mod tests {
                     "expected button {btn:?} for status {status:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn jpeg_quality_dropdown_is_disabled_for_png_and_enabled_for_jpeg() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        for (fmt, expect_quality_clickable) in [
+            (ScreenshotFormat::Png, false),
+            (ScreenshotFormat::Jpeg, true),
+        ] {
+            let mut values = sample_values(&shortcuts);
+            values.screenshot_format = fmt;
+            values.jpeg_quality = 85;
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 760.0),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::Capture,
+                values,
+                app_version: "0.5.3-rc.1",
+                update_status: &UpdateStatus::Idle,
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            assert!(
+                layout.buttons.iter().any(|(k, _)| *k
+                    == SettingsButtonKind::DropdownTrigger(DropdownId::ScreenshotFormat)),
+                "missing ScreenshotFormat dropdown for {fmt:?}"
+            );
+            assert_eq!(
+                layout.buttons.iter().any(
+                    |(k, _)| *k == SettingsButtonKind::DropdownTrigger(DropdownId::JpegQuality)
+                ),
+                expect_quality_clickable,
+                "unexpected JpegQuality enabled state for {fmt:?}"
+            );
         }
     }
 }

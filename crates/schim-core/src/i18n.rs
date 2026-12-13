@@ -230,6 +230,7 @@ catalog! {
     sec_annotation_defaults => { zh: "标注默认样式", en: "Annotation Defaults" },
     sec_picker_ocr => { zh: "取色器与 Vision OCR", en: "Color Picker & Vision OCR" },
     sec_scroll_capture => { zh: "滚动长截图", en: "Scrolling Capture" },
+    sec_screenshot_export => { zh: "截图导出", en: "Screenshot Export" },
     sec_output_dirs => { zh: "文件保存目录", en: "Output Directories" },
     sec_recording_params => { zh: "屏幕录制参数", en: "Recording Parameters" },
     sec_log_config => { zh: "日志策略", en: "Logging Policy" },
@@ -334,6 +335,14 @@ catalog! {
     opt_scroll_speed_low => { zh: "低频 · 省电 (~4.5 fps)", en: "Low · Power Saver (~4.5 fps)" },
     opt_scroll_speed_standard => { zh: "标准 · 均衡 (~7 fps)", en: "Standard · Balanced (~7 fps)" },
     opt_scroll_speed_high => { zh: "高频 · 流畅 (~12.5 fps)", en: "High · Smooth (~12.5 fps)" },
+
+    pref_screenshot_format => { zh: "截图格式", en: "Screenshot Format" },
+    pref_screenshot_format_desc => { zh: "保存到文件与拖拽导出使用的图片格式（复制到剪贴板始终为无损 PNG）", en: "Format for saved files and drag export (clipboard copy stays lossless PNG)" },
+    opt_screenshot_png => { zh: "PNG（无损）", en: "PNG (Lossless)" },
+    opt_screenshot_jpeg => { zh: "JPEG", en: "JPEG" },
+    pref_jpeg_quality => { zh: "JPEG 清晰度", en: "JPEG Quality" },
+    pref_jpeg_quality_desc => { zh: "仅在 JPEG 格式时生效，数值越高画质越清晰、体积越大", en: "Used only for JPEG; higher values improve clarity with larger files" },
+    opt_jpeg_quality_default => { zh: "{}% · 默认", en: "{}% · Default" },
 
     pref_save_dir => { zh: "截图保存目录", en: "Screenshot Save Folder" },
     pref_recording_dir => { zh: "录屏保存目录", en: "Recording Save Folder" },

@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use schim_core::i18n::{self, fill};
 use schim_core::{
-    ColorFormat, ColorRgba, GpuPowerPreference, Language, LogLevel, OcrAccuracy,
-    RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
-    ShortcutConfig, ThemeMode,
+    ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY, GpuPowerPreference, Language, LogLevel,
+    OcrAccuracy, RecordingFormatPref, ScreenshotExportOptions, ScreenshotFormat,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
     config_file_path, default_log_dir, default_recording_dir, default_save_dir,
@@ -45,6 +45,10 @@ impl Default for LogConfig {
     }
 }
 
+fn default_jpeg_quality() -> u8 {
+    DEFAULT_JPEG_QUALITY
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -75,6 +79,10 @@ pub struct AppConfig {
     pub scroll_capture_rate_mode: ScrollCaptureRateMode,
     #[serde(default)]
     pub scroll_capture_speed: ScrollCaptureSpeed,
+    #[serde(default)]
+    pub screenshot_format: ScreenshotFormat,
+    #[serde(default = "default_jpeg_quality")]
+    pub jpeg_quality: u8,
     #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
@@ -108,6 +116,8 @@ impl Default for AppConfig {
             ocr_accuracy: OcrAccuracy::Accurate,
             scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
             scroll_capture_speed: ScrollCaptureSpeed::Standard,
+            screenshot_format: ScreenshotFormat::Png,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             default_recording_format: RecordingFormatPref::Mp4,
@@ -150,6 +160,8 @@ impl AppConfig {
                 self.ocr_accuracy = defaults.ocr_accuracy;
                 self.scroll_capture_rate_mode = defaults.scroll_capture_rate_mode;
                 self.scroll_capture_speed = defaults.scroll_capture_speed;
+                self.screenshot_format = defaults.screenshot_format;
+                self.jpeg_quality = defaults.jpeg_quality;
                 self.save_directory = defaults.save_directory;
             }
             SettingsCategory::Recording => {
@@ -203,6 +215,7 @@ impl AppConfig {
         } else {
             self.stroke_width = self.stroke_width.clamp(1.0, 24.0);
         }
+        self.jpeg_quality = self.jpeg_quality.clamp(1, 100);
         self.mp4_fps = self.mp4_fps.clamp(1, 120);
         self.gif_fps = self.gif_fps.clamp(1, 30);
         if !schim_core::LOG_RETENTION_DAYS.contains(&self.logging.retention_days) {
@@ -215,6 +228,10 @@ impl AppConfig {
                 "mouse gesture can't be bound to this shortcut; reset to default"
             );
         }
+    }
+
+    pub fn screenshot_export_options(&self) -> ScreenshotExportOptions {
+        ScreenshotExportOptions::new(self.screenshot_format, self.jpeg_quality)
     }
 
     pub fn boot_snapshot(&self) -> BootSnapshot {
@@ -331,6 +348,8 @@ mod tests {
         cfg.stroke_width = 5.0;
         cfg.color_format = ColorFormat::Oklch;
         cfg.ocr_accuracy = OcrAccuracy::Fast;
+        cfg.screenshot_format = ScreenshotFormat::Jpeg;
+        cfg.jpeg_quality = 75;
         cfg.default_recording_format = RecordingFormatPref::Gif;
         cfg.mp4_fps = 30;
         cfg.mp4.quality = schim_core::recording::Quality::High;
@@ -355,6 +374,8 @@ mod tests {
         assert!((parsed.stroke_width - 5.0).abs() < f32::EPSILON);
         assert_eq!(parsed.color_format, ColorFormat::Oklch);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Fast);
+        assert_eq!(parsed.screenshot_format, ScreenshotFormat::Jpeg);
+        assert_eq!(parsed.jpeg_quality, 75);
         assert_eq!(parsed.default_recording_format, RecordingFormatPref::Gif);
         assert_eq!(parsed.mp4_fps, 30);
         assert_eq!(parsed.mp4, cfg.mp4);
@@ -383,6 +404,8 @@ global_capture = "Cmd+Shift+A"
         assert!(parsed.auto_check_updates);
         assert!(!parsed.include_prereleases);
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
+        assert_eq!(parsed.screenshot_format, ScreenshotFormat::Png);
+        assert_eq!(parsed.jpeg_quality, DEFAULT_JPEG_QUALITY);
         assert_eq!(parsed.logging.level, LogLevel::Info);
         assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
@@ -433,5 +456,16 @@ local_ocr = "DoubleClickRight"
             parsed.shortcuts.local_ocr,
             "DoubleClickRight".parse::<HotkeyBinding>().unwrap()
         );
+    }
+
+    #[test]
+    fn jpeg_quality_sanitizes_to_1_through_100() {
+        let mut low: AppConfig = toml::from_str("jpeg_quality = 0").unwrap();
+        low.sanitize();
+        assert_eq!(low.jpeg_quality, 1);
+
+        let mut high: AppConfig = toml::from_str("jpeg_quality = 250").unwrap();
+        high.sanitize();
+        assert_eq!(high.jpeg_quality, 100);
     }
 }

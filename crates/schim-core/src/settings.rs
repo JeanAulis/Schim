@@ -112,6 +112,66 @@ impl ScrollCaptureSpeed {
     }
 }
 
+/// File export format for saved screenshots (clipboard copy always stays lossless PNG).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum ScreenshotFormat {
+    #[default]
+    #[serde(rename = "png")]
+    Png,
+    #[serde(rename = "jpeg")]
+    Jpeg,
+}
+
+impl ScreenshotFormat {
+    pub const ALL: [Self; 2] = [Self::Png, Self::Jpeg];
+
+    /// Canonical file extension (without leading dot).
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+        }
+    }
+}
+
+/// Default JPEG quality (1–100) for saved screenshots.
+pub const DEFAULT_JPEG_QUALITY: u8 = 90;
+
+/// Preset JPEG quality choices exposed in Settings.
+pub const JPEG_QUALITY_PRESETS: [u8; 6] = [60, 75, 85, 90, 95, 100];
+
+/// Export format and quality used when writing screenshots to disk or drag-exporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenshotExportOptions {
+    pub format: ScreenshotFormat,
+    /// JPEG quality clamped to `1..=100` (ignored when `format == ScreenshotFormat::Png`).
+    pub jpeg_quality: u8,
+}
+
+impl Default for ScreenshotExportOptions {
+    fn default() -> Self {
+        Self {
+            format: ScreenshotFormat::Png,
+            jpeg_quality: DEFAULT_JPEG_QUALITY,
+        }
+    }
+}
+
+impl ScreenshotExportOptions {
+    pub const fn new(format: ScreenshotFormat, jpeg_quality: u8) -> Self {
+        Self {
+            format,
+            jpeg_quality: if jpeg_quality < 1 {
+                1
+            } else if jpeg_quality > 100 {
+                100
+            } else {
+                jpeg_quality
+            },
+        }
+    }
+}
+
 /// Default recording format preference persisted in `config.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub enum RecordingFormatPref {
