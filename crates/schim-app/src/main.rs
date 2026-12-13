@@ -214,7 +214,6 @@ struct SchimApp {
     update_status: UpdateStatus,
     update_cancel: Option<Arc<AtomicBool>>,
     post_update_record: Option<PostUpdateRecord>,
-    startup_whats_new_checked: bool,
     notes_request_id: u64,
     components: components::ComponentManager,
     startup_update_checked: bool,
@@ -257,7 +256,6 @@ impl SchimApp {
             update_status: UpdateStatus::Idle,
             update_cancel: None,
             post_update_record: updater::load_post_update_record(),
-            startup_whats_new_checked: false,
             notes_request_id: 0,
             components: components::ComponentManager::new(ComponentRegistry::builtin()),
             startup_update_checked: false,
@@ -809,14 +807,13 @@ impl SchimApp {
             Ok(win) => {
                 self.whats_new_win = Some(win);
                 if let Some(record) = self.post_update_record.as_mut()
-                    && !record.shown
+                    && let Err(e) = updater::mark_notes_shown(
+                        record,
+                        &schim_pal::paths::post_update_record_path(),
+                    )
                 {
-                    record.mark_shown();
-                    if let Err(e) = updater::save_post_update_record(record) {
-                        tracing::warn!(error = %e, "failed to persist What's New shown flag");
-                    }
+                    tracing::warn!(error = %e, "failed to persist What's New shown flag");
                 }
-
                 self.fetch_whats_new_notes();
             }
             Err(e) => tracing::error!(error = %e, "failed to create WhatsNewWindow"),
@@ -855,11 +852,25 @@ impl SchimApp {
 
     fn close_whats_new_window(&mut self) {
         if self.whats_new_win.take().is_some() {
+            if let Some(settings) = &self.settings_win {
+                settings.focus();
+            }
             self.release_gpu_memory_if_idle();
         }
     }
 
     fn open_or_focus_settings_window(&mut self, event_loop: &ActiveEventLoop) {
+        self.ensure_settings_window(event_loop);
+        // Both windows become key on creation. Only show notes once settings is ready.
+        if should_show_notes_after_settings(
+            self.settings_win.is_some(),
+            self.post_update_record.as_ref(),
+        ) {
+            self.open_or_focus_whats_new_window(event_loop);
+        }
+    }
+
+    fn ensure_settings_window(&mut self, event_loop: &ActiveEventLoop) {
         self.components.probe_on_demand();
         if let Some(win) = &self.settings_win {
             win.focus();
@@ -1136,17 +1147,19 @@ impl SchimApp {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum StartupWindow {
-    WhatsNew,
-    Settings,
+fn should_show_notes_after_settings(
+    settings_ready: bool,
+    record: Option<&PostUpdateRecord>,
+) -> bool {
+    settings_ready
+        && record
+            .is_some_and(|r| !r.shown && r.should_auto_show(&updater::current_runtime_version()))
 }
 
-// Both native windows become key on creation. Explicit settings requests must win.
-fn startup_windows(auto_show: bool, settings: bool) -> impl Iterator<Item = StartupWindow> {
+fn startup_actions(capture: bool, settings: bool) -> impl Iterator<Item = SystemAction> {
     [
-        auto_show.then_some(StartupWindow::WhatsNew),
-        settings.then_some(StartupWindow::Settings),
+        capture.then_some(SystemAction::StartCapture),
+        settings.then_some(SystemAction::OpenShortcutSettings),
     ]
     .into_iter()
     .flatten()
@@ -1180,26 +1193,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             }
         }
 
-        if self.immediate_capture {
-            self.immediate_capture = false;
-            self.start_capture_session(event_loop, CaptureIntent::Standard);
-        }
-
-        let auto_show = !self.startup_whats_new_checked
-            && self
-                .post_update_record
-                .as_ref()
-                .is_some_and(|r| r.should_auto_show(&updater::current_runtime_version()));
-        self.startup_whats_new_checked = true;
-        let settings_requested = std::mem::take(&mut self.open_settings_on_start);
-        for target in startup_windows(
-            auto_show,
-            settings_requested || (auto_show && self.settings_win.is_some()),
+        for action in startup_actions(
+            std::mem::take(&mut self.immediate_capture),
+            std::mem::take(&mut self.open_settings_on_start),
         ) {
-            match target {
-                StartupWindow::WhatsNew => self.open_or_focus_whats_new_window(event_loop),
-                StartupWindow::Settings => self.open_or_focus_settings_window(event_loop),
-            }
+            self.user_event(event_loop, AppUserEvent::Action(action));
         }
 
         if !self.startup_update_checked {
@@ -1377,7 +1375,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Action(SystemAction::CheckForUpdates) => {
                 self.open_or_focus_settings_window(event_loop);
                 if let Some(sw) = &mut self.settings_win {
-                    sw.focus_general();
+                    sw.select_general();
                 }
                 if !self.update_status.is_busy() && self.update_status.available().is_none() {
                     self.start_update_check(false, None);
@@ -2208,12 +2206,35 @@ mod output_tests {
 }
 
 #[test]
-fn settings_gets_focus_after_automatic_notes_or_with_notes_already_open() {
-    use StartupWindow::*;
+fn startup_only_dispatches_explicit_requests() {
+    use SystemAction::{OpenShortcutSettings, StartCapture};
+    assert!(startup_actions(false, false).next().is_none());
     assert_eq!(
-        startup_windows(true, true).collect::<Vec<_>>(),
-        [WhatsNew, Settings]
+        startup_actions(false, true).collect::<Vec<_>>(),
+        [OpenShortcutSettings]
     );
-    assert_eq!(startup_windows(false, true).collect::<Vec<_>>(), [Settings]);
-    assert_eq!(startup_windows(true, false).collect::<Vec<_>>(), [WhatsNew]);
+    assert_eq!(
+        startup_actions(true, false).collect::<Vec<_>>(),
+        [StartCapture]
+    );
+    assert_eq!(
+        startup_actions(true, true).collect::<Vec<_>>(),
+        [StartCapture, OpenShortcutSettings]
+    );
+}
+
+#[test]
+fn settings_must_be_ready_and_only_the_first_open_shows_notes() {
+    let running = updater::current_runtime_version();
+    let mut record =
+        PostUpdateRecord::new_pending(&schim_core::AppVersion::parse("0.0.1").unwrap(), &running);
+    assert!(!should_show_notes_after_settings(false, Some(&record)));
+    assert!(!should_show_notes_after_settings(true, None));
+    assert!(should_show_notes_after_settings(true, Some(&record)));
+    record.mark_shown();
+    assert!(!should_show_notes_after_settings(true, Some(&record)));
+    assert!(
+        record.parsed_range().is_some(),
+        "manual reopening remains available"
+    );
 }

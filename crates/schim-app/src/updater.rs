@@ -85,6 +85,15 @@ pub fn save_post_update_record(record: &PostUpdateRecord) -> Result<(), String> 
     save_post_update_record_to(&post_update_record_path(), record)
 }
 
+/// Called immediately after window creation, before the first network request.
+pub fn mark_notes_shown(record: &mut PostUpdateRecord, path: &Path) -> Result<(), String> {
+    if record.shown {
+        return Ok(());
+    }
+    record.mark_shown();
+    save_post_update_record_to(path, record)
+}
+
 fn save_post_update_record_to(path: &Path, record: &PostUpdateRecord) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -477,15 +486,16 @@ mod tests {
 
         let prev = AppVersion::parse("0.5.1").unwrap();
         let target = AppVersion::parse("0.5.3-rc.1").unwrap();
-        let mut record = PostUpdateRecord::new_pending(&prev, &target);
+        let record = PostUpdateRecord::new_pending(&prev, &target);
         save_post_update_record_to(&path, &record).unwrap();
 
-        let loaded = load_post_update_record_from(&path).expect("should load pending record");
+        let mut loaded = load_post_update_record_from(&path).expect("should load pending record");
         assert!(loaded.should_auto_show(&target));
         assert!(!loaded.shown);
 
-        record.mark_shown();
-        save_post_update_record_to(&path, &record).unwrap();
+        mark_notes_shown(&mut loaded, &path).unwrap();
+        assert!(!loaded.should_auto_show(&target));
+        // Restart without closing the window first.
         let loaded_after = load_post_update_record_from(&path).expect("should load read record");
         assert!(loaded_after.shown);
         assert!(!loaded_after.should_auto_show(&target));
