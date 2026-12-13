@@ -158,9 +158,9 @@ impl AppConfig {
                 self.ocr_accuracy = source.ocr_accuracy;
                 self.scroll_capture_rate_mode = source.scroll_capture_rate_mode;
                 self.scroll_capture_speed = source.scroll_capture_speed;
-                self.save_directory = source.save_directory;
             }
             SettingsCategory::Recording => {
+                self.save_directory = source.save_directory;
                 self.recording_directory = source.recording_directory;
                 self.default_recording_format = source.default_recording_format;
                 self.mp4 = source.mp4;
@@ -316,9 +316,16 @@ mod tests {
         let old = cfg.clone();
         cfg.reset_page(SettingsCategory::Capture);
         cfg.gif_fps = 15;
+        cfg.save_directory = PathBuf::from("later");
         cfg.restore_page(SettingsCategory::Capture, old);
         assert_eq!(cfg.stroke_width, 8.);
         assert_eq!(cfg.gif_fps, 15);
+        assert_eq!(cfg.save_directory, PathBuf::from("later"));
+        let before = cfg.clone();
+        cfg.reset_page(SettingsCategory::Recording);
+        assert_ne!(cfg.save_directory, before.save_directory);
+        cfg.restore_page(SettingsCategory::Recording, before);
+        assert_eq!(cfg.save_directory, PathBuf::from("later"));
     }
 
     #[test]

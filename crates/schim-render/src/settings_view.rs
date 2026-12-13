@@ -4236,6 +4236,43 @@ mod tests {
         assert_eq!(layout.dropdown_items.len(), ThemeMode::ALL.len());
         let (first_kind, first_rect) = layout.dropdown_items[0];
         assert_eq!(layout.hit_test(first_rect.center()), Some(first_kind));
+        let mut view = view;
+        use SettingsButtonKind::*;
+        for action in [ResetPageDefaults, ResetAllDefaults, ClearLogs] {
+            view.values.pending_confirmation = Some(action);
+            let modal = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            assert!(modal.dropdown_items.is_empty());
+            assert_eq!(modal.hit_test(PointF::new(10., 10.)), None);
+            assert_eq!(modal.buttons.len(), 3);
+            for kind in [CancelModal, ConfirmModal] {
+                let (_, rect) = modal.buttons.iter().find(|(k, _)| *k == kind).unwrap();
+                assert_eq!(modal.hit_test(rect.center()), Some(kind));
+            }
+        }
+        view.values.pending_confirmation = None;
+        view.open_dropdown = None;
+        for enabled in [true, false] {
+            for scope in [Some(SettingsCategory::General), None] {
+                view.values.undo = Some((scope, enabled));
+                view.body_scroll_y = if scope.is_some() {
+                    0.
+                } else {
+                    layout.body_max_scroll
+                };
+                let after = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                assert_eq!(
+                    after.buttons.iter().any(|(kind, _)| *kind == UndoReset),
+                    enabled
+                );
+                assert_eq!(
+                    after
+                        .buttons
+                        .iter()
+                        .any(|(kind, _)| *kind == ResetAllDefaults),
+                    scope.is_none()
+                );
+            }
+        }
     }
 
     #[test]
