@@ -797,20 +797,25 @@ fn draw_sidebar(
     );
 
     let t = i18n::t();
-    let cats: [(SettingsCategory, Icon, &str); 5] = [
-        (SettingsCategory::General, Icon::Sliders, t.cat_general),
-        (SettingsCategory::Capture, Icon::Pen, t.cat_capture),
-        (SettingsCategory::Recording, Icon::Video, t.cat_recording),
-        (SettingsCategory::Shortcuts, Icon::Keyboard, t.cat_shortcuts),
-        (SettingsCategory::Logs, Icon::LogDoc, t.cat_logs),
+    use SettingsButtonKind::{OpenFeedback, SidebarCategory};
+    use SettingsCategory::*;
+    let items = [
+        (SidebarCategory(General), Icon::Sliders, t.cat_general),
+        (SidebarCategory(Capture), Icon::Pen, t.cat_capture),
+        (SidebarCategory(Recording), Icon::Video, t.cat_recording),
+        (SidebarCategory(Shortcuts), Icon::Keyboard, t.cat_shortcuts),
+        (SidebarCategory(Logs), Icon::LogDoc, t.cat_logs),
+        (OpenFeedback, Icon::Message, t.settings_btn_feedback),
     ];
 
     let mut y = HEADER_H + CONTENT_PAD_Y;
     let item_w = SIDEBAR_W - SIDEBAR_PAD_X * 2.0;
-    for (cat, icon, label) in cats {
+    for (kind, icon, label) in items {
+        if kind == OpenFeedback {
+            y = vh - CONTENT_PAD_Y - SIDEBAR_ITEM_H;
+        }
         let rect = RectF::new(SIDEBAR_PAD_X, y, item_w, SIDEBAR_ITEM_H);
-        let kind = SettingsButtonKind::SidebarCategory(cat);
-        let is_active = view.active_category == cat;
+        let is_active = kind == SidebarCategory(view.active_category);
         let is_hovered = view.hovered_button == Some(kind);
 
         if is_active || is_hovered {
@@ -856,7 +861,7 @@ fn draw_sidebar(
             ui_to_phys,
         );
 
-        if cat == SettingsCategory::General
+        if kind == SidebarCategory(General)
             && (view.restart_needed || view.update_status.available().is_some())
         {
             let dot = Circle::new(
@@ -1612,12 +1617,6 @@ fn draw_updates_card(
     let wn_desc_max_w = (width - CARD_PAD_X * 2.0 - wn_btn_w - 16.0).max(110.0);
     let r4_h = measure_row_text_h(text_engine, &whats_new_desc, wn_desc_max_w);
 
-    let feedback_w = text_engine
-        .measure_styled_text(t.settings_btn_feedback, btn_style, None)
-        .0
-        + 20.0;
-    let feedback_text_w = width - CARD_PAD_X * 2.0 - feedback_w - 16.0;
-    let feedback_h = measure_row_text_h(text_engine, t.pref_feedback_desc, feedback_text_w);
     let card_y = draw_section_card(
         scene,
         text_engine,
@@ -1627,7 +1626,7 @@ fn draw_updates_card(
         y,
         width,
         t.sec_software_updates,
-        r1_h + r2_h + r3_h + r4_h + feedback_h,
+        r1_h + r2_h + r3_h + r4_h,
     );
 
     // Row 1: version status + progress bar + action buttons.
@@ -1861,42 +1860,7 @@ fn draw_updates_card(
             ui_to_phys,
         );
     }
-    ry += r4_h;
-    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
-    let row = RectF::new(x, ry, width, feedback_h);
-    draw_row_text_block(
-        scene,
-        text_engine,
-        pal,
-        ui_to_phys,
-        row,
-        RowText {
-            title: t.pref_feedback,
-            desc: t.pref_feedback_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        feedback_text_w,
-    );
-    draw_compact_button(
-        scene,
-        text_engine,
-        pal,
-        layout,
-        ui_to_phys,
-        RectF::new(
-            row.right() - CARD_PAD_X - feedback_w,
-            ry + (feedback_h - CONTROL_H) * 0.5,
-            feedback_w,
-            CONTROL_H,
-        ),
-        SettingsButtonKind::OpenFeedback,
-        t.settings_btn_feedback,
-        false,
-        view.hovered_button,
-        Some(layout.body_rect),
-    );
-    row.bottom()
+    row4_rect.bottom()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4870,6 +4834,30 @@ mod tests {
         }
     }
 
+    fn assert_feedback_only_in_sidebar(layout: &SettingsLayout, height: f32) {
+        use SettingsButtonKind::{OpenFeedback, SidebarCategory};
+        let mut feedback = layout
+            .buttons
+            .iter()
+            .filter(|(kind, _)| *kind == OpenFeedback);
+        let (_, rect) = feedback.next().expect("missing feedback action");
+        assert!(
+            feedback.next().is_none(),
+            "duplicate feedback action in content"
+        );
+        let (_, logs) = layout
+            .buttons
+            .iter()
+            .find(|(kind, _)| *kind == SidebarCategory(SettingsCategory::Logs))
+            .unwrap();
+        assert_eq!(rect.x, logs.x);
+        assert_eq!(rect.width, logs.width);
+        assert_eq!(rect.height, logs.height);
+        assert!(rect.y >= logs.bottom() + CONTENT_PAD_Y);
+        assert_eq!(rect.bottom(), height - CONTENT_PAD_Y);
+        assert_eq!(layout.hit_test(rect.center()), Some(OpenFeedback));
+    }
+
     #[test]
     fn min_viewport_bilingual_and_conflict_recording_states_hit_test_cleanly() {
         let mut scene = Scene::new();
@@ -4905,6 +4893,7 @@ mod tests {
                         status_is_error: true,
                     };
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    assert_feedback_only_in_sidebar(&layout, SETTINGS_WINDOW_MIN_HEIGHT);
 
                     {
                         let kind = SettingsButtonKind::ResetPageDefaults;
@@ -5038,13 +5027,8 @@ mod tests {
                 ..view
             };
             let bottom = draw_settings_panel(&mut scene, &scrolled, &mut text_engine);
-            assert!(
-                bottom
-                    .buttons
-                    .iter()
-                    .any(|(k, _)| *k == SettingsButtonKind::OpenFeedback),
-                "missing feedback button for status {status:?}"
-            );
+            assert_feedback_only_in_sidebar(&layout, SETTINGS_WINDOW_HEIGHT);
+            assert_feedback_only_in_sidebar(&bottom, SETTINGS_WINDOW_HEIGHT);
             if let Some(btn) = expected_btn {
                 assert!(
                     layout.buttons.iter().any(|(k, _)| k == btn),

@@ -46,6 +46,7 @@ pub(crate) enum Icon {
     Sliders,
     Keyboard,
     LogDoc,
+    Message,
     ChevronDown,
     ModCmd,
     ModShift,
@@ -309,6 +310,16 @@ impl Icon {
                     ]
                 }
             }
+            Self::Message => {
+                const {
+                    &[
+                        line(
+                            "M6 4 H18 Q21 4 21 7 V14 Q21 17 18 17 H10 L4 21 V17 Q3 16 3 14 V7 Q3 4 6 4 Z",
+                        ),
+                        ghost_line("M7 9 H17 M7 12 H14"),
+                    ]
+                }
+            }
             Self::LogDoc => {
                 const {
                     &[
@@ -377,7 +388,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 32] = [
+    const ALL: [Icon; 33] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -405,6 +416,7 @@ mod tests {
         Icon::Sliders,
         Icon::Keyboard,
         Icon::LogDoc,
+        Icon::Message,
         Icon::ChevronDown,
         Icon::ModCmd,
         Icon::ModShift,
