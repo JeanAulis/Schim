@@ -459,6 +459,9 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
+        if self.pending_confirmation.is_some() {
+            return SettingsOutcome::None;
+        }
         let dy = match delta {
             MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
             MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / self.scale_factor.max(0.1),
@@ -506,9 +509,15 @@ impl SettingsWindow {
         }
 
         let hit = self.layout.hit_test(self.cursor_logical);
-        if self.pending_confirmation.is_some() && self.pending_confirmation != hit {
-            self.pending_confirmation = None;
-            self.window.request_redraw();
+        if self.pending_confirmation.is_some() {
+            match hit {
+                Some(SettingsButtonKind::ConfirmModal) => {}
+                Some(SettingsButtonKind::ModalPanel) => return SettingsOutcome::None,
+                _ => {
+                    self.pending_confirmation = None;
+                    return SettingsOutcome::Redraw;
+                }
+            }
         }
 
         // Dismiss open dropdown if clicking outside it unless clicking an option or its trigger.
@@ -591,11 +600,16 @@ impl SettingsWindow {
             | SettingsButtonKind::ResetAllDefaults
             | SettingsButtonKind::ClearLogs => {
                 self.recording_slot = None;
-                if self.pending_confirmation.take() != Some(btn) {
-                    self.pending_confirmation = Some(btn);
-                    self.status_message.clear();
-                    return SettingsOutcome::Redraw;
-                }
+                self.pending_confirmation = Some(btn);
+                SettingsOutcome::Redraw
+            }
+            SettingsButtonKind::ModalPanel | SettingsButtonKind::CancelModal => {
+                SettingsOutcome::None
+            }
+            SettingsButtonKind::ConfirmModal => {
+                let Some(btn) = self.pending_confirmation.take() else {
+                    return SettingsOutcome::None;
+                };
                 if btn == SettingsButtonKind::ClearLogs {
                     return SettingsOutcome::ClearLogsRequested;
                 }

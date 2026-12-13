@@ -352,6 +352,9 @@ pub enum SettingsButtonKind {
     ChooseDirectory(DirectoryTarget),
     OpenDirectory(DirectoryTarget),
     SlotPill(ShortcutSlot),
+    ModalPanel,
+    CancelModal,
+    ConfirmModal,
     ResetPageDefaults,
     ResetAllDefaults,
     OpenConfigFile,
@@ -652,6 +655,81 @@ pub fn draw_settings_panel(
         );
     }
 
+    if let Some(action) = view.values.pending_confirmation {
+        use SettingsButtonKind::*;
+        let t = i18n::t();
+        let (title, detail) = match action {
+            ResetPageDefaults => (t.settings_confirm_page, t.reset_page_detail),
+            ResetAllDefaults => (t.settings_confirm_all, t.reset_all_detail),
+            ClearLogs => (t.btn_clear_logs, t.clear_logs_detail),
+            _ => return layout,
+        };
+        layout.buttons.clear();
+        layout.dropdown_items.clear();
+        scene.fill(
+            Fill::NonZero,
+            ui_to_phys,
+            Color::from_rgba8(0, 0, 0, 115),
+            None,
+            &bg,
+        );
+        let w = (vw - 48.).min(420.);
+        let style = TextStyle::new(14., WEIGHT_REGULAR, pal.text_primary);
+        let h = 124.
+            + text_engine
+                .measure_styled_text(detail, style, Some(w - 48.))
+                .1;
+        let x = (vw - w) * 0.5;
+        let y = (vh - h) * 0.5;
+        let rect = RectF::new(x, y, w, h);
+        layout.buttons.push((ModalPanel, rect));
+        scene.fill(
+            Fill::NonZero,
+            ui_to_phys,
+            pal.bg_card,
+            None,
+            &RoundedRect::from_rect(to_kurbo_rect(rect), 14.),
+        );
+        text_engine.draw_styled_text(
+            scene,
+            title,
+            PointF::new(x + 24., y + 20.),
+            TextStyle::new(17., WEIGHT_MEDIUM, pal.text_status_err),
+            Some(w - 48.),
+            ui_to_phys,
+        );
+        text_engine.draw_styled_text(
+            scene,
+            detail,
+            PointF::new(x + 24., y + 54.),
+            style,
+            Some(w - 48.),
+            ui_to_phys,
+        );
+        let danger = Palette {
+            accent_fill: Color::from_rgba8(198, 42, 49, 255),
+            accent_fill_hover: Color::from_rgba8(175, 30, 39, 255),
+            ..pal
+        };
+        for (kind, label, offset) in [
+            (CancelModal, t.btn_cancel_update, 212.),
+            (ConfirmModal, t.confirm_action, 112.),
+        ] {
+            draw_compact_button(
+                scene,
+                text_engine,
+                &danger,
+                &mut layout,
+                ui_to_phys,
+                RectF::new(x + w - offset, y + h - 52., 88., CONTROL_H),
+                kind,
+                label,
+                kind == ConfirmModal,
+                view.hovered_button,
+                None,
+            );
+        }
+    }
     layout
 }
 
@@ -824,20 +902,16 @@ fn draw_content_header(
 
     let mut right = main_x + main_w - CONTENT_PAD_X;
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
-    for (kind, label, confirm) in [
+    for (kind, label) in [
         (
             SettingsButtonKind::ResetAllDefaults,
             t.settings_btn_reset_all,
-            t.settings_confirm_all,
         ),
         (
             SettingsButtonKind::ResetPageDefaults,
             t.settings_btn_reset_page,
-            t.settings_confirm_page,
         ),
     ] {
-        let pending = view.values.pending_confirmation == Some(kind);
-        let label = if pending { confirm } else { label };
         let width = text_engine.measure_styled_text(label, style, None).0 + 20.0;
         right -= width;
         draw_compact_button(
@@ -849,7 +923,7 @@ fn draw_content_header(
             RectF::new(right, 6.0, width, CONTROL_H),
             kind,
             label,
-            pending,
+            false,
             view.hovered_button,
             None,
         );
@@ -2317,14 +2391,7 @@ fn draw_logs_tab(
     let btn_style = TextStyle::new(11.0, WEIGHT_REGULAR, pal.text_control);
     let mut bx = x + width;
     for (kind, label) in [
-        (
-            SettingsButtonKind::ClearLogs,
-            if view.values.pending_confirmation == Some(SettingsButtonKind::ClearLogs) {
-                t.btn_confirm_clear_logs
-            } else {
-                t.btn_clear_logs
-            },
-        ),
+        (SettingsButtonKind::ClearLogs, t.btn_clear_logs),
         (SettingsButtonKind::CopyLogs, t.btn_copy_logs),
     ] {
         let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
