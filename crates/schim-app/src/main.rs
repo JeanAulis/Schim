@@ -1,6 +1,7 @@
 //! Schim macOS menubar agent: instant capture, non-destructive pins, Vision OCR, and recording.
 
 mod capture_session;
+mod components;
 mod config;
 mod editor_helpers;
 mod hover_tooltip;
@@ -28,9 +29,10 @@ use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
-    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, GITHUB_RELEASES_PAGE_URL, PhysicalRect,
-    PointF, RecordingFormatPref, RectF, RgbaFrame, SchimDocument, SettingsCategory, ShortcutError,
-    ShortcutSlot, StrokeFillStyle, TextStyle, UpdateStatus, i18n,
+    AnnotationNode, ArrowStyle, ColorRgba, ComponentRegistry, FilterRegion,
+    GITHUB_RELEASES_PAGE_URL, PhysicalRect, PointF, RecordingFormatPref, RectF, RgbaFrame,
+    SchimDocument, SettingsCategory, ShortcutError, ShortcutSlot, StrokeFillStyle, TextStyle,
+    UpdateStatus, i18n,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
@@ -131,6 +133,8 @@ enum AppUserEvent {
     OcrDone(Box<ocr_job::OcrDone>),
     /// Progress or completion from the background update checker / installer.
     Update(Box<updater::UpdateEvent>),
+    /// Progress or completion from a user-confirmed optional component download.
+    Component(Box<components::ComponentEvent>),
 }
 
 fn main() -> ExitCode {
@@ -199,6 +203,7 @@ struct SchimApp {
     app_version: String,
     update_status: UpdateStatus,
     update_cancel: Option<Arc<AtomicBool>>,
+    components: components::ComponentManager,
     startup_update_checked: bool,
     next_doc_id: u64,
 }
@@ -236,6 +241,7 @@ impl SchimApp {
             app_version: updater::current_runtime_version().to_string(),
             update_status: UpdateStatus::Idle,
             update_cancel: None,
+            components: components::ComponentManager::new(ComponentRegistry::builtin()),
             startup_update_checked: false,
             next_doc_id: 1,
         }
@@ -742,6 +748,7 @@ impl SchimApp {
     }
 
     fn open_or_focus_settings_window(&mut self, event_loop: &ActiveEventLoop) {
+        self.components.probe_on_demand();
         if let Some(win) = &self.settings_win {
             win.focus();
             return;
@@ -1123,6 +1130,16 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             }
             AppUserEvent::OcrDone(done) => self.on_ocr_done(*done),
             AppUserEvent::Update(ev) => self.on_update_event(event_loop, *ev),
+            AppUserEvent::Component(ev) => {
+                let notice = self.components.apply_event(*ev);
+                if let Some(sw) = &mut self.settings_win {
+                    if let Some((msg, is_err)) = notice {
+                        sw.set_status(msg, is_err);
+                    } else {
+                        sw.window.request_redraw();
+                    }
+                }
+            }
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
                     rec.frame.refresh();
@@ -1306,7 +1323,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        sw.render(&gpu, te);
+                        let comp_views = self.components.snapshots();
+                        sw.render(&gpu, te, &comp_views);
                         SettingsOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -1463,6 +1481,30 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         .release_url()
                         .unwrap_or(GITHUB_RELEASES_PAGE_URL);
                     open_url_in_browser(url);
+                }
+                SettingsOutcome::InstallComponentRequested(idx) => {
+                    if let Some(id) = self.components.id_at(idx) {
+                        let proxy = self.proxy.clone();
+                        let res = self.components.start_user_confirmed_install(id, move |ev| {
+                            let _ = proxy.send_event(AppUserEvent::Component(Box::new(ev)));
+                        });
+                        if let Some(sw) = &mut self.settings_win {
+                            if let Err(err) = res {
+                                let name = self.components.display_name(id).unwrap_or(id);
+                                sw.set_status(
+                                    i18n::fill(i18n::t().comp_status_msg_failed, &[&name, &err]),
+                                    true,
+                                );
+                            } else {
+                                sw.window.request_redraw();
+                            }
+                        }
+                    }
+                }
+                SettingsOutcome::CancelComponentRequested(idx) => {
+                    if let Some(id) = self.components.id_at(idx) {
+                        self.components.cancel_install(id);
+                    }
                 }
                 SettingsOutcome::RestartAppRequested => {
                     self.begin_shutdown(Shutdown::Restart, event_loop);

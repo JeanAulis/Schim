@@ -8,6 +8,31 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// Returns the canonical per-OS application data directory:
+/// - macOS: `~/Library/Application Support/Schim`
+/// - Linux/other: `$XDG_DATA_HOME/schim` (fallback `~/.local/share/schim`)
+pub fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("Schim")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".local").join("share"))
+            .join("schim")
+    }
+}
+
+/// Directory storing optional on-demand downloadable components inside [`app_data_dir`].
+pub fn optional_components_dir() -> PathBuf {
+    app_data_dir().join("components")
+}
+
 /// Returns the canonical per-OS path for `config.toml`:
 /// - macOS: `~/Library/Application Support/Schim/config.toml`
 /// - Linux/other: `$XDG_CONFIG_HOME/schim/config.toml`

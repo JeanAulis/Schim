@@ -2,12 +2,12 @@
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY,
-    GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS,
-    Language, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, PointF, RecordingFormatPref, RectF,
-    STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureRateMode, ScrollCaptureSpeed,
-    SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency,
-    UpdateStatus, format_bytes,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
+    ComponentStatus, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
+    JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS,
+    OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS, ScreenshotFormat,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
+    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus, format_bytes,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -363,6 +363,8 @@ pub enum SettingsButtonKind {
     InstallUpdate,
     CancelUpdate,
     OpenReleasePage,
+    InstallComponent(usize),
+    CancelComponent(usize),
     OpenLogFile,
     CopyLogs,
     ClearLogs,
@@ -443,6 +445,7 @@ pub struct SettingsPanelView<'a> {
     pub values: SettingsValuesView<'a>,
     pub app_version: &'a str,
     pub update_status: &'a UpdateStatus,
+    pub optional_components: &'a [ComponentStateView<'a>],
     pub restart_needed: bool,
     pub dock_restart_pending: bool,
     pub gpu_restart_pending: bool,
@@ -1152,6 +1155,19 @@ fn draw_general_tab(
         width,
     ) + SECTION_GAP;
 
+    // ── Optional Components Card ─────────────────────────────────────────────
+    y = draw_optional_components_card(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        ui_to_phys,
+        x,
+        y,
+        width,
+    ) + SECTION_GAP;
+
     let specs = [
         (
             SettingsButtonKind::OpenConfigFile,
@@ -1575,6 +1591,297 @@ fn draw_updates_card(
         None,
     );
     ry + r3_h
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_optional_components_card(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    ui_to_phys: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> f32 {
+    let t = i18n::t();
+
+    if view.optional_components.is_empty() {
+        let desc_max_w = (width - CARD_PAD_X * 2.0).max(120.0);
+        let row_h = measure_row_text_h(text_engine, t.comp_empty_desc, desc_max_w);
+        let card_y = draw_section_card(
+            scene,
+            text_engine,
+            pal,
+            ui_to_phys,
+            x,
+            y,
+            width,
+            t.sec_optional_components,
+            row_h,
+        );
+        draw_row_text_block(
+            scene,
+            text_engine,
+            pal,
+            ui_to_phys,
+            RectF::new(x, card_y, width, row_h),
+            RowText {
+                title: t.comp_empty_title,
+                desc: t.comp_empty_desc,
+                restart_badge: false,
+                restart_pending: false,
+            },
+            desc_max_w,
+        );
+        return card_y + row_h;
+    }
+
+    struct RowSpec<'a> {
+        title: &'a str,
+        desc: String,
+        is_error: bool,
+        requires_restart: bool,
+        progress: Option<f32>,
+        action_kind: Option<SettingsButtonKind>,
+        action_label: &'a str,
+        action_primary: bool,
+        btn_w: f32,
+        desc_max_w: f32,
+        row_h: f32,
+    }
+
+    let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
+    let mut rows: Vec<RowSpec<'_>> = Vec::with_capacity(view.optional_components.len());
+    let mut total_h = 0.0f32;
+
+    for (idx, item) in view.optional_components.iter().enumerate() {
+        let desc = item.descriptor;
+        let size_label = format_bytes(desc.estimated_size_bytes);
+        let mut is_error = false;
+        let mut progress = None;
+        let (status_line, action_kind, action_label, action_primary) = match item.status {
+            ComponentStatus::Unknown => (
+                format!("{} · {}", desc.purpose_text(), t.comp_status_unknown),
+                Some(SettingsButtonKind::InstallComponent(idx)),
+                t.comp_btn_download,
+                false,
+            ),
+            ComponentStatus::NotInstalled => (
+                format!(
+                    "{} · {}",
+                    desc.purpose_text(),
+                    i18n::fill(t.comp_status_not_installed, &[&size_label])
+                ),
+                Some(SettingsButtonKind::InstallComponent(idx)),
+                t.comp_btn_download,
+                true,
+            ),
+            ComponentStatus::Installed => (
+                format!("{} · {}", desc.purpose_text(), t.comp_status_installed),
+                None,
+                t.comp_btn_installed,
+                false,
+            ),
+            ComponentStatus::Installing {
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                let text = if *total_bytes > 0 {
+                    let frac = (*downloaded_bytes as f32 / *total_bytes as f32).clamp(0.0, 1.0);
+                    let pct = (frac * 100.0).round() as u32;
+                    progress = Some(frac);
+                    let dl = format_bytes(*downloaded_bytes);
+                    let tot = format_bytes(*total_bytes);
+                    i18n::fill(t.comp_status_downloading, &[&pct, &dl, &tot])
+                } else {
+                    progress = Some(0.2);
+                    let dl = format_bytes(*downloaded_bytes);
+                    i18n::fill(t.comp_status_downloading_unknown, &[&dl])
+                };
+                (
+                    text,
+                    Some(SettingsButtonKind::CancelComponent(idx)),
+                    t.btn_cancel_update,
+                    false,
+                )
+            }
+            ComponentStatus::Failed { reason } => {
+                is_error = true;
+                (
+                    i18n::fill(t.comp_status_failed, &[reason]),
+                    Some(SettingsButtonKind::InstallComponent(idx)),
+                    t.comp_btn_download,
+                    false,
+                )
+            }
+        };
+
+        let (tw, _) = text_engine.measure_styled_text(action_label, btn_style, None);
+        let btn_w = (tw + 20.0).max(68.0);
+        let desc_max_w = (width - CARD_PAD_X * 2.0 - btn_w - 16.0).max(110.0);
+        let extra_progress_h = if progress.is_some() { 11.0 } else { 0.0 };
+        let row_h = measure_row_text_h(text_engine, &status_line, desc_max_w) + extra_progress_h;
+        total_h += row_h;
+
+        rows.push(RowSpec {
+            title: desc.display_name(),
+            desc: status_line,
+            is_error,
+            requires_restart: desc.requires_restart,
+            progress,
+            action_kind,
+            action_label,
+            action_primary,
+            btn_w,
+            desc_max_w,
+            row_h,
+        });
+    }
+
+    let card_y = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_optional_components,
+        total_h,
+    );
+
+    let mut ry = card_y;
+    for (idx, spec) in rows.into_iter().enumerate() {
+        if idx > 0 {
+            draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+        }
+        let row_rect = RectF::new(x, ry, width, spec.row_h);
+        let title_style = TextStyle::new(FONT_ROW_TITLE, WEIGHT_REGULAR, pal.text_primary);
+        let desc_color = if spec.is_error {
+            pal.text_status_err
+        } else {
+            pal.text_muted
+        };
+        let desc_style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, desc_color);
+        let (tw, title_h) = text_engine.measure_styled_text(spec.title, title_style, None);
+        let (_, desc_h) =
+            text_engine.measure_styled_text(&spec.desc, desc_style, Some(spec.desc_max_w));
+        let extra_progress_h = if spec.progress.is_some() { 11.0 } else { 0.0 };
+        let gap = 2.5f32;
+        let block_h = title_h + gap + desc_h + extra_progress_h;
+        let title_x = row_rect.x + CARD_PAD_X;
+        let title_y = row_rect.y + (row_rect.height - block_h) * 0.5;
+
+        text_engine.draw_styled_text(
+            scene,
+            spec.title,
+            PointF::new(title_x, title_y),
+            title_style,
+            None,
+            ui_to_phys,
+        );
+
+        if spec.requires_restart {
+            let badge_text = t.badge_restart_needed;
+            let badge_style = TextStyle::new(FONT_BADGE, WEIGHT_MEDIUM, pal.badge_fg);
+            let (bw, bh) = text_engine.measure_styled_text(badge_text, badge_style, None);
+            let badge_h = 16.0f32;
+            let badge_w = bw + 10.0;
+            let badge_rect = RectF::new(
+                title_x + tw + 8.0,
+                title_y + (title_h - badge_h) * 0.5,
+                badge_w,
+                badge_h,
+            );
+            let brr = RoundedRect::from_rect(to_kurbo_rect(badge_rect), RADIUS_BADGE);
+            scene.fill(Fill::NonZero, ui_to_phys, pal.badge_bg, None, &brr);
+            text_engine.draw_styled_text(
+                scene,
+                badge_text,
+                PointF::new(badge_rect.x + 5.0, badge_rect.y + (badge_h - bh) * 0.5),
+                badge_style,
+                None,
+                ui_to_phys,
+            );
+        }
+
+        let desc_y = title_y + title_h + gap;
+        text_engine.draw_styled_text(
+            scene,
+            &spec.desc,
+            PointF::new(title_x, desc_y),
+            desc_style,
+            Some(spec.desc_max_w),
+            ui_to_phys,
+        );
+
+        if let Some(frac) = spec.progress {
+            let bar_y = desc_y + desc_h + 6.0;
+            let bar_w = spec.desc_max_w.min(280.0);
+            let bar_h = 4.0f32;
+            let track = RoundedRect::new(
+                f64::from(title_x),
+                f64::from(bar_y),
+                f64::from(title_x + bar_w),
+                f64::from(bar_y + bar_h),
+                2.0,
+            );
+            scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &track);
+            let fill_w = (bar_w * frac.clamp(0.0, 1.0)).max(bar_h);
+            let fill_rr = RoundedRect::new(
+                f64::from(title_x),
+                f64::from(bar_y),
+                f64::from(title_x + fill_w.min(bar_w)),
+                f64::from(bar_y + bar_h),
+                2.0,
+            );
+            scene.fill(Fill::NonZero, ui_to_phys, pal.accent_fill, None, &fill_rr);
+        }
+
+        let brect = RectF::new(
+            row_rect.right() - CARD_PAD_X - spec.btn_w,
+            row_rect.y + (row_rect.height - CONTROL_H) * 0.5,
+            spec.btn_w,
+            CONTROL_H,
+        );
+        if let Some(kind) = spec.action_kind {
+            draw_compact_button(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                ui_to_phys,
+                brect,
+                kind,
+                spec.action_label,
+                spec.action_primary,
+                view.hovered_button,
+                Some(layout.body_rect),
+            );
+        } else {
+            let rr = RoundedRect::from_rect(to_kurbo_rect(brect), RADIUS_CONTROL);
+            scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &rr);
+            let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted);
+            let (ltw, lth) = text_engine.measure_styled_text(spec.action_label, style, None);
+            text_engine.draw_styled_text(
+                scene,
+                spec.action_label,
+                PointF::new(
+                    brect.x + (brect.width - ltw) * 0.5,
+                    brect.y + (brect.height - lth) * 0.5,
+                ),
+                style,
+                None,
+                ui_to_phys,
+            );
+        }
+
+        ry += spec.row_h;
+    }
+
+    ry
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3973,6 +4280,7 @@ mod tests {
                     values: sample_values(&shortcuts),
                     app_version: "0.5.0",
                     update_status: &UpdateStatus::Idle,
+                    optional_components: &[],
                     restart_needed: cat == SettingsCategory::General,
                     dock_restart_pending: cat == SettingsCategory::General,
                     gpu_restart_pending: false,
@@ -4021,6 +4329,7 @@ mod tests {
             values: sample_values(&shortcuts),
             app_version: "0.5.0",
             update_status: &UpdateStatus::Idle,
+            optional_components: &[],
             restart_needed: false,
             dock_restart_pending: false,
             gpu_restart_pending: false,
@@ -4058,6 +4367,7 @@ mod tests {
                         values: sample_values(&shortcuts),
                         app_version: "0.5.0",
                         update_status: &UpdateStatus::Idle,
+                        optional_components: &[],
                         restart_needed: cat == SettingsCategory::General,
                         dock_restart_pending: true,
                         gpu_restart_pending: true,
@@ -4185,6 +4495,7 @@ mod tests {
                 values: sample_values(&shortcuts),
                 app_version: "0.5.0",
                 update_status: status,
+                optional_components: &[],
                 restart_needed: false,
                 dock_restart_pending: false,
                 gpu_restart_pending: false,
@@ -4229,6 +4540,7 @@ mod tests {
                 values,
                 app_version: "0.5.3-rc.1",
                 update_status: &UpdateStatus::Idle,
+                optional_components: &[],
                 restart_needed: false,
                 dock_restart_pending: false,
                 gpu_restart_pending: false,
@@ -4255,6 +4567,91 @@ mod tests {
                 expect_quality_clickable,
                 "unexpected JpegQuality enabled state for {fmt:?}"
             );
+        }
+    }
+
+    #[test]
+    fn optional_components_card_renders_registered_component_states() {
+        use schim_core::{ComponentDescriptor, ComponentText};
+
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        let desc = ComponentDescriptor {
+            id: "test-ocr-pack",
+            name: ComponentText::new("sec_optional_components", |s| s.sec_optional_components),
+            purpose: ComponentText::new("comp_empty_desc", |s| s.comp_empty_desc),
+            estimated_size_bytes: 12 * 1024 * 1024,
+            requires_restart: true,
+            download_url: "https://example.com/pack.bin",
+            expected_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            install_rel_path: "ocr/pack.bin",
+        };
+
+        let cases = [
+            (
+                ComponentStatus::NotInstalled,
+                Some(SettingsButtonKind::InstallComponent(0)),
+            ),
+            (
+                ComponentStatus::Installing {
+                    downloaded_bytes: 6 * 1024 * 1024,
+                    total_bytes: 12 * 1024 * 1024,
+                },
+                Some(SettingsButtonKind::CancelComponent(0)),
+            ),
+            (ComponentStatus::Installed, None),
+            (
+                ComponentStatus::Failed {
+                    reason: "network error".into(),
+                },
+                Some(SettingsButtonKind::InstallComponent(0)),
+            ),
+        ];
+
+        for (status, expected_btn) in &cases {
+            let items = [ComponentStateView {
+                descriptor: &desc,
+                status,
+            }];
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 960.0),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::General,
+                values: sample_values(&shortcuts),
+                app_version: "0.5.3-rc.1",
+                update_status: &UpdateStatus::Idle,
+                optional_components: &items,
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            match expected_btn {
+                Some(btn) => assert!(
+                    layout.buttons.iter().any(|(k, _)| k == btn),
+                    "expected {btn:?} for component status {status:?}"
+                ),
+                None => assert!(
+                    !layout.buttons.iter().any(|(k, _)| matches!(
+                        k,
+                        SettingsButtonKind::InstallComponent(_)
+                            | SettingsButtonKind::CancelComponent(_)
+                    )),
+                    "installed component should not expose download/cancel button"
+                ),
+            }
         }
     }
 }

@@ -121,6 +121,7 @@ fn render_settings(gpu: &GpuContext, te: &mut TextEngine) -> wgpu::Texture {
                     values: settings_values(&shortcuts),
                     app_version: env!("CARGO_PKG_VERSION"),
                     update_status: &schim_core::UpdateStatus::Idle,
+                    optional_components: &[],
                     restart_needed: false,
                     dock_restart_pending: false,
                     gpu_restart_pending: false,

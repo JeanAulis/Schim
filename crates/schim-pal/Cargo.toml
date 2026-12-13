@@ -37,6 +37,7 @@ objc2-foundation = { workspace = true, features = [
     "objc2-core-foundation",
 ] }
 objc2-app-kit = { workspace = true, features = [
+    "NSAlert",
     "NSApplication",
     "NSAttributedString",
     "NSButton",

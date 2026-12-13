@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, DOUBLE_CLICK_SLOP,
-    GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS,
-    Language, LogEntry, LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF,
-    RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureRateMode,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, ComponentStateView,
+    DOUBLE_CLICK_SLOP, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS,
+    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy,
+    PointF, RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureRateMode,
     ScrollCaptureSpeed, SettingsCategory, ShortcutKey, ShortcutModifiers, ShortcutSlot, ThemeMode,
     UpdateCheckFrequency, UpdateStatus,
 };
@@ -138,6 +138,8 @@ pub enum SettingsOutcome {
     InstallUpdateRequested,
     CancelUpdateRequested,
     OpenReleasePageRequested,
+    InstallComponentRequested(usize),
+    CancelComponentRequested(usize),
     RestartAppRequested,
     CloseWindow,
 }
@@ -355,7 +357,12 @@ impl SettingsWindow {
         }
     }
 
-    pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+    pub fn render(
+        &mut self,
+        gpu: &GpuContext,
+        text_engine: &mut TextEngine,
+        optional_components: &[ComponentStateView<'_>],
+    ) {
         if self.active_category == SettingsCategory::Logs {
             let log_gen = logging::generation();
             if log_gen != self.cached_log_gen {
@@ -421,6 +428,7 @@ impl SettingsWindow {
             },
             app_version: &self.app_version,
             update_status: &self.update_status,
+            optional_components,
             restart_needed: self.config.needs_restart_since(&self.boot),
             dock_restart_pending: self.config.show_in_dock != self.boot.show_in_dock,
             gpu_restart_pending: self.config.gpu_power_preference != self.boot.gpu_power_preference,
@@ -640,6 +648,14 @@ impl SettingsWindow {
             SettingsButtonKind::OpenReleasePage => {
                 self.recording_slot = None;
                 SettingsOutcome::OpenReleasePageRequested
+            }
+            SettingsButtonKind::InstallComponent(idx) => {
+                self.recording_slot = None;
+                SettingsOutcome::InstallComponentRequested(idx)
+            }
+            SettingsButtonKind::CancelComponent(idx) => {
+                self.recording_slot = None;
+                SettingsOutcome::CancelComponentRequested(idx)
             }
             SettingsButtonKind::OpenLogFile => SettingsOutcome::OpenLogFileRequested,
             SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,

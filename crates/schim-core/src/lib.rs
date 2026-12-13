@@ -2,6 +2,7 @@
 
 pub mod annotation;
 pub mod color;
+pub mod components;
 pub mod document;
 pub mod frame;
 pub mod geometry;
@@ -22,6 +23,10 @@ pub use annotation::{
     StrokeFillStyle, StrokePoint, TextStyle, ToolKind, filter_brush_radius,
 };
 pub use color::{ColorFormat, ColorRgba};
+pub use components::{
+    ComponentDescriptor, ComponentFlow, ComponentPrompt, ComponentPromptAction, ComponentRegistry,
+    ComponentStateView, ComponentStatus, ComponentText, validate_install_rel_path,
+};
 pub use document::{DocId, SchimDocument};
 pub use frame::{BaseFrameStore, RgbaFrame};
 pub use geometry::{
@@ -47,7 +52,7 @@ pub use shortcut::{
 pub use update::{
     AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, GITHUB_RELEASES_PAGE_URL, ReleaseAsset,
     ReleaseCheckResult, ReleaseInfo, Sha256, UpdateParseError, UpdateStatus, evaluate_releases,
-    format_bytes, parse_github_releases_json, parse_sha256sums, sha256_file,
+    format_bytes, is_valid_sha256_hex, parse_github_releases_json, parse_sha256sums, sha256_file,
 };
 
 #[derive(Debug, Error)]
