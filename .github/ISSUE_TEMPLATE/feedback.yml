@@ -1,0 +1,67 @@
+name: 反馈 / Feedback
+description: 报告问题、提出功能建议或分享其他反馈。 / Report a bug, request a feature, or share other feedback.
+title: "[反馈] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请用这份表单提交 Schim 反馈。提交前请先[搜索已有 issue](https://github.com/JeanAulis/Schim/issues?q=is%3Aissue)，避免重复。
+        Use this form for Schim feedback. Please [search existing issues](https://github.com/JeanAulis/Schim/issues?q=is%3Aissue) first to avoid duplicates.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 反馈类型 / Feedback type
+      options:
+        - Bug 报告 / Bug report
+        - 功能建议 / Feature request
+        - 其他 / Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Schim 版本 / Schim version
+      description: 见设置 → 通用 → 软件更新。 / See Settings → General → Software Updates.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: macOS 版本与芯片 / macOS version and chip
+      placeholder: macOS 15.5, Apple M2
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述或建议内容 / Problem or suggestion
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+  - type: textarea
+    id: results
+    attributes:
+      label: 期望结果与实际结果 / Expected and actual results
+  - type: textarea
+    id: media
+    attributes:
+      label: 截图或录屏 / Screenshots or recordings
+      description: 可直接拖拽图片或视频到这里。 / Drag and drop images or videos here.
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Logs
+      description: 在设置 → 日志中选择「复制」或「打开日志」，粘贴前请删除隐私信息。 / In Settings → Logs, choose Copy or Open Log. Remove private information before pasting.
+      render: text
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认 / Before submitting
+      options:
+        - label: 我已搜索过现有 issue。 / I searched existing issues.
+          required: true
+        - label: 我确认没有贴敏感信息。 / I have included no sensitive information.
+          required: true

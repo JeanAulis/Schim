@@ -368,6 +368,7 @@ pub enum SettingsButtonKind {
     CheckForUpdates,
     InstallUpdate,
     CancelUpdate,
+    OpenFeedback,
     OpenReleasePage,
     OpenWhatsNew,
     InstallComponent(usize),
@@ -1611,6 +1612,12 @@ fn draw_updates_card(
     let wn_desc_max_w = (width - CARD_PAD_X * 2.0 - wn_btn_w - 16.0).max(110.0);
     let r4_h = measure_row_text_h(text_engine, &whats_new_desc, wn_desc_max_w);
 
+    let feedback_w = text_engine
+        .measure_styled_text(t.settings_btn_feedback, btn_style, None)
+        .0
+        + 20.0;
+    let feedback_text_w = width - CARD_PAD_X * 2.0 - feedback_w - 16.0;
+    let feedback_h = measure_row_text_h(text_engine, t.pref_feedback_desc, feedback_text_w);
     let card_y = draw_section_card(
         scene,
         text_engine,
@@ -1620,7 +1627,7 @@ fn draw_updates_card(
         y,
         width,
         t.sec_software_updates,
-        r1_h + r2_h + r3_h + r4_h,
+        r1_h + r2_h + r3_h + r4_h + feedback_h,
     );
 
     // Row 1: version status + progress bar + action buttons.
@@ -1854,7 +1861,42 @@ fn draw_updates_card(
             ui_to_phys,
         );
     }
-    ry + r4_h
+    ry += r4_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    let row = RectF::new(x, ry, width, feedback_h);
+    draw_row_text_block(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        row,
+        RowText {
+            title: t.pref_feedback,
+            desc: t.pref_feedback_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        feedback_text_w,
+    );
+    draw_compact_button(
+        scene,
+        text_engine,
+        pal,
+        layout,
+        ui_to_phys,
+        RectF::new(
+            row.right() - CARD_PAD_X - feedback_w,
+            ry + (feedback_h - CONTROL_H) * 0.5,
+            feedback_w,
+            CONTROL_H,
+        ),
+        SettingsButtonKind::OpenFeedback,
+        t.settings_btn_feedback,
+        false,
+        view.hovered_button,
+        Some(layout.body_rect),
+    );
+    row.bottom()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4986,6 +5028,18 @@ mod tests {
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            let scrolled = SettingsPanelView {
+                body_scroll_y: layout.body_max_scroll,
+                ..view
+            };
+            let bottom = draw_settings_panel(&mut scene, &scrolled, &mut text_engine);
+            assert!(
+                bottom
+                    .buttons
+                    .iter()
+                    .any(|(k, _)| *k == SettingsButtonKind::OpenFeedback),
+                "missing feedback button for status {status:?}"
+            );
             if let Some(btn) = expected_btn {
                 assert!(
                     layout.buttons.iter().any(|(k, _)| k == btn),

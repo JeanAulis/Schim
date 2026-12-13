@@ -174,7 +174,9 @@ pub fn focus_regular_window(_window: &impl HasWindowHandle) -> Result<(), PalErr
 
 pub fn open_file_in_default_app(_path: &Path) {}
 
-pub fn open_url_in_browser(_url: &str) {}
+pub fn open_url_in_browser(_url: &str) -> bool {
+    false
+}
 
 pub fn choose_directory_dialog(_initial_dir: Option<&Path>) -> Option<PathBuf> {
     None

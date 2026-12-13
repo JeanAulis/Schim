@@ -139,6 +139,7 @@ pub enum SettingsOutcome {
     CheckForUpdatesRequested,
     InstallUpdateRequested,
     CancelUpdateRequested,
+    OpenFeedbackRequested,
     OpenReleasePageRequested,
     OpenWhatsNewRequested,
     InstallComponentRequested(usize),
@@ -699,6 +700,10 @@ impl SettingsWindow {
             SettingsButtonKind::CancelUpdate => {
                 self.recording_slot = None;
                 SettingsOutcome::CancelUpdateRequested
+            }
+            SettingsButtonKind::OpenFeedback => {
+                self.recording_slot = None;
+                SettingsOutcome::OpenFeedbackRequested
             }
             SettingsButtonKind::OpenReleasePage => {
                 self.recording_slot = None;
