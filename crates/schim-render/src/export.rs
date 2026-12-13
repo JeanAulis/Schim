@@ -624,7 +624,7 @@ mod tests {
         assert!(encode_jpeg(&frame, 255).unwrap().starts_with(&[0xFF, 0xD8]));
 
         // Semi-transparent pixels flatten onto white without error.
-        let semi = RgbaFrame::new(16, 16, 1.0, vec![20, 40, 60, 128].repeat(256)).unwrap();
+        let semi = RgbaFrame::new(16, 16, 1.0, [20, 40, 60, 128].repeat(256)).unwrap();
         let semi_jpeg = encode_jpeg(&semi, 90).expect("encode semi-transparent JPEG");
         assert!(semi_jpeg.starts_with(&[0xFF, 0xD8]));
         assert!(semi_jpeg.ends_with(&[0xFF, 0xD9]));
