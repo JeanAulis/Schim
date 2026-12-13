@@ -11,6 +11,7 @@ pub mod settings_view;
 pub mod text;
 pub mod toolbar;
 pub mod tooltip;
+pub mod whats_new_view;
 
 use thiserror::Error;
 
@@ -40,6 +41,11 @@ pub use toolbar::{
     estimate_pin_toolbar_height,
 };
 pub use tooltip::{ToolbarSurface, pin_action_tooltip, toolbar_tooltip};
+pub use whats_new_view::{
+    WHATS_NEW_HEIGHT, WHATS_NEW_MIN_HEIGHT, WHATS_NEW_MIN_WIDTH, WHATS_NEW_WIDTH,
+    WhatsNewButtonKind, WhatsNewLayout, WhatsNewState, WhatsNewView, draw_whats_new_panel,
+    whats_new_window_bg,
+};
 
 #[derive(Debug, Error)]
 pub enum RenderError {

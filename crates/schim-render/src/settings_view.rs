@@ -363,6 +363,7 @@ pub enum SettingsButtonKind {
     InstallUpdate,
     CancelUpdate,
     OpenReleasePage,
+    OpenWhatsNew,
     InstallComponent(usize),
     CancelComponent(usize),
     OpenLogFile,
@@ -445,6 +446,7 @@ pub struct SettingsPanelView<'a> {
     pub values: SettingsValuesView<'a>,
     pub app_version: &'a str,
     pub update_status: &'a UpdateStatus,
+    pub update_notes_range: Option<(&'a str, &'a str)>,
     pub optional_components: &'a [ComponentStateView<'a>],
     pub restart_needed: bool,
     pub dock_restart_pending: bool,
@@ -1403,6 +1405,15 @@ fn draw_updates_card(
     );
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_update_channel_desc, width, card_dd_w);
 
+    let whats_new_desc = match view.update_notes_range {
+        Some((prev, new)) => i18n::fill(t.pref_whats_new_range_desc, &[&prev, &new]),
+        None => t.pref_whats_new_empty_desc.to_string(),
+    };
+    let (wn_tw, _) = text_engine.measure_styled_text(t.btn_view_whats_new, btn_style, None);
+    let wn_btn_w = (wn_tw + 20.0).max(88.0);
+    let wn_desc_max_w = (width - CARD_PAD_X * 2.0 - wn_btn_w - 16.0).max(110.0);
+    let r4_h = measure_row_text_h(text_engine, &whats_new_desc, wn_desc_max_w);
+
     let card_y = draw_section_card(
         scene,
         text_engine,
@@ -1412,7 +1423,7 @@ fn draw_updates_card(
         y,
         width,
         t.sec_software_updates,
-        r1_h + r2_h + r3_h,
+        r1_h + r2_h + r3_h + r4_h,
     );
 
     // Row 1: version status + progress bar + action buttons.
@@ -1590,7 +1601,63 @@ fn draw_updates_card(
         bool_enabled_label(view.values.include_prereleases),
         None,
     );
-    ry + r3_h
+    ry += r3_h;
+
+    // Row 4: post-update What's New entry (enabled only when a previous update record exists).
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    let row4_rect = RectF::new(x, ry, width, r4_h);
+    draw_row_text_block(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        row4_rect,
+        RowText {
+            title: t.pref_whats_new,
+            desc: &whats_new_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        wn_desc_max_w,
+    );
+    let wn_brect = RectF::new(
+        row4_rect.right() - CARD_PAD_X - wn_btn_w,
+        row4_rect.y + (row4_rect.height - CONTROL_H) * 0.5,
+        wn_btn_w,
+        CONTROL_H,
+    );
+    if view.update_notes_range.is_some() {
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            wn_brect,
+            SettingsButtonKind::OpenWhatsNew,
+            t.btn_view_whats_new,
+            false,
+            view.hovered_button,
+            Some(layout.body_rect),
+        );
+    } else {
+        let rr = RoundedRect::from_rect(to_kurbo_rect(wn_brect), RADIUS_CONTROL);
+        scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &rr);
+        let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted);
+        let (ltw, lth) = text_engine.measure_styled_text(t.btn_view_whats_new, style, None);
+        text_engine.draw_styled_text(
+            scene,
+            t.btn_view_whats_new,
+            PointF::new(
+                wn_brect.x + (wn_brect.width - ltw) * 0.5,
+                wn_brect.y + (wn_brect.height - lth) * 0.5,
+            ),
+            style,
+            None,
+            ui_to_phys,
+        );
+    }
+    ry + r4_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4280,6 +4347,7 @@ mod tests {
                     values: sample_values(&shortcuts),
                     app_version: "0.5.0",
                     update_status: &UpdateStatus::Idle,
+                    update_notes_range: None,
                     optional_components: &[],
                     restart_needed: cat == SettingsCategory::General,
                     dock_restart_pending: cat == SettingsCategory::General,
@@ -4329,6 +4397,7 @@ mod tests {
             values: sample_values(&shortcuts),
             app_version: "0.5.0",
             update_status: &UpdateStatus::Idle,
+            update_notes_range: None,
             optional_components: &[],
             restart_needed: false,
             dock_restart_pending: false,
@@ -4367,6 +4436,7 @@ mod tests {
                         values: sample_values(&shortcuts),
                         app_version: "0.5.0",
                         update_status: &UpdateStatus::Idle,
+                        update_notes_range: None,
                         optional_components: &[],
                         restart_needed: cat == SettingsCategory::General,
                         dock_restart_pending: true,
@@ -4495,6 +4565,7 @@ mod tests {
                 values: sample_values(&shortcuts),
                 app_version: "0.5.0",
                 update_status: status,
+                update_notes_range: Some(("0.4.9", "0.5.0")),
                 optional_components: &[],
                 restart_needed: false,
                 dock_restart_pending: false,
@@ -4540,6 +4611,7 @@ mod tests {
                 values,
                 app_version: "0.5.3-rc.1",
                 update_status: &UpdateStatus::Idle,
+                update_notes_range: None,
                 optional_components: &[],
                 restart_needed: false,
                 dock_restart_pending: false,
@@ -4623,6 +4695,7 @@ mod tests {
                 values: sample_values(&shortcuts),
                 app_version: "0.5.3-rc.1",
                 update_status: &UpdateStatus::Idle,
+                update_notes_range: None,
                 optional_components: &items,
                 restart_needed: false,
                 dock_restart_pending: false,
@@ -4652,6 +4725,48 @@ mod tests {
                     "installed component should not expose download/cancel button"
                 ),
             }
+        }
+    }
+
+    #[test]
+    fn whats_new_button_is_enabled_only_when_update_record_exists() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        for (range, expected_clickable) in [(None, false), (Some(("0.5.1", "0.5.3-rc.1")), true)] {
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 960.0),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::General,
+                values: sample_values(&shortcuts),
+                app_version: "0.5.3-rc.1",
+                update_status: &UpdateStatus::Idle,
+                update_notes_range: range,
+                optional_components: &[],
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            assert_eq!(
+                layout
+                    .buttons
+                    .iter()
+                    .any(|(k, _)| *k == SettingsButtonKind::OpenWhatsNew),
+                expected_clickable,
+                "unexpected OpenWhatsNew button state for range {range:?}"
+            );
         }
     }
 }

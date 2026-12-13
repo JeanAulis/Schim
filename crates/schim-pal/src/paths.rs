@@ -33,6 +33,11 @@ pub fn optional_components_dir() -> PathBuf {
     app_data_dir().join("components")
 }
 
+/// Tiny TOML state file recording the most recent in-app update version range and read flag.
+pub fn post_update_record_path() -> PathBuf {
+    app_data_dir().join("last_update.toml")
+}
+
 /// Returns the canonical per-OS path for `config.toml`:
 /// - macOS: `~/Library/Application Support/Schim/config.toml`
 /// - Linux/other: `$XDG_CONFIG_HOME/schim/config.toml`

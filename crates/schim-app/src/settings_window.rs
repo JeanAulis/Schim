@@ -138,6 +138,7 @@ pub enum SettingsOutcome {
     InstallUpdateRequested,
     CancelUpdateRequested,
     OpenReleasePageRequested,
+    OpenWhatsNewRequested,
     InstallComponentRequested(usize),
     CancelComponentRequested(usize),
     RestartAppRequested,
@@ -361,6 +362,7 @@ impl SettingsWindow {
         &mut self,
         gpu: &GpuContext,
         text_engine: &mut TextEngine,
+        update_notes_range: Option<(&str, &str)>,
         optional_components: &[ComponentStateView<'_>],
     ) {
         if self.active_category == SettingsCategory::Logs {
@@ -428,6 +430,7 @@ impl SettingsWindow {
             },
             app_version: &self.app_version,
             update_status: &self.update_status,
+            update_notes_range,
             optional_components,
             restart_needed: self.config.needs_restart_since(&self.boot),
             dock_restart_pending: self.config.show_in_dock != self.boot.show_in_dock,
@@ -648,6 +651,10 @@ impl SettingsWindow {
             SettingsButtonKind::OpenReleasePage => {
                 self.recording_slot = None;
                 SettingsOutcome::OpenReleasePageRequested
+            }
+            SettingsButtonKind::OpenWhatsNew => {
+                self.recording_slot = None;
+                SettingsOutcome::OpenWhatsNewRequested
             }
             SettingsButtonKind::InstallComponent(idx) => {
                 self.recording_slot = None;
