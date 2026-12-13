@@ -361,7 +361,7 @@ impl PostUpdateRecord {
         (prev < updated).then_some((prev, updated))
     }
 
-    /// Whether the app should automatically pop up the What's New panel on this launch.
+    /// Whether the app should automatically pop up the What's New panel when settings opens.
     pub fn should_auto_show(&self, running: &AppVersion) -> bool {
         if self.shown {
             return false;

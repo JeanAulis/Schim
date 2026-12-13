@@ -5214,6 +5214,13 @@ mod tests {
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            if let Some((kind, rect)) = layout
+                .buttons
+                .iter()
+                .find(|(k, _)| *k == SettingsButtonKind::OpenWhatsNew)
+            {
+                assert_eq!(layout.hit_test(rect.center()), Some(*kind));
+            }
             assert_eq!(
                 layout
                     .buttons

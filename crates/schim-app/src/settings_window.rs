@@ -269,9 +269,8 @@ impl SettingsWindow {
         self.window.request_redraw();
     }
 
-    pub fn focus_general(&mut self) {
+    pub fn select_general(&mut self) {
         self.switch_category(SettingsCategory::General);
-        let _ = focus_regular_window(&*self.window);
         self.window.request_redraw();
     }
 
