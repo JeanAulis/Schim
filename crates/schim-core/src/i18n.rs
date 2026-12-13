@@ -225,6 +225,7 @@ catalog! {
     settings_status_reset_all => { zh: "所有设置已恢复默认并保存至 config.toml", en: "All settings restored to defaults and saved to config.toml" },
     settings_status_opened_config => { zh: "已打开 config.toml（编辑后点击「重载文件」生效）", en: "Opened config.toml (click “Reload File” after editing)" },
     settings_status_updated => { zh: "已更新「{}」为 {}（已写入 config.toml）", en: "“{}” set to {} (saved to config.toml)" },
+    settings_save_failed => { zh: "保存 config.toml 失败：{}", en: "Could not save config.toml: {}" },
     settings_status_pref_saved => { zh: "已更新设置并保存至 config.toml", en: "Setting updated and saved to config.toml" },
     settings_status_pref_restart => { zh: "已保存至 config.toml，重启 Schim 后生效", en: "Saved to config.toml — restart Schim to apply" },
     settings_status_dir_updated => { zh: "已更新目录为 {}（已写入 config.toml）", en: "Directory set to {} (saved to config.toml)" },

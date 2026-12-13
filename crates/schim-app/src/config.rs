@@ -255,7 +255,7 @@ impl AppConfig {
     pub fn backup(&self, dir: &std::path::Path) -> std::io::Result<PathBuf> {
         let source = Self::config_path();
         if !source.try_exists()? {
-            self.save_best_effort();
+            self.save()?;
         }
         let stamp = schim_pal::platform::local_timestamp_now()
             .replace(['-', ':'], "")
@@ -270,13 +270,16 @@ impl AppConfig {
     }
 
     pub fn save_best_effort(&self) {
+        let _ = self.save();
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(serialized) = toml::to_string_pretty(self) {
-            let _ = fs::write(path, serialized);
-        }
+        let serialized = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        fs::write(path, serialized)
     }
 }
 

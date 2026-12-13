@@ -691,7 +691,11 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
-    fn apply_config(&mut self, mut new_cfg: AppConfig, change: ConfigChange) -> Vec<ShortcutSlot> {
+    fn apply_config(
+        &mut self,
+        mut new_cfg: AppConfig,
+        change: ConfigChange,
+    ) -> (Vec<ShortcutSlot>, std::io::Result<()>) {
         new_cfg.sanitize();
         let old_lang = self.config.language;
         let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts
@@ -712,9 +716,11 @@ impl SchimApp {
             &self.config.logging,
             matches!(change, ConfigChange::Edit | ConfigChange::Reload),
         );
-        if !matches!(change, ConfigChange::Reload) {
-            self.config.save_best_effort();
-        }
+        let saved = if matches!(change, ConfigChange::Reload) {
+            Ok(())
+        } else {
+            self.config.save()
+        };
 
         let conflicts = if shortcuts_changed {
             if let Some(hk) = &mut self.hotkeys {
@@ -747,7 +753,7 @@ impl SchimApp {
                 self.config.shortcuts.clone(),
             );
         }
-        conflicts
+        (conflicts, saved)
     }
 
     fn open_or_focus_settings_window(&mut self, event_loop: &ActiveEventLoop) {
@@ -782,7 +788,7 @@ impl SchimApp {
     fn reload_config_from_disk(&mut self) {
         match AppConfig::load_strict() {
             Ok(new_cfg) => {
-                let conflicts = self.apply_config(new_cfg, ConfigChange::Reload);
+                let (conflicts, _) = self.apply_config(new_cfg, ConfigChange::Reload);
                 let t = i18n::t();
                 let (msg, is_err) = if conflicts.is_empty() {
                     (t.config_reloaded.to_string(), false)
@@ -1097,6 +1103,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             } else {
                 next_wake = Some(next_wake.map_or(snapshot.expires, |n| n.min(snapshot.expires)));
             }
+        }
+        if let Some(sw) = &mut self.settings_win
+            && let Some(at) = sw.poll_saved_status(now)
+        {
+            next_wake = Some(next_wake.map_or(at, |n| n.min(at)));
         }
         self.compress_next_pin();
         event_loop.set_control_flow(match next_wake {
@@ -1417,8 +1428,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     let lang_changed = new_cfg.language != self.config.language;
                     let channel_changed =
                         new_cfg.include_prereleases != self.config.include_prereleases;
-                    let conflicts = self.apply_config(new_cfg, change);
-                    if matches!(change, ConfigChange::Edit) {
+                    let (conflicts, saved) = self.apply_config(new_cfg, change);
+                    if saved.is_ok() && matches!(change, ConfigChange::Edit) {
                         tracing::info!("settings updated and saved to config.toml");
                     }
                     if let Some(sw) = &mut self.settings_win {
@@ -1448,6 +1459,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         if logging_changed {
                             sw.refresh_usage();
                         }
+                        sw.show_save_result(saved);
                         sw.set_os_conflicts(conflicts);
                         sw.refresh_logs_if_needed();
                         sw.window.request_redraw();
@@ -1460,7 +1472,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     let initial = self.target_dir_ref(target).to_path_buf();
                     if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
                         self.set_target_dir(target, chosen.clone());
-                        let conflicts = self.apply_config(self.config.clone(), ConfigChange::Edit);
+                        let (conflicts, saved) =
+                            self.apply_config(self.config.clone(), ConfigChange::Edit);
                         let msg = i18n::fill(
                             i18n::t().settings_status_dir_updated,
                             &[&pretty_display_path(&chosen)],
@@ -1468,6 +1481,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         tracing::info!(dir = %chosen.display(), "updated directory setting");
                         if let Some(sw) = &mut self.settings_win {
                             sw.sync_from_app(self.config.clone(), conflicts, msg, false);
+                            sw.show_save_result(saved);
                         }
                     }
                 }

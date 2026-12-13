@@ -132,6 +132,7 @@ fn render_settings(gpu: &GpuContext, te: &mut TextEngine) -> wgpu::Texture {
                     body_scroll_y: 0.0,
                     log_scroll_y: 0.0,
                     status_message: "",
+                    status_saved: false,
                     status_is_error: false,
                 };
                 draw_settings_panel(&mut scene, &view, te);

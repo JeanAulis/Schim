@@ -457,6 +457,7 @@ pub struct SettingsPanelView<'a> {
     pub body_scroll_y: f32,
     pub log_scroll_y: f32,
     pub status_message: &'a str,
+    pub status_saved: bool,
     pub status_is_error: bool,
 }
 
@@ -1040,6 +1041,12 @@ fn draw_footer(
     if !view.status_message.is_empty() {
         let color = if view.status_is_error {
             pal.text_status_err
+        } else if view.status_saved {
+            if view.dark {
+                ColorRgba::new(83, 208, 133, 255)
+            } else {
+                ColorRgba::new(15, 123, 60, 255)
+            }
         } else {
             pal.text_muted
         };
@@ -4173,6 +4180,7 @@ mod tests {
                     body_scroll_y: 0.0,
                     log_scroll_y: 0.0,
                     status_message: "ready",
+                    status_saved: false,
                     status_is_error: false,
                 };
                 let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
@@ -4221,6 +4229,7 @@ mod tests {
             body_scroll_y: 0.0,
             log_scroll_y: 0.0,
             status_message: "",
+            status_saved: false,
             status_is_error: false,
         };
         let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
@@ -4258,6 +4267,7 @@ mod tests {
                         body_scroll_y: 0.0,
                         log_scroll_y: 0.0,
                         status_message: "conflict detected",
+                        status_saved: false,
                         status_is_error: true,
                     };
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
@@ -4383,6 +4393,7 @@ mod tests {
                 body_scroll_y: 0.0,
                 log_scroll_y: 0.0,
                 status_message: "",
+                status_saved: false,
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);

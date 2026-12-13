@@ -165,6 +165,7 @@ pub struct SettingsWindow {
     cached_log_gen: u64,
     log_bytes: u64,
     pending_confirmation: Option<SettingsButtonKind>,
+    saved_until: Option<Instant>,
     status_message: String,
     status_is_error: bool,
     cursor_logical: PointF,
@@ -247,6 +248,7 @@ impl SettingsWindow {
             cached_log_gen: 0,
             log_bytes: 0,
             pending_confirmation: None,
+            saved_until: None,
             status_message,
             status_is_error,
             cursor_logical: PointF::new(0.0, 0.0),
@@ -292,7 +294,29 @@ impl SettingsWindow {
         &self.cached_logs
     }
 
+    pub fn show_save_result(&mut self, result: std::io::Result<()>) {
+        if let Err(err) = result {
+            self.set_status(i18n::fill(i18n::t().settings_save_failed, &[&err]), true);
+            return;
+        }
+        let stamp = schim_pal::platform::local_timestamp_now();
+        let time = stamp.rsplit(' ').next().unwrap_or(&stamp);
+        self.status_message.push_str(" · ");
+        self.status_message.push_str(time);
+        self.status_is_error = false;
+        self.saved_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+    }
+
+    pub fn poll_saved_status(&mut self, now: Instant) -> Option<Instant> {
+        if self.saved_until.is_some_and(|at| now >= at) {
+            self.saved_until = None;
+            self.window.request_redraw();
+        }
+        self.saved_until
+    }
+
     pub fn set_status(&mut self, msg: String, is_error: bool) {
+        self.saved_until = None;
         self.status_message = msg;
         self.status_is_error = is_error;
         self.window.request_redraw();
@@ -311,6 +335,7 @@ impl SettingsWindow {
         self.os_conflict_slots = os_conflict_slots;
         self.recording_slot = None;
         self.open_dropdown = None;
+        self.saved_until = None;
         self.status_message = status_message;
         self.status_is_error = status_is_error;
         if self.active_category == SettingsCategory::Logs {
@@ -329,6 +354,7 @@ impl SettingsWindow {
     pub fn set_os_conflicts(&mut self, os_conflict_slots: Vec<ShortcutSlot>) {
         self.os_conflict_slots = os_conflict_slots;
         if !self.os_conflict_slots.is_empty() {
+            self.saved_until = None;
             self.status_message = i18n::t().settings_status_register_failed.to_string();
             self.status_is_error = true;
         }
@@ -438,6 +464,7 @@ impl SettingsWindow {
             body_scroll_y: self.body_scroll_y,
             log_scroll_y: self.log_scroll_y,
             status_message: &self.status_message,
+            status_saved: self.saved_until.is_some(),
             status_is_error: self.status_is_error,
         };
         self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
@@ -558,6 +585,7 @@ impl SettingsWindow {
 
         let Some(btn) = hit else {
             if self.recording_slot.take().is_some() {
+                self.saved_until = None;
                 self.status_message = i18n::t().settings_status_cancelled.to_string();
                 self.status_is_error = false;
                 return SettingsOutcome::Redraw;
@@ -590,6 +618,7 @@ impl SettingsWindow {
             SettingsButtonKind::SlotPill(slot) => {
                 if self.recording_slot == Some(slot) {
                     self.recording_slot = None;
+                    self.saved_until = None;
                     self.status_message = i18n::t().settings_status_cancelled.to_string();
                     self.status_is_error = false;
                 } else {
@@ -600,6 +629,7 @@ impl SettingsWindow {
                     } else {
                         i18n::t().settings_status_recording
                     };
+                    self.saved_until = None;
                     self.status_message = i18n::fill(template, &[&slot.label()]);
                     self.status_is_error = false;
                 }
@@ -639,6 +669,7 @@ impl SettingsWindow {
             SettingsButtonKind::BackupConfig => SettingsOutcome::BackupRequested,
             SettingsButtonKind::OpenConfigFile => {
                 self.recording_slot = None;
+                self.saved_until = None;
                 self.status_message = i18n::t().settings_status_opened_config.to_string();
                 self.status_is_error = false;
                 SettingsOutcome::OpenConfigRequested
@@ -687,6 +718,7 @@ impl SettingsWindow {
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
                 self.recording_slot = None;
+                self.saved_until = None;
                 self.status_message = i18n::t().settings_status_cancelled.to_string();
                 self.status_is_error = false;
                 return SettingsOutcome::Redraw;
@@ -774,6 +806,7 @@ impl SettingsWindow {
         match self.config.shortcuts.try_set(slot, binding) {
             Ok(()) => {
                 self.recording_slot = None;
+                self.saved_until = None;
                 self.status_message = i18n::fill(
                     i18n::t().settings_status_updated,
                     &[&slot.label(), &binding.display_macos()],
@@ -782,6 +815,7 @@ impl SettingsWindow {
                 SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit)
             }
             Err(err) => {
+                self.saved_until = None;
                 self.status_message = err.to_string();
                 self.status_is_error = true;
                 SettingsOutcome::Redraw
@@ -996,6 +1030,7 @@ impl SettingsWindow {
             return SettingsOutcome::Redraw;
         }
 
+        self.saved_until = None;
         self.status_message = if restart_item && self.config.needs_restart_since(&self.boot) {
             i18n::t().settings_status_pref_restart.to_string()
         } else {
