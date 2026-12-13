@@ -313,6 +313,7 @@ pub const fn settings_window_bg(dark: bool) -> Color {
 pub enum DropdownId {
     Language,
     Appearance,
+    MenuClick,
     DockVisibility,
     GpuPower,
     AutoCheckUpdates,
@@ -406,6 +407,7 @@ impl SettingsLayout {
 pub struct SettingsValuesView<'a> {
     pub language: Language,
     pub theme: ThemeMode,
+    pub menu_bar_click: schim_core::settings::MenuBarClick,
     pub show_in_dock: bool,
     pub gpu_power_preference: GpuPowerPreference,
     pub update_check_frequency: UpdateCheckFrequency,
@@ -1101,6 +1103,7 @@ fn draw_general_tab(
         &[
             DropdownId::Language,
             DropdownId::Appearance,
+            DropdownId::MenuClick,
             DropdownId::DockVisibility,
             DropdownId::GpuPower,
         ],
@@ -1110,6 +1113,7 @@ fn draw_general_tab(
     let r1_h = measure_dropdown_row_h(text_engine, t.pref_language_desc, width, card1_dd_w);
     let r2_h = measure_dropdown_row_h(text_engine, t.pref_appearance_desc, width, card1_dd_w);
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_dock_desc, width, card1_dd_w);
+    let click_h = measure_dropdown_row_h(text_engine, t.click_detail, width, card1_dd_w);
     let r4_h = measure_dropdown_row_h(text_engine, t.pref_gpu_desc, width, card1_dd_w);
 
     let card1_y = draw_section_card(
@@ -1121,7 +1125,7 @@ fn draw_general_tab(
         y,
         width,
         t.sec_appearance_system,
-        r1_h + r2_h + r3_h + r4_h,
+        r1_h + r2_h + r3_h + r4_h + click_h,
     );
 
     let mut ry = card1_y;
@@ -1215,6 +1219,28 @@ fn draw_general_tab(
         None,
     );
     ry += r4_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, click_h),
+        card1_dd_w,
+        RowText {
+            title: t.click_pref,
+            desc: t.click_detail,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::MenuClick,
+        view.values.menu_bar_click.label(),
+        None,
+    );
+    ry += click_h;
 
     y = ry + SECTION_GAP;
 
@@ -3707,6 +3733,14 @@ fn build_dropdown_options(
                 selected: values.theme == mode,
             })
             .collect(),
+        DropdownId::MenuClick => schim_core::settings::MenuBarClick::ALL
+            .into_iter()
+            .map(|click| DropdownOption {
+                label: click.label().into(),
+                selected: click == values.menu_bar_click,
+                swatch: None,
+            })
+            .collect(),
         DropdownId::DockVisibility => [false, true]
             .into_iter()
             .map(|show| DropdownOption {
@@ -4074,6 +4108,7 @@ mod tests {
         SettingsValuesView {
             language: Language::Auto,
             theme: ThemeMode::System,
+            menu_bar_click: Default::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             update_check_frequency: UpdateCheckFrequency::OnLaunch,

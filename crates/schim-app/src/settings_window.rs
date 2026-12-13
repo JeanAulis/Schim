@@ -388,6 +388,7 @@ impl SettingsWindow {
             values: SettingsValuesView {
                 language: self.config.language,
                 theme: self.config.theme,
+                menu_bar_click: self.config.menu_bar_click,
                 show_in_dock: self.config.show_in_dock,
                 gpu_power_preference: self.config.gpu_power_preference,
                 update_check_frequency: self.config.update_check_frequency,
@@ -820,6 +821,13 @@ impl SettingsWindow {
                 if let Some(&mode) = ThemeMode::ALL.get(idx) {
                     self.config.theme = mode;
                     self.window.set_theme(winit_theme(mode));
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::MenuClick => {
+                if let Some(&click) = schim_core::settings::MenuBarClick::ALL.get(idx) {
+                    self.config.menu_bar_click = click;
                 } else {
                     changed = false;
                 }

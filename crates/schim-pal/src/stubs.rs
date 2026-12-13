@@ -126,6 +126,7 @@ impl StubStatusBar {
 
     pub fn set_has_pins(&self, _has_pins: bool) {}
     pub fn set_recording(&self, _recording: bool, _binding: &schim_core::HotkeyBinding) {}
+    pub fn set_menu_bar_click(&self, _click: schim_core::settings::MenuBarClick) {}
     pub fn update_shortcuts(&self, _shortcuts: &ShortcutConfig) {}
 
     pub fn set_update_available(&mut self, _version: Option<&str>) {}

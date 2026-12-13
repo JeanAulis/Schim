@@ -59,6 +59,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
     SettingsValuesView {
         language: Language::default(),
         theme: ThemeMode::default(),
+        menu_bar_click: Default::default(),
         show_in_dock: false,
         gpu_power_preference: GpuPowerPreference::default(),
         update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,

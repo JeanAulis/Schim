@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use schim_core::i18n::{self, fill};
+use schim_core::settings::MenuBarClick;
 use schim_core::{
     ColorFormat, ColorRgba, GpuPowerPreference, Language, LogLevel, OcrAccuracy,
     RecordingFormatPref, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
@@ -53,6 +54,7 @@ pub struct AppConfig {
     /// Settings window color theme: `"system"`, `"light"`, or `"dark"`.
     #[serde(default)]
     pub theme: ThemeMode,
+    pub menu_bar_click: MenuBarClick,
     /// Whether Schim appears in the macOS Dock (`ActivationPolicy::Regular` vs `Accessory`).
     pub show_in_dock: bool,
     /// `wgpu` adapter power preference (`"high-performance"` or `"low-power"`).
@@ -96,6 +98,7 @@ impl Default for AppConfig {
         Self {
             language: Language::Auto,
             theme: ThemeMode::System,
+            menu_bar_click: MenuBarClick::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             auto_check_updates: true,
@@ -142,6 +145,7 @@ impl AppConfig {
                 self.language = source.language;
                 self.theme = source.theme;
                 self.show_in_dock = source.show_in_dock;
+                self.menu_bar_click = source.menu_bar_click;
                 self.gpu_power_preference = source.gpu_power_preference;
                 self.auto_check_updates = source.auto_check_updates;
                 self.update_check_frequency = source.update_check_frequency;
@@ -202,6 +206,9 @@ impl AppConfig {
 
     /// Clamps numeric fields into safe runtime ranges after loading from disk.
     pub fn sanitize(&mut self) {
+        if self.menu_bar_click == MenuBarClick::Unknown {
+            self.menu_bar_click = MenuBarClick::default();
+        }
         if !self.stroke_width.is_finite() {
             self.stroke_width = 3.0;
         } else {
@@ -277,6 +284,26 @@ impl AppConfig {
 mod tests {
     use super::*;
 
+    #[test]
+    fn menu_click_compatibility() {
+        for raw in ["", "menu_bar_click = 'future'"] {
+            let mut cfg: AppConfig = toml::from_str(raw).unwrap();
+            cfg.sanitize();
+            assert_eq!(cfg.menu_bar_click, MenuBarClick::Capture);
+        }
+        for menu_bar_click in MenuBarClick::ALL {
+            let cfg = AppConfig {
+                menu_bar_click,
+                ..Default::default()
+            };
+            assert_eq!(
+                toml::from_str::<AppConfig>(&toml::to_string(&cfg).unwrap())
+                    .unwrap()
+                    .menu_bar_click,
+                menu_bar_click
+            );
+        }
+    }
     #[test]
     fn undo_page_preserves_later_edits() {
         let mut cfg = AppConfig {

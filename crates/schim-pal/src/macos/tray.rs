@@ -59,7 +59,9 @@ fn set_shortcut(item: &NSMenuItem, binding: &HotkeyBinding) {
     item.setKeyEquivalentModifierMask(flags);
 }
 
+use schim_core::settings::MenuBarClick;
 struct TrayTargetIvars {
+    click: std::cell::Cell<MenuBarClick>,
     menu: Retained<NSMenu>,
     on_action: Rc<dyn Fn(SystemAction)>,
 }
@@ -84,7 +86,13 @@ define_class!(
                 );
                 button.highlight(false);
             } else {
-                (self.ivars().on_action)(SystemAction::StartCapture);
+                let action=match self.ivars().click.get(){
+ MenuBarClick::Capture|MenuBarClick::Unknown=>SystemAction::StartCapture,
+ MenuBarClick::QuickOcr=>SystemAction::StartOcrCapture,
+ MenuBarClick::Record=>SystemAction::StartRecording,
+ MenuBarClick::Disabled=>return,
+};
+(self.ivars().on_action)(action);
             }
         }
 
@@ -151,9 +159,11 @@ impl SchimTrayTarget {
         menu: Retained<NSMenu>,
         on_action: Rc<dyn Fn(SystemAction)>,
     ) -> Retained<Self> {
-        let this = mtm
-            .alloc::<Self>()
-            .set_ivars(TrayTargetIvars { menu, on_action });
+        let this = mtm.alloc::<Self>().set_ivars(TrayTargetIvars {
+            menu,
+            on_action,
+            click: Default::default(),
+        });
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -161,7 +171,7 @@ impl SchimTrayTarget {
 /// Owns the persistent `NSStatusItem` and Objective-C action target.
 pub struct MacStatusBar {
     status_item: Retained<NSStatusItem>,
-    _target: Retained<SchimTrayTarget>,
+    target: Retained<SchimTrayTarget>,
     capture_item: Retained<NSMenuItem>,
     ocr_item: Retained<NSMenuItem>,
     record_item: Retained<NSMenuItem>,
@@ -249,7 +259,7 @@ impl MacStatusBar {
         stop_recording_item.setEnabled(false);
         let tray = Self {
             status_item,
-            _target: target,
+            target,
             capture_item,
             ocr_item,
             record_item,
@@ -268,18 +278,23 @@ impl MacStatusBar {
         Ok(tray)
     }
 
+    pub fn set_menu_bar_click(&self, click: MenuBarClick) {
+        self.target.ivars().click.set(click);
+        if let Some(mtm) = MainThreadMarker::new()
+            && let Some(button) = self.status_item.button(mtm)
+        {
+            let tip = i18n::fill(i18n::t().click_tip, &[&click.label()]);
+            button.setToolTip(Some(&NSString::from_str(&tip)));
+        }
+    }
+
     /// Relabels every menu item and the tooltip in the active UI language
     /// (`schim_core::i18n`) with the current shortcut hints. Call after shortcuts
     /// or the language change.
     pub fn update_shortcuts(&self, shortcuts: &ShortcutConfig) {
         let t = i18n::t();
         let set = |item: &NSMenuItem, text: &str| item.setTitle(&NSString::from_str(text));
-        if let Some(mtm) = MainThreadMarker::new()
-            && let Some(button) = self.status_item.button(mtm)
-        {
-            let tip = i18n::fill(t.tray_tooltip, &[&shortcuts.global_capture.display_macos()]);
-            button.setToolTip(Some(&NSString::from_str(&tip)));
-        }
+        self.set_menu_bar_click(self.target.ivars().click.get());
         set(&self.capture_item, t.tray_capture);
         set_shortcut(&self.capture_item, &shortcuts.global_capture);
         set(&self.ocr_item, t.tray_ocr);

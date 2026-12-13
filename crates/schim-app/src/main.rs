@@ -701,6 +701,11 @@ impl SchimApp {
                     | ConfigChange::ResetAll
                     | ConfigChange::ResetPage(SettingsCategory::Shortcuts)
             );
+        if self.config.menu_bar_click != new_cfg.menu_bar_click
+            && let Some(tray) = &self.tray
+        {
+            tray.set_menu_bar_click(new_cfg.menu_bar_click);
+        }
         self.config = new_cfg;
         self.config.apply_language();
         logging::apply_config(
@@ -1014,7 +1019,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             match PlatformStatusBar::new(&self.config.shortcuts, move |act| {
                 let _ = p.send_event(AppUserEvent::Action(act));
             }) {
-                Ok(tray) => self.tray = Some(tray),
+                Ok(tray) => {
+                    tray.set_menu_bar_click(self.config.menu_bar_click);
+                    self.tray = Some(tray)
+                }
                 Err(e) => tracing::error!(error = %e, "failed to create menubar tray"),
             }
         }
