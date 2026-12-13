@@ -12,6 +12,7 @@ raw-window-handle.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 png.workspace = true
+jpeg-encoder.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

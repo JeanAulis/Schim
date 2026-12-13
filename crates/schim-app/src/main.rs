@@ -1,6 +1,7 @@
 //! Schim macOS menubar agent: instant capture, non-destructive pins, Vision OCR, and recording.
 
 mod capture_session;
+mod components;
 mod config;
 mod editor_helpers;
 mod hover_tooltip;
@@ -14,6 +15,7 @@ mod recording_session;
 mod scroll_session;
 mod settings_window;
 mod updater;
+mod whats_new_window;
 
 use std::collections::HashMap;
 use std::fs;
@@ -28,9 +30,10 @@ use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
 use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
 use schim_core::{
-    AnnotationNode, ArrowStyle, ColorRgba, FilterRegion, GITHUB_RELEASES_PAGE_URL, PhysicalRect,
-    PointF, RecordingFormatPref, RectF, RgbaFrame, SchimDocument, SettingsCategory, ShortcutError,
-    ShortcutSlot, StrokeFillStyle, TextStyle, UpdateStatus, i18n,
+    AnnotationNode, ArrowStyle, ColorRgba, ComponentRegistry, FilterRegion,
+    GITHUB_RELEASES_PAGE_URL, PhysicalRect, PointF, PostUpdateRecord, RecordingFormatPref, RectF,
+    RgbaFrame, SchimDocument, SettingsCategory, ShortcutError, ShortcutSlot, StrokeFillStyle,
+    TextStyle, UpdateStatus, i18n,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
@@ -47,6 +50,7 @@ use schim_render::{
 };
 use scroll_session::{ScrollCapturePrefs, ScrollCaptureSession, ScrollHudOutcome};
 use settings_window::{SettingsOutcome, SettingsWindow};
+use whats_new_window::{WhatsNewOutcome, WhatsNewWindow};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
@@ -131,6 +135,8 @@ enum AppUserEvent {
     OcrDone(Box<ocr_job::OcrDone>),
     /// Progress or completion from the background update checker / installer.
     Update(Box<updater::UpdateEvent>),
+    /// Progress or completion from a user-confirmed optional component download.
+    Component(Box<components::ComponentEvent>),
 }
 
 fn main() -> ExitCode {
@@ -203,9 +209,13 @@ struct SchimApp {
     recording: Option<RecordingSession>,
     scroll_capture: Option<ScrollCaptureSession>,
     settings_win: Option<SettingsWindow>,
+    whats_new_win: Option<WhatsNewWindow>,
     app_version: String,
     update_status: UpdateStatus,
     update_cancel: Option<Arc<AtomicBool>>,
+    post_update_record: Option<PostUpdateRecord>,
+    startup_whats_new_checked: bool,
+    components: components::ComponentManager,
     startup_update_checked: bool,
     next_doc_id: u64,
 }
@@ -241,9 +251,13 @@ impl SchimApp {
             scroll_capture: None,
             reset_snapshot: None,
             settings_win: None,
+            whats_new_win: None,
             app_version: updater::current_runtime_version().to_string(),
             update_status: UpdateStatus::Idle,
             update_cancel: None,
+            post_update_record: updater::load_post_update_record(),
+            startup_whats_new_checked: false,
+            components: components::ComponentManager::new(ComponentRegistry::builtin()),
             startup_update_checked: false,
             next_doc_id: 1,
         }
@@ -375,6 +389,7 @@ impl SchimApp {
                 self.config.color_format,
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
+                self.config.screenshot_export_options(),
                 self.config.shortcuts.clone(),
             ) {
                 Ok(session) => {
@@ -434,6 +449,7 @@ impl SchimApp {
         let idle = self.capture_sessions.is_empty()
             && self.pins.is_empty()
             && self.settings_win.is_none()
+            && self.whats_new_win.is_none()
             && self.recording.is_none()
             && self.scroll_capture.is_none();
         if !idle || (self.gpu.is_none() && self.text_engine.is_none()) {
@@ -514,6 +530,7 @@ impl SchimApp {
             self.config.stroke_width,
             self.config.ocr_accuracy.is_accurate(),
             self.config.save_directory.clone(),
+            self.config.screenshot_export_options(),
             self.config.shortcuts.clone(),
         ) {
             Ok(pin) => {
@@ -619,6 +636,7 @@ impl SchimApp {
         self.close_all_capture_sessions();
         self.close_all_pins();
         self.settings_win = None;
+        self.close_whats_new_window();
         self.config.save_best_effort();
         self.complete_shutdown(event_loop);
     }
@@ -669,6 +687,7 @@ impl SchimApp {
         let prefs = ScrollCapturePrefs {
             rate_mode: self.config.scroll_capture_rate_mode,
             manual_speed: self.config.scroll_capture_speed,
+            screenshot_export: self.config.screenshot_export_options(),
         };
         match ScrollCaptureSession::start(
             event_loop,
@@ -738,11 +757,19 @@ impl SchimApp {
         {
             tray.update_shortcuts(&self.config.shortcuts);
         }
+        if let Some(wn) = &mut self.whats_new_win {
+            wn.sync_appearance(self.config.theme);
+            if old_lang != self.config.language {
+                self.fetch_whats_new_notes();
+            }
+        }
+        let export_opts = self.config.screenshot_export_options();
         for session in self.capture_sessions.values_mut() {
             session.set_runtime_prefs(
                 self.config.color_format,
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
+                export_opts,
                 self.config.shortcuts.clone(),
             );
         }
@@ -750,13 +777,80 @@ impl SchimApp {
             pin.set_runtime_prefs(
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
+                export_opts,
                 self.config.shortcuts.clone(),
             );
         }
         (conflicts, saved)
     }
 
+    fn open_or_focus_whats_new_window(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((prev_ver, updated_ver)) = self.post_update_record.as_ref().and_then(|r| {
+            r.parsed_range()?;
+            Some((r.previous_version.clone(), r.updated_version.clone()))
+        }) else {
+            return;
+        };
+        if let Some(win) = &mut self.whats_new_win {
+            win.set_loading();
+            win.focus();
+            self.fetch_whats_new_notes();
+            return;
+        }
+        let gpu = match self.ensure_gpu() {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::error!(error = %e, "GPU missing for What's New window");
+                return;
+            }
+        };
+        match WhatsNewWindow::create(event_loop, &gpu, self.config.theme, prev_ver, updated_ver) {
+            Ok(win) => {
+                self.whats_new_win = Some(win);
+                self.fetch_whats_new_notes();
+            }
+            Err(e) => tracing::error!(error = %e, "failed to create WhatsNewWindow"),
+        }
+    }
+
+    fn fetch_whats_new_notes(&mut self) {
+        let Some(record) = self.post_update_record.as_ref() else {
+            return;
+        };
+        let Some((prev, updated)) = record.parsed_range() else {
+            return;
+        };
+        if let Some(win) = &mut self.whats_new_win {
+            win.set_loading();
+        }
+        let proxy = self.proxy.clone();
+        let locale = i18n::locale();
+        if let Err(e) = updater::spawn_fetch_release_notes(prev, updated, locale, move |ev| {
+            let _ = proxy.send_event(AppUserEvent::Update(Box::new(ev)));
+        }) {
+            tracing::error!(error = %e, "failed to spawn release notes fetch thread");
+            if let Some(win) = &mut self.whats_new_win {
+                win.set_failed();
+            }
+        }
+    }
+
+    fn close_whats_new_window(&mut self) {
+        if self.whats_new_win.take().is_some() {
+            if let Some(record) = self.post_update_record.as_mut()
+                && !record.shown
+            {
+                record.mark_shown();
+                if let Err(e) = updater::save_post_update_record(record) {
+                    tracing::warn!(error = %e, "failed to persist What's New shown flag");
+                }
+            }
+            self.release_gpu_memory_if_idle();
+        }
+    }
+
     fn open_or_focus_settings_window(&mut self, event_loop: &ActiveEventLoop) {
+        self.components.probe_on_demand();
         if let Some(win) = &self.settings_win {
             win.focus();
             return;
@@ -996,7 +1090,19 @@ impl SchimApp {
                 self.close_all_capture_sessions();
                 self.pins.clear();
                 self.settings_win = None;
+                self.whats_new_win = None;
                 event_loop.exit();
+            }
+            updater::UpdateEvent::ReleaseNotesLoaded { notes } => {
+                if let Some(wn) = &mut self.whats_new_win {
+                    wn.set_loaded(notes);
+                }
+            }
+            updater::UpdateEvent::ReleaseNotesFailed { message } => {
+                tracing::warn!(error = %message, "could not load post-update release notes");
+                if let Some(wn) = &mut self.whats_new_win {
+                    wn.set_failed();
+                }
             }
         }
     }
@@ -1054,6 +1160,18 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         if self.open_settings_on_start {
             self.open_settings_on_start = false;
             self.open_or_focus_settings_window(event_loop);
+        }
+
+        if !self.startup_whats_new_checked {
+            self.startup_whats_new_checked = true;
+            let running = updater::current_runtime_version();
+            if self
+                .post_update_record
+                .as_ref()
+                .is_some_and(|r| r.should_auto_show(&running))
+            {
+                self.open_or_focus_whats_new_window(event_loop);
+            }
         }
 
         if !self.startup_update_checked {
@@ -1158,6 +1276,16 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             }
             AppUserEvent::OcrDone(done) => self.on_ocr_done(*done),
             AppUserEvent::Update(ev) => self.on_update_event(event_loop, *ev),
+            AppUserEvent::Component(ev) => {
+                let notice = self.components.apply_event(*ev);
+                if let Some(sw) = &mut self.settings_win {
+                    if let Some((msg, is_err)) = notice {
+                        sw.set_status(msg, is_err);
+                    } else {
+                        sw.window.request_redraw();
+                    }
+                }
+            }
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
                     rec.frame.refresh();
@@ -1331,7 +1459,66 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             return;
         }
 
-        // 1b. Settings window events
+        // 1b. What's New window events
+        if self
+            .whats_new_win
+            .as_ref()
+            .is_some_and(|w| w.window.id() == window_id)
+        {
+            let outcome = if let Some(wn) = self.whats_new_win.as_mut() {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        wn.render(&gpu, te);
+                        WhatsNewOutcome::None
+                    }
+                    WindowEvent::Resized(sz) => {
+                        wn.resize(&gpu, sz.width, sz.height);
+                        wn.window.request_redraw();
+                        WhatsNewOutcome::None
+                    }
+                    WindowEvent::ThemeChanged(_) | WindowEvent::Occluded(false) => {
+                        WhatsNewOutcome::Redraw
+                    }
+                    WindowEvent::ModifiersChanged(mods) => {
+                        wn.set_modifiers(mods.state());
+                        WhatsNewOutcome::None
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        wn.on_cursor_moved(position.x, position.y)
+                    }
+                    WindowEvent::MouseWheel { delta, .. } => wn.on_mouse_wheel(delta),
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        wn.on_mouse_input(state, button)
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => wn.on_key_input(&event),
+                    WindowEvent::CloseRequested => WhatsNewOutcome::CloseWindow,
+                    _ => WhatsNewOutcome::None,
+                }
+            } else {
+                WhatsNewOutcome::None
+            };
+            match outcome {
+                WhatsNewOutcome::None => {}
+                WhatsNewOutcome::Redraw => {
+                    if let Some(wn) = &self.whats_new_win {
+                        wn.window.request_redraw();
+                    }
+                }
+                WhatsNewOutcome::RetryRequested => {
+                    self.fetch_whats_new_notes();
+                }
+                WhatsNewOutcome::OpenGitHubRequested => {
+                    open_url_in_browser(GITHUB_RELEASES_PAGE_URL);
+                }
+                WhatsNewOutcome::CloseWindow => {
+                    self.close_whats_new_window();
+                }
+            }
+            return;
+        }
+
+        // 1c. Settings window events
         if self
             .settings_win
             .as_ref()
@@ -1341,12 +1528,19 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        let update_notes_range = self.post_update_record.as_ref().and_then(|r| {
+                            r.parsed_range()?;
+                            Some((r.previous_version.as_str(), r.updated_version.as_str()))
+                        });
+                        let comp_views = self.components.snapshots();
                         sw.render(
                             &gpu,
                             te,
                             self.reset_snapshot
                                 .as_ref()
                                 .map(|s| (s.page, Instant::now() < s.expires)),
+                            update_notes_range,
+                            &comp_views,
                         );
                         SettingsOutcome::None
                     }
@@ -1568,6 +1762,33 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         .release_url()
                         .unwrap_or(GITHUB_RELEASES_PAGE_URL);
                     open_url_in_browser(url);
+                }
+                SettingsOutcome::OpenWhatsNewRequested => {
+                    self.open_or_focus_whats_new_window(event_loop);
+                }
+                SettingsOutcome::InstallComponentRequested(idx) => {
+                    if let Some(id) = self.components.id_at(idx) {
+                        let proxy = self.proxy.clone();
+                        let res = self.components.start_user_confirmed_install(id, move |ev| {
+                            let _ = proxy.send_event(AppUserEvent::Component(Box::new(ev)));
+                        });
+                        if let Some(sw) = &mut self.settings_win {
+                            if let Err(err) = res {
+                                let name = self.components.display_name(id).unwrap_or(id);
+                                sw.set_status(
+                                    i18n::fill(i18n::t().comp_status_msg_failed, &[&name, &err]),
+                                    true,
+                                );
+                            } else {
+                                sw.window.request_redraw();
+                            }
+                        }
+                    }
+                }
+                SettingsOutcome::CancelComponentRequested(idx) => {
+                    if let Some(id) = self.components.id_at(idx) {
+                        self.components.cancel_install(id);
+                    }
                 }
                 SettingsOutcome::RestartAppRequested => {
                     self.begin_shutdown(Shutdown::Restart, event_loop);

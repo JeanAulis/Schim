@@ -8,7 +8,10 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::i18n::Locale;
 
 /// Canonical GitHub repository used for release checks.
 pub const GITHUB_REPO_OWNER: &str = "JeanAulis";
@@ -327,6 +330,145 @@ pub fn evaluate_releases<'a>(
         Some(rel) if rel.version > *current => ReleaseCheckResult::UpdateAvailable(rel),
         other => ReleaseCheckResult::UpToDate { latest: other },
     }
+}
+
+/// Compact persistent record written after an in-app update completes.
+///
+/// Intentionally stores only version identifiers and a read flag (never release notes body text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostUpdateRecord {
+    pub previous_version: String,
+    pub updated_version: String,
+    #[serde(default)]
+    pub shown: bool,
+}
+
+impl PostUpdateRecord {
+    pub fn new_pending(previous: &AppVersion, updated: &AppVersion) -> Self {
+        Self {
+            previous_version: previous.to_string(),
+            updated_version: updated.to_string(),
+            shown: false,
+        }
+    }
+
+    /// Returns `(previous, updated)` when both parse as SemVer and `previous < updated`.
+    pub fn parsed_range(&self) -> Option<(AppVersion, AppVersion)> {
+        let prev = AppVersion::parse(&self.previous_version).ok()?;
+        let updated = AppVersion::parse(&self.updated_version).ok()?;
+        (prev < updated).then_some((prev, updated))
+    }
+
+    /// Whether the app should automatically pop up the What's New panel on this launch.
+    pub fn should_auto_show(&self, running: &AppVersion) -> bool {
+        if self.shown {
+            return false;
+        }
+        matches!(
+            self.parsed_range(),
+            Some((prev, updated)) if prev < *running && *running == updated
+        )
+    }
+
+    pub fn mark_shown(&mut self) {
+        self.shown = true;
+    }
+}
+
+/// Localized release notes for one version in an update range `(previous, updated]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionReleaseNote {
+    pub version: AppVersion,
+    pub tag_name: String,
+    pub title: String,
+    pub prerelease: bool,
+    pub notes: String,
+}
+
+/// Collects non-draft releases in `(previous, updated]` (including skipped versions and
+/// prereleases), ordered from newest to oldest, with localized body extraction.
+pub fn collect_release_notes(
+    releases: &[ReleaseInfo],
+    previous: &AppVersion,
+    updated: &AppVersion,
+    locale: Locale,
+) -> Vec<VersionReleaseNote> {
+    let mut matched: Vec<&ReleaseInfo> = releases
+        .iter()
+        .filter(|r| !r.draft && r.version > *previous && r.version <= *updated)
+        .collect();
+    matched.sort_by(|a, b| b.version.cmp(&a.version));
+    matched
+        .into_iter()
+        .map(|r| {
+            let title = if r.name.trim().is_empty() {
+                r.tag_name.clone()
+            } else {
+                r.name.trim().to_string()
+            };
+            VersionReleaseNote {
+                version: r.version.clone(),
+                tag_name: r.tag_name.clone(),
+                title,
+                prerelease: r.prerelease || r.version.is_prerelease(),
+                notes: extract_localized_release_notes(&r.body, locale),
+            }
+        })
+        .collect()
+}
+
+/// Extracts the language section matching `locale` from a GitHub Release body.
+///
+/// Language sections are delimited strictly by level-2 headings starting with `## ` (exactly two
+/// `#` characters followed by space); `###` subsection headings inside a section are preserved
+/// verbatim. If the requested section (`## 中文` / `## English`) is absent or empty, falls back
+/// to the trimmed full body.
+pub fn extract_localized_release_notes(body: &str, locale: Locale) -> String {
+    let mut in_target = false;
+    let mut found_target = false;
+    let mut section_lines: Vec<&str> = Vec::new();
+
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(heading) = trimmed.strip_prefix("## ") {
+            if in_target {
+                break;
+            }
+            let heading = heading.trim();
+            let matches = match locale {
+                Locale::ZhHans => heading == "中文",
+                Locale::En => heading.eq_ignore_ascii_case("English"),
+            };
+            if matches {
+                in_target = true;
+                found_target = true;
+            }
+            continue;
+        }
+        if in_target {
+            section_lines.push(raw_line.trim_end());
+        }
+    }
+
+    if found_target {
+        let extracted = trim_blank_lines(&section_lines);
+        if !extracted.is_empty() {
+            return extracted;
+        }
+    }
+    body.trim().to_string()
+}
+
+fn trim_blank_lines(lines: &[&str]) -> String {
+    let start = lines
+        .iter()
+        .position(|l| !l.trim().is_empty())
+        .unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map_or(start, |i| i + 1);
+    lines[start..end].join("\n")
 }
 
 /// Parses a `SHA256SUMS.txt` file generated by `shasum -a 256` and returns the lowercase
@@ -1102,5 +1244,154 @@ mod tests {
             h.finalize_hex(),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    fn mk_release(tag: &str, name: &str, draft: bool, prerelease: bool, body: &str) -> ReleaseInfo {
+        ReleaseInfo {
+            tag_name: tag.into(),
+            version: AppVersion::parse(tag).unwrap(),
+            name: name.into(),
+            html_url: format!("https://github.com/JeanAulis/Schim/releases/tag/{tag}"),
+            body: body.into(),
+            published_at: "2026-12-13T00:00:00Z".into(),
+            draft,
+            prerelease,
+            assets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn extract_localized_release_notes_splits_h2_preserves_h3_and_falls_back() {
+        let bilingual = "\
+## 中文
+### 新增
+- 支持导出 JPEG 格式
+### 修复
+- 修复截图卡顿
+### 优化
+- 降低内存占用
+
+## English
+### New
+- Added JPEG export format
+### Fixed
+- Fixed capture stutter
+### Changed
+- Reduced memory usage
+";
+        let zh = extract_localized_release_notes(bilingual, Locale::ZhHans);
+        assert!(zh.starts_with("### 新增\n- 支持导出 JPEG 格式"));
+        assert!(zh.contains("### 修复\n- 修复截图卡顿"));
+        assert!(zh.contains("### 优化\n- 降低内存占用"));
+        assert!(!zh.contains("## English"));
+        assert!(!zh.contains("Added JPEG"));
+
+        let en = extract_localized_release_notes(bilingual, Locale::En);
+        assert!(en.starts_with("### New\n- Added JPEG export format"));
+        assert!(en.contains("### Fixed\n- Fixed capture stutter"));
+        assert!(en.contains("### Changed\n- Reduced memory usage"));
+        assert!(!en.contains("## 中文"));
+        assert!(!en.contains("支持导出"));
+
+        // Missing requested language section falls back to full body.
+        let zh_only = "## 中文\n### 新增\n- 仅中文说明\n";
+        assert_eq!(
+            extract_localized_release_notes(zh_only, Locale::En),
+            zh_only.trim()
+        );
+
+        // Legacy GitHub auto-generated English body without language sections falls back verbatim.
+        let legacy = "## What's Changed\n* Fix crash by @user in #12\n\n**Full Changelog**: https://example.com";
+        assert_eq!(
+            extract_localized_release_notes(legacy, Locale::ZhHans),
+            legacy
+        );
+        assert_eq!(extract_localized_release_notes(legacy, Locale::En), legacy);
+    }
+
+    #[test]
+    fn collect_release_notes_aggregates_skipped_and_prerelease_versions_newest_first() {
+        let releases = vec![
+            mk_release("v0.5.0", "v0.5.0", false, false, "old baseline"),
+            mk_release(
+                "v0.5.1",
+                "Schim v0.5.1",
+                false,
+                false,
+                "## What's Changed\n* Legacy English release",
+            ),
+            mk_release(
+                "v0.5.2-rc.1",
+                "v0.5.2-rc.1",
+                false,
+                true,
+                "## 中文\n### 新增\n- 预发布特性\n\n## English\n### New\n- Preview feature",
+            ),
+            mk_release(
+                "v0.5.2",
+                "",
+                false,
+                false,
+                "## 中文\n### 修复\n- 正式版修复\n\n## English\n### Fixed\n- Stable fix",
+            ),
+            mk_release("v0.5.2-draft", "Draft", true, false, "draft ignored"),
+            mk_release(
+                "v0.5.3-rc.1",
+                "Schim v0.5.3-rc.1",
+                false,
+                true,
+                "## 中文\n### 优化\n- 目标预发布\n\n## English\n### Changed\n- Target rc",
+            ),
+            mk_release("v0.6.0", "v0.6.0", false, false, "newer than target"),
+        ];
+
+        let prev = AppVersion::parse("0.5.0").unwrap();
+        let target = AppVersion::parse("0.5.3-rc.1").unwrap();
+
+        let zh_notes = collect_release_notes(&releases, &prev, &target, Locale::ZhHans);
+        let tags: Vec<&str> = zh_notes.iter().map(|n| n.tag_name.as_str()).collect();
+        assert_eq!(tags, vec!["v0.5.3-rc.1", "v0.5.2", "v0.5.2-rc.1", "v0.5.1"]);
+        assert_eq!(zh_notes[0].title, "Schim v0.5.3-rc.1");
+        assert!(zh_notes[0].prerelease);
+        assert_eq!(zh_notes[0].notes, "### 优化\n- 目标预发布");
+        // Empty release name falls back to tag_name.
+        assert_eq!(zh_notes[1].title, "v0.5.2");
+        assert!(!zh_notes[1].prerelease);
+        assert_eq!(zh_notes[1].notes, "### 修复\n- 正式版修复");
+        assert!(zh_notes[2].prerelease);
+        assert_eq!(zh_notes[2].notes, "### 新增\n- 预发布特性");
+        // Legacy format without `## 中文` falls back to original body.
+        assert_eq!(
+            zh_notes[3].notes,
+            "## What's Changed\n* Legacy English release"
+        );
+    }
+
+    #[test]
+    fn post_update_record_roundtrip_and_shown_flag() {
+        let prev = AppVersion::parse("0.5.1").unwrap();
+        let target = AppVersion::parse("0.5.3-rc.1").unwrap();
+        let mut record = PostUpdateRecord::new_pending(&prev, &target);
+
+        // Only triggers when actually running the updated version and not yet shown.
+        assert!(!record.should_auto_show(&prev));
+        assert!(record.should_auto_show(&target));
+
+        let serialized = toml::to_string_pretty(&record).unwrap();
+        assert!(serialized.contains("previous_version = \"0.5.1\""));
+        assert!(serialized.contains("updated_version = \"0.5.3-rc.1\""));
+        assert!(serialized.contains("shown = false"));
+
+        let mut parsed: PostUpdateRecord = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed, record);
+
+        record.mark_shown();
+        parsed.mark_shown();
+        assert!(!record.should_auto_show(&target));
+        assert!(record.parsed_range().is_some());
+        let saved_read = toml::to_string_pretty(&parsed).unwrap();
+        let reloaded: PostUpdateRecord = toml::from_str(&saved_read).unwrap();
+        assert!(reloaded.shown);
+        assert!(!reloaded.should_auto_show(&target));
     }
 }

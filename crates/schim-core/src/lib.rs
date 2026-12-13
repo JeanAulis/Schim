@@ -2,6 +2,7 @@
 
 pub mod annotation;
 pub mod color;
+pub mod components;
 pub mod document;
 pub mod frame;
 pub mod geometry;
@@ -22,6 +23,10 @@ pub use annotation::{
     StrokeFillStyle, StrokePoint, TextStyle, ToolKind, filter_brush_radius,
 };
 pub use color::{ColorFormat, ColorRgba};
+pub use components::{
+    ComponentDescriptor, ComponentFlow, ComponentPrompt, ComponentPromptAction, ComponentRegistry,
+    ComponentStateView, ComponentStatus, ComponentText, validate_install_rel_path,
+};
 pub use document::{DocId, SchimDocument};
 pub use frame::{BaseFrameStore, RgbaFrame};
 pub use geometry::{
@@ -34,18 +39,22 @@ pub use i18n::{Language, Locale};
 pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
 pub use scroll_stitch::{MAX_STITCH_HEIGHT, ScrollStitcher, StitchOutcome};
 pub use settings::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, GIF_FPS_PRESETS, GpuPowerPreference, LOG_MAX_KB_PRESETS,
-    LOG_RETENTION_DAYS, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref,
-    STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ThemeMode,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference,
+    JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, LOG_RETENTION_DAYS, LogEntry, LogLevel,
+    MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref, STROKE_WIDTH_PRESETS,
+    ScreenshotExportOptions, ScreenshotFormat, ScrollCaptureRateMode, ScrollCaptureSpeed,
+    SettingsCategory, ThemeMode,
 };
 pub use shortcut::{
     HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,
     ShortcutSlot,
 };
 pub use update::{
-    AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, GITHUB_RELEASES_PAGE_URL, ReleaseAsset,
-    ReleaseCheckResult, ReleaseInfo, Sha256, UpdateParseError, UpdateStatus, evaluate_releases,
-    format_bytes, parse_github_releases_json, parse_sha256sums, sha256_file,
+    AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, GITHUB_RELEASES_PAGE_URL,
+    PostUpdateRecord, ReleaseAsset, ReleaseCheckResult, ReleaseInfo, Sha256, UpdateParseError,
+    UpdateStatus, VersionReleaseNote, collect_release_notes, evaluate_releases,
+    extract_localized_release_notes, format_bytes, is_valid_sha256_hex, parse_github_releases_json,
+    parse_sha256sums, sha256_file,
 };
 
 #[derive(Debug, Error)]

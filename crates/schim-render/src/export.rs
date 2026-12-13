@@ -1,6 +1,10 @@
-//! 1:1 physical-resolution GPU offscreen compositor for clipboard copy and PNG export.
+//! 1:1 physical-resolution GPU offscreen compositor for clipboard copy and PNG/JPEG export.
 
-use schim_core::{PhysicalRect, RectF, RgbaFrame, SchimDocument};
+use std::io::Write;
+
+use schim_core::{
+    PhysicalRect, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ScreenshotFormat,
+};
 use vello::kurbo::Affine;
 use vello::{Scene, wgpu};
 
@@ -125,6 +129,31 @@ pub fn export_document_png(
     encode_png(&frame)
 }
 
+/// Composites `doc` at 1:1 physical resolution and encodes using the user's file export format
+/// (PNG or JPEG). Clipboard copy should continue using lossless RGBA/PNG.
+pub fn export_document_screenshot(
+    gpu: &GpuContext,
+    filters: &mut FilterPipelineCache,
+    text_engine: &mut TextEngine,
+    doc: &mut SchimDocument,
+    base: Option<&BaseLayer>,
+    options: ScreenshotExportOptions,
+) -> Result<Vec<u8>, RenderError> {
+    let frame = export_document_rgba(gpu, filters, text_engine, doc, base)?;
+    encode_screenshot(&frame, options)
+}
+
+/// Encodes `frame` into either lossless PNG or lossy JPEG according to `options`.
+pub fn encode_screenshot(
+    frame: &RgbaFrame,
+    options: ScreenshotExportOptions,
+) -> Result<Vec<u8>, RenderError> {
+    match options.format {
+        ScreenshotFormat::Png => encode_png(frame),
+        ScreenshotFormat::Jpeg => encode_jpeg(frame, options.jpeg_quality),
+    }
+}
+
 pub fn encode_png(frame: &RgbaFrame) -> Result<Vec<u8>, RenderError> {
     let mut out = Vec::new();
     {
@@ -145,6 +174,110 @@ pub fn encode_png(frame: &RgbaFrame) -> Result<Vec<u8>, RenderError> {
             .map_err(|e| RenderError::Export(e.to_string()))?;
     }
     Ok(out)
+}
+
+/// Encodes an RGBA frame as a baseline JFIF JPEG with Retina-aware DPI metadata.
+///
+/// `quality` is clamped to `1..=100`. Semi-transparent pixels (if any) are composited over white
+/// before encoding because JPEG does not carry an alpha channel.
+pub fn encode_jpeg(frame: &RgbaFrame, quality: u8) -> Result<Vec<u8>, RenderError> {
+    let mut out = Vec::new();
+    encode_jpeg_rgba_to_writer(
+        &mut out,
+        frame.width,
+        frame.height,
+        frame.scale_factor,
+        &frame.data,
+        quality,
+    )?;
+    Ok(out)
+}
+
+/// Encodes tightly packed RGB8 pixels into `writer` as a JFIF JPEG with Retina-aware DPI metadata.
+pub fn encode_jpeg_rgb_to_writer<W: Write>(
+    writer: W,
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    rgb: &[u8],
+    quality: u8,
+) -> Result<(), RenderError> {
+    let (w, h) = jpeg_dimensions(width, height)?;
+    let expected = usize::from(w) * usize::from(h) * 3;
+    if rgb.len() != expected {
+        return Err(RenderError::Export(format!(
+            "invalid RGB buffer length: expected {expected}, got {}",
+            rgb.len()
+        )));
+    }
+    let encoder = new_jpeg_encoder(writer, scale_factor, quality);
+    encoder
+        .encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
+        .map_err(|e| RenderError::Export(e.to_string()))
+}
+
+/// Encodes tightly packed RGBA8 pixels into `writer` as a JFIF JPEG.
+fn encode_jpeg_rgba_to_writer<W: Write>(
+    writer: W,
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    rgba: &[u8],
+    quality: u8,
+) -> Result<(), RenderError> {
+    let (w, h) = jpeg_dimensions(width, height)?;
+    let expected = usize::from(w) * usize::from(h) * 4;
+    if rgba.len() != expected {
+        return Err(RenderError::Export(format!(
+            "invalid RGBA buffer length: expected {expected}, got {}",
+            rgba.len()
+        )));
+    }
+    let encoder = new_jpeg_encoder(writer, scale_factor, quality);
+    let has_transparency = rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
+    if !has_transparency {
+        encoder
+            .encode(rgba, w, h, jpeg_encoder::ColorType::Rgba)
+            .map_err(|e| RenderError::Export(e.to_string()))
+    } else {
+        let mut rgb = Vec::with_capacity(usize::from(w) * usize::from(h) * 3);
+        for px in rgba.as_chunks::<4>().0 {
+            let a = u16::from(px[3]);
+            let inv = 255 - a;
+            rgb.push(((u16::from(px[0]) * a + 255 * inv + 127) / 255) as u8);
+            rgb.push(((u16::from(px[1]) * a + 255 * inv + 127) / 255) as u8);
+            rgb.push(((u16::from(px[2]) * a + 255 * inv + 127) / 255) as u8);
+        }
+        encoder
+            .encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb)
+            .map_err(|e| RenderError::Export(e.to_string()))
+    }
+}
+
+fn jpeg_dimensions(width: u32, height: u32) -> Result<(u16, u16), RenderError> {
+    if width == 0 || height == 0 {
+        return Err(RenderError::Export(format!(
+            "invalid JPEG dimensions: {width}x{height}"
+        )));
+    }
+    let w = u16::try_from(width)
+        .map_err(|_| RenderError::Export(format!("JPEG width exceeds 65535 px: {width}")))?;
+    let h = u16::try_from(height)
+        .map_err(|_| RenderError::Export(format!("JPEG height exceeds 65535 px: {height}")))?;
+    Ok((w, h))
+}
+
+fn new_jpeg_encoder<W: Write>(
+    writer: W,
+    scale_factor: f32,
+    quality: u8,
+) -> jpeg_encoder::Encoder<W> {
+    let mut encoder = jpeg_encoder::Encoder::new(writer, quality.clamp(1, 100));
+    let dpi = (72.0 * scale_factor.max(0.1))
+        .round()
+        .clamp(1.0, f32::from(u16::MAX)) as u16;
+    encoder.set_density(jpeg_encoder::PixelDensity::dpi(dpi));
+    encoder
 }
 
 /// Reads back an `Rgba8Unorm` texture using a 256-byte row-aligned staging buffer.
@@ -467,5 +600,43 @@ mod tests {
         );
         filters.release_layer(full_layer.id());
         assert_eq!(filters.cached_pass_count(), 0);
+    }
+
+    #[test]
+    fn encode_jpeg_produces_valid_jfif_and_respects_quality() {
+        let frame = noise_frame(160, 120, 2.0);
+        let q60 = encode_jpeg(&frame, 60).expect("encode q60");
+        let q95 = encode_jpeg(&frame, 95).expect("encode q95");
+
+        for bytes in [&q60, &q95] {
+            assert!(bytes.starts_with(&[0xFF, 0xD8]), "missing JPEG SOI marker");
+            assert!(bytes.ends_with(&[0xFF, 0xD9]), "missing JPEG EOI marker");
+        }
+        assert!(
+            q95.len() > q60.len(),
+            "higher quality should produce more bytes ({} vs {})",
+            q95.len(),
+            q60.len()
+        );
+
+        // Out-of-range quality values clamp cleanly instead of failing.
+        assert!(encode_jpeg(&frame, 0).unwrap().starts_with(&[0xFF, 0xD8]));
+        assert!(encode_jpeg(&frame, 255).unwrap().starts_with(&[0xFF, 0xD8]));
+
+        // Semi-transparent pixels flatten onto white without error.
+        let semi = RgbaFrame::new(16, 16, 1.0, [20, 40, 60, 128].repeat(256)).unwrap();
+        let semi_jpeg = encode_jpeg(&semi, 90).expect("encode semi-transparent JPEG");
+        assert!(semi_jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(semi_jpeg.ends_with(&[0xFF, 0xD9]));
+
+        // Dispatcher selects PNG vs JPEG.
+        let png = encode_screenshot(&frame, ScreenshotExportOptions::default()).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let jpg = encode_screenshot(
+            &frame,
+            ScreenshotExportOptions::new(ScreenshotFormat::Jpeg, 85),
+        )
+        .unwrap();
+        assert!(jpg.starts_with(&[0xFF, 0xD8]));
     }
 }

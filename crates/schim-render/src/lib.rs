@@ -11,6 +11,7 @@ pub mod settings_view;
 pub mod text;
 pub mod toolbar;
 pub mod tooltip;
+pub mod whats_new_view;
 
 use thiserror::Error;
 
@@ -18,7 +19,10 @@ pub use vello::{Scene, kurbo, peniko, wgpu};
 
 pub use canvas::{CaptureOverlayView, draw_annotations, draw_capture_overlay};
 pub use context::{BaseDraw, BaseLayer, GpuContext, WindowSurface, set_preferred_gpu_power};
-pub use export::{encode_png, export_document_png, export_document_rgba, readback_rgba_texture};
+pub use export::{
+    encode_jpeg, encode_jpeg_rgb_to_writer, encode_png, encode_screenshot, export_document_png,
+    export_document_rgba, export_document_screenshot, readback_rgba_texture,
+};
 pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{
     HudButtonKind, HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
@@ -37,6 +41,11 @@ pub use toolbar::{
     estimate_pin_toolbar_height,
 };
 pub use tooltip::{ToolbarSurface, pin_action_tooltip, toolbar_tooltip};
+pub use whats_new_view::{
+    WHATS_NEW_HEIGHT, WHATS_NEW_MIN_HEIGHT, WHATS_NEW_MIN_WIDTH, WHATS_NEW_WIDTH,
+    WhatsNewButtonKind, WhatsNewLayout, WhatsNewState, WhatsNewView, draw_whats_new_panel,
+    whats_new_window_bg,
+};
 
 #[derive(Debug, Error)]
 pub enum RenderError {

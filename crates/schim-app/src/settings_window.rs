@@ -5,11 +5,12 @@ use std::time::Instant;
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, DOUBLE_CLICK_SLOP,
-    GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, LOG_MAX_KB_PRESETS, Language, LogEntry,
-    LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy, PointF, RecordingFormatPref,
-    STROKE_WIDTH_PRESETS, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutKey,
-    ShortcutModifiers, ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, ComponentStateView,
+    DOUBLE_CLICK_SLOP, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS,
+    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy,
+    PointF, RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureRateMode,
+    ScrollCaptureSpeed, SettingsCategory, ShortcutKey, ShortcutModifiers, ShortcutSlot, ThemeMode,
+    UpdateCheckFrequency, UpdateStatus,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -139,6 +140,9 @@ pub enum SettingsOutcome {
     InstallUpdateRequested,
     CancelUpdateRequested,
     OpenReleasePageRequested,
+    OpenWhatsNewRequested,
+    InstallComponentRequested(usize),
+    CancelComponentRequested(usize),
     RestartAppRequested,
     CloseWindow,
 }
@@ -387,6 +391,8 @@ impl SettingsWindow {
         gpu: &GpuContext,
         text_engine: &mut TextEngine,
         undo: Option<(Option<SettingsCategory>, bool)>,
+        update_notes_range: Option<(&str, &str)>,
+        optional_components: &[ComponentStateView<'_>],
     ) {
         if self.active_category == SettingsCategory::Logs {
             let log_gen = logging::generation();
@@ -425,6 +431,8 @@ impl SettingsWindow {
                 ocr_accuracy: self.config.ocr_accuracy,
                 scroll_capture_rate_mode: self.config.scroll_capture_rate_mode,
                 scroll_capture_speed: self.config.scroll_capture_speed,
+                screenshot_format: self.config.screenshot_format,
+                jpeg_quality: self.config.jpeg_quality,
                 save_dir_display: &save_dir_display,
                 recording_dir_display: &recording_dir_display,
                 default_recording_format: self.config.default_recording_format,
@@ -453,6 +461,8 @@ impl SettingsWindow {
             },
             app_version: &self.app_version,
             update_status: &self.update_status,
+            update_notes_range,
+            optional_components,
             restart_needed: self.config.needs_restart_since(&self.boot),
             dock_restart_pending: self.config.show_in_dock != self.boot.show_in_dock,
             gpu_restart_pending: self.config.gpu_power_preference != self.boot.gpu_power_preference,
@@ -693,6 +703,18 @@ impl SettingsWindow {
             SettingsButtonKind::OpenReleasePage => {
                 self.recording_slot = None;
                 SettingsOutcome::OpenReleasePageRequested
+            }
+            SettingsButtonKind::OpenWhatsNew => {
+                self.recording_slot = None;
+                SettingsOutcome::OpenWhatsNewRequested
+            }
+            SettingsButtonKind::InstallComponent(idx) => {
+                self.recording_slot = None;
+                SettingsOutcome::InstallComponentRequested(idx)
+            }
+            SettingsButtonKind::CancelComponent(idx) => {
+                self.recording_slot = None;
+                SettingsOutcome::CancelComponentRequested(idx)
             }
             SettingsButtonKind::OpenLogFile => SettingsOutcome::OpenLogFileRequested,
             SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,
@@ -936,6 +958,20 @@ impl SettingsWindow {
                 if let Some(&speed) = ScrollCaptureSpeed::ALL.get(idx) {
                     self.config.scroll_capture_speed = speed;
                     self.config.scroll_capture_rate_mode = ScrollCaptureRateMode::Manual;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::ScreenshotFormat => {
+                if let Some(&fmt) = ScreenshotFormat::ALL.get(idx) {
+                    self.config.screenshot_format = fmt;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::JpegQuality => {
+                if let Some(&q) = JPEG_QUALITY_PRESETS.get(idx) {
+                    self.config.jpeg_quality = q;
                 } else {
                     changed = false;
                 }

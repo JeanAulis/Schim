@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use raw_window_handle::HasWindowHandle;
 use schim_core::{
-    DisplayId, LogicalRect, MonitorTopology, OcrDocument, RectF, RgbaFrame, ShortcutConfig,
-    ShortcutSlot, TextStyle, WindowRectInfo,
+    ComponentPrompt, ComponentPromptAction, DisplayId, LogicalRect, MonitorTopology, OcrDocument,
+    RectF, RgbaFrame, ShortcutConfig, ShortcutSlot, TextStyle, WindowRectInfo,
 };
 
 use crate::{
@@ -232,6 +232,28 @@ pub fn install_dmg_into_app_bundle(
 }
 
 pub fn schedule_relaunch_app(_app_bundle: &Path) -> Result<(), PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn probe_optional_component(_install_rel_path: &str) -> Result<bool, PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn install_optional_component(
+    _url: &str,
+    _install_rel_path: &str,
+    _expected_sha256: &str,
+    _expected_bytes: u64,
+    _user_agent: &str,
+    _cancel: &std::sync::atomic::AtomicBool,
+    _on_progress: &dyn Fn(u64, u64),
+) -> Result<bool, PalError> {
+    Err(PalError::UnsupportedPlatform)
+}
+
+pub fn show_optional_component_prompt(
+    _prompt: &ComponentPrompt,
+) -> Result<ComponentPromptAction, PalError> {
     Err(PalError::UnsupportedPlatform)
 }
 
