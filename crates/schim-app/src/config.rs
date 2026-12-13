@@ -124,6 +124,7 @@ impl Default for AppConfig {
 
 #[derive(Clone, Copy)]
 pub enum ConfigChange {
+    Undo,
     Reload,
     Edit,
     ResetPage(SettingsCategory),
@@ -132,40 +133,43 @@ pub enum ConfigChange {
 
 impl AppConfig {
     pub fn reset_page(&mut self, page: SettingsCategory) {
-        let defaults = Self::default();
+        self.restore_page(page, Self::default());
+    }
+
+    pub fn restore_page(&mut self, page: SettingsCategory, source: Self) {
         match page {
             SettingsCategory::General => {
-                self.language = defaults.language;
-                self.theme = defaults.theme;
-                self.show_in_dock = defaults.show_in_dock;
-                self.gpu_power_preference = defaults.gpu_power_preference;
-                self.auto_check_updates = defaults.auto_check_updates;
-                self.update_check_frequency = defaults.update_check_frequency;
-                self.include_prereleases = defaults.include_prereleases;
+                self.language = source.language;
+                self.theme = source.theme;
+                self.show_in_dock = source.show_in_dock;
+                self.gpu_power_preference = source.gpu_power_preference;
+                self.auto_check_updates = source.auto_check_updates;
+                self.update_check_frequency = source.update_check_frequency;
+                self.include_prereleases = source.include_prereleases;
             }
             SettingsCategory::Capture => {
-                self.default_color = defaults.default_color;
-                self.stroke_width = defaults.stroke_width;
-                self.color_format = defaults.color_format;
-                self.ocr_accuracy = defaults.ocr_accuracy;
-                self.scroll_capture_rate_mode = defaults.scroll_capture_rate_mode;
-                self.scroll_capture_speed = defaults.scroll_capture_speed;
-                self.save_directory = defaults.save_directory;
+                self.default_color = source.default_color;
+                self.stroke_width = source.stroke_width;
+                self.color_format = source.color_format;
+                self.ocr_accuracy = source.ocr_accuracy;
+                self.scroll_capture_rate_mode = source.scroll_capture_rate_mode;
+                self.scroll_capture_speed = source.scroll_capture_speed;
+                self.save_directory = source.save_directory;
             }
             SettingsCategory::Recording => {
-                self.recording_directory = defaults.recording_directory;
-                self.default_recording_format = defaults.default_recording_format;
-                self.mp4 = defaults.mp4;
-                self.mp4_fps = defaults.mp4_fps;
-                self.gif_fps = defaults.gif_fps;
-                self.capture_system_audio = defaults.capture_system_audio;
-                self.capture_microphone = defaults.capture_microphone;
+                self.recording_directory = source.recording_directory;
+                self.default_recording_format = source.default_recording_format;
+                self.mp4 = source.mp4;
+                self.mp4_fps = source.mp4_fps;
+                self.gif_fps = source.gif_fps;
+                self.capture_system_audio = source.capture_system_audio;
+                self.capture_microphone = source.capture_microphone;
             }
             SettingsCategory::Shortcuts => {
-                self.shortcuts = defaults.shortcuts;
+                self.shortcuts = source.shortcuts;
             }
             SettingsCategory::Logs => {
-                self.logging = defaults.logging;
+                self.logging = source.logging;
             }
         }
     }
@@ -272,6 +276,20 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_page_preserves_later_edits() {
+        let mut cfg = AppConfig {
+            stroke_width: 8.,
+            ..Default::default()
+        };
+        let old = cfg.clone();
+        cfg.reset_page(SettingsCategory::Capture);
+        cfg.gif_fps = 15;
+        cfg.restore_page(SettingsCategory::Capture, old);
+        assert_eq!(cfg.stroke_width, 8.);
+        assert_eq!(cfg.gif_fps, 15);
+    }
 
     #[test]
     fn page_resets_are_isolated() {

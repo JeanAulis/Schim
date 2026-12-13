@@ -130,6 +130,7 @@ pub enum SettingsOutcome {
     OpenDirectoryRequested(DirectoryTarget),
     OpenLogFileRequested,
     CopyLogsRequested,
+    UndoRequested,
     BackupRequested,
     ClearLogsRequested,
     ReloadRequested,
@@ -355,7 +356,12 @@ impl SettingsWindow {
         }
     }
 
-    pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+    pub fn render(
+        &mut self,
+        gpu: &GpuContext,
+        text_engine: &mut TextEngine,
+        undo: Option<(Option<SettingsCategory>, bool)>,
+    ) {
         if self.active_category == SettingsCategory::Logs {
             let log_gen = logging::generation();
             if log_gen != self.cached_log_gen {
@@ -410,6 +416,7 @@ impl SettingsWindow {
                 capture_microphone: self.config.capture_microphone,
                 shortcuts: &self.config.shortcuts,
                 log_bytes: self.log_bytes,
+                undo,
                 pending_confirmation: self.pending_confirmation,
                 retention_days: self.config.logging.retention_days,
                 log_level: self.config.logging.level,
@@ -627,6 +634,7 @@ impl SettingsWindow {
                 self.window.set_theme(winit_theme(self.config.theme));
                 SettingsOutcome::ConfigUpdated(self.config.clone(), change)
             }
+            SettingsButtonKind::UndoReset => SettingsOutcome::UndoRequested,
             SettingsButtonKind::BackupConfig => SettingsOutcome::BackupRequested,
             SettingsButtonKind::OpenConfigFile => {
                 self.recording_slot = None;

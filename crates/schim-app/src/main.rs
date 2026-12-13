@@ -174,7 +174,14 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+struct ResetSnapshot {
+    page: Option<SettingsCategory>,
+    expires: Instant,
+    config: Option<Box<AppConfig>>,
+}
+
 struct SchimApp {
+    reset_snapshot: Option<ResetSnapshot>,
     config: AppConfig,
     boot_config: BootSnapshot,
     proxy: EventLoopProxy<AppUserEvent>,
@@ -232,6 +239,7 @@ impl SchimApp {
             shutdown: None,
             recording: None,
             scroll_capture: None,
+            reset_snapshot: None,
             settings_win: None,
             app_version: updater::current_runtime_version().to_string(),
             update_status: UpdateStatus::Idle,
@@ -689,7 +697,9 @@ impl SchimApp {
         let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts
             || matches!(
                 change,
-                ConfigChange::ResetAll | ConfigChange::ResetPage(SettingsCategory::Shortcuts)
+                ConfigChange::Undo
+                    | ConfigChange::ResetAll
+                    | ConfigChange::ResetPage(SettingsCategory::Shortcuts)
             );
         self.config = new_cfg;
         self.config.apply_language();
@@ -1068,6 +1078,18 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         for pin in self.pins.values_mut() {
             handle(pin.poll_tooltip(now), &pin.window);
         }
+        if let Some(snapshot) = &mut self.reset_snapshot
+            && snapshot.config.is_some()
+        {
+            if now >= snapshot.expires {
+                snapshot.config = None;
+                if let Some(sw) = &self.settings_win {
+                    sw.window.request_redraw();
+                }
+            } else {
+                next_wake = Some(next_wake.map_or(snapshot.expires, |n| n.min(snapshot.expires)));
+            }
+        }
         self.compress_next_pin();
         event_loop.set_control_flow(match next_wake {
             Some(at) => ControlFlow::WaitUntil(at),
@@ -1300,7 +1322,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        sw.render(&gpu, te);
+                        sw.render(
+                            &gpu,
+                            te,
+                            self.reset_snapshot
+                                .as_ref()
+                                .map(|s| (s.page, Instant::now() < s.expires)),
+                        );
                         SettingsOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -1341,7 +1369,42 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.window.request_redraw();
                     }
                 }
-                SettingsOutcome::ConfigUpdated(new_cfg, change) => {
+                SettingsOutcome::ConfigUpdated(..) | SettingsOutcome::UndoRequested => {
+                    let (new_cfg, change) = if let SettingsOutcome::ConfigUpdated(cfg, change) =
+                        outcome
+                    {
+                        if matches!(change, ConfigChange::ResetPage(_) | ConfigChange::ResetAll) {
+                            self.reset_snapshot = Some(ResetSnapshot {
+                                page: if let ConfigChange::ResetPage(page) = change {
+                                    Some(page)
+                                } else {
+                                    None
+                                },
+                                expires: Instant::now() + Duration::from_secs(3600),
+                                config: Some(Box::new(self.config.clone())),
+                            });
+                        }
+                        (cfg, change)
+                    } else {
+                        let Some(snapshot) = &mut self.reset_snapshot else {
+                            return;
+                        };
+                        if Instant::now() >= snapshot.expires {
+                            return;
+                        }
+                        let Some(old) = snapshot.config.take() else {
+                            return;
+                        };
+                        let restored = if let Some(page) = snapshot.page {
+                            let mut current = self.config.clone();
+                            current.restore_page(page, *old);
+                            current
+                        } else {
+                            *old
+                        };
+                        self.reset_snapshot = None;
+                        (restored, ConfigChange::Undo)
+                    };
                     let logging_changed = new_cfg.logging != self.config.logging;
                     let lang_changed = new_cfg.language != self.config.language;
                     let channel_changed =
@@ -1365,6 +1428,14 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                                 t.settings_status_reset
                             };
                             sw.set_status(status.to_string(), false);
+                        }
+                        if matches!(change, ConfigChange::Undo) {
+                            sw.sync_from_app(
+                                self.config.clone(),
+                                conflicts.clone(),
+                                i18n::t().undo_done.to_string(),
+                                false,
+                            );
                         }
                         if logging_changed {
                             sw.refresh_usage();

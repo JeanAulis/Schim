@@ -355,6 +355,7 @@ pub enum SettingsButtonKind {
     ModalPanel,
     CancelModal,
     ConfirmModal,
+    UndoReset,
     BackupConfig,
     ResetPageDefaults,
     ResetAllDefaults,
@@ -426,6 +427,7 @@ pub struct SettingsValuesView<'a> {
     pub capture_microphone: bool,
     pub shortcuts: &'a ShortcutConfig,
     pub log_bytes: u64,
+    pub undo: Option<(Option<SettingsCategory>, bool)>,
     pub pending_confirmation: Option<SettingsButtonKind>,
     pub retention_days: u32,
     pub log_level: LogLevel,
@@ -902,6 +904,22 @@ fn draw_content_header(
     );
 
     let mut right = main_x + main_w - CONTENT_PAD_X;
+    if let Some((Some(page), enabled)) = view.values.undo
+        && page == view.active_category
+    {
+        right = draw_undo(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            view,
+            ui_to_phys,
+            right,
+            6.,
+            enabled,
+            None,
+        );
+    }
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
     {
         let kind = SettingsButtonKind::ResetPageDefaults;
@@ -1328,14 +1346,31 @@ fn draw_general_tab(
             bw,
             CONTROL_H,
         );
-        text_engine.draw_styled_text(
-            scene,
-            desc,
-            PointF::new(x + CARD_PAD_X, top + offset + 19.),
-            btn_style,
-            Some(width - 2. * CARD_PAD_X - bw - 12.),
-            ui_to_phys,
-        );
+        if kind == SettingsButtonKind::ResetAllDefaults
+            && let Some((None, enabled)) = view.values.undo
+        {
+            draw_undo(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                view,
+                ui_to_phys,
+                rect.x - 6.,
+                rect.y,
+                enabled,
+                Some(layout.body_rect),
+            );
+        } else {
+            text_engine.draw_styled_text(
+                scene,
+                desc,
+                PointF::new(x + CARD_PAD_X, top + offset + 19.),
+                btn_style,
+                Some(width - 2. * CARD_PAD_X - bw - 12.),
+                ui_to_phys,
+            );
+        }
         draw_compact_button(
             scene,
             text_engine,
@@ -3478,6 +3513,57 @@ fn draw_open_dropdown_menu(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_undo(
+    scene: &mut Scene,
+    text: &mut TextEngine,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    view: &SettingsPanelView<'_>,
+    transform: Affine,
+    right: f32,
+    y: f32,
+    enabled: bool,
+    clip: Option<RectF>,
+) -> f32 {
+    let t = i18n::t();
+    let label = if enabled {
+        t.undo_reset
+    } else {
+        t.undo_expired
+    };
+    let width =
+        text.measure_styled_text(
+            label,
+            TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control),
+            None,
+        )
+        .0 + 20.;
+    let rect = RectF::new(right - width, y, width, CONTROL_H);
+    let mut colors = *pal;
+    if !enabled {
+        colors.text_control = pal.text_muted;
+    }
+    let count = layout.buttons.len();
+    draw_compact_button(
+        scene,
+        text,
+        &colors,
+        layout,
+        transform,
+        rect,
+        SettingsButtonKind::UndoReset,
+        label,
+        false,
+        view.hovered_button.filter(|_| enabled),
+        clip,
+    );
+    if !enabled {
+        layout.buttons.truncate(count);
+    }
+    rect.x - 6.
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_compact_button(
     scene: &mut Scene,
     text_engine: &mut TextEngine,
@@ -4009,6 +4095,7 @@ mod tests {
             capture_microphone: false,
             shortcuts,
             log_bytes: 0,
+            undo: None,
             pending_confirmation: None,
             retention_days: 7,
             log_level: LogLevel::Info,
