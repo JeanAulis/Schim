@@ -2569,6 +2569,17 @@ fn card_dropdown_width(
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, ColorRgba::WHITE);
     let mut widest = DROPDOWN_MIN_W;
     for &id in dd_ids {
+        if matches!(
+            id,
+            DropdownId::GpuPower
+                | DropdownId::OcrAccuracy
+                | DropdownId::ScrollCaptureRateMode
+                | DropdownId::DefaultRecordingFormat
+                | DropdownId::Mp4Codec
+        ) {
+            widest = widest.max(184.);
+            continue;
+        }
         for opt in build_dropdown_options(id, values) {
             let (tw, _) = text_engine.measure_styled_text(&opt.label, style, None);
             let swatch_w = if opt.swatch.is_some() { 15.0 } else { 0.0 };
@@ -2716,6 +2727,110 @@ fn draw_dropdown_row(
         desc_max_w,
     );
 
+    use DropdownId::*;
+    let v = &view.values;
+    let toggle = match dd_id {
+        DockVisibility => Some((v.show_in_dock, 1)),
+        UpdateChannel => Some((v.include_prereleases, 0)),
+        SystemAudio => Some((v.capture_system_audio, 0)),
+        Microphone => Some((v.capture_microphone, 0)),
+        LogToFile => Some((v.log_file_enabled, 0)),
+        _ => None,
+    };
+    if let Some((on, true_index)) = toggle {
+        let rect = RectF::new(
+            trig_rect.right() - 38.,
+            trig_rect.y + CONTROL_H * 0.5 - 11.,
+            38.,
+            22.,
+        );
+        let kind = SettingsButtonKind::DropdownOption(dd_id, true_index ^ usize::from(on));
+        let hover = view.hovered_button == Some(kind);
+        let fill = match (on, hover) {
+            (true, true) => pal.accent_fill_hover,
+            (true, false) => pal.accent_fill,
+            (false, true) => pal.bg_control_hover,
+            _ => pal.border_structural,
+        };
+        let track = RoundedRect::from_rect(to_kurbo_rect(rect), 11.);
+        scene.fill(Fill::NonZero, ui_to_phys, fill, None, &track);
+        if hover {
+            scene.stroke(
+                &Stroke::new(1.),
+                ui_to_phys,
+                pal.accent_focus_border,
+                None,
+                &track,
+            );
+        }
+        let knob = Circle::new(
+            (
+                f64::from(rect.x + if on { 27. } else { 11. }),
+                f64::from(rect.y + 11.),
+            ),
+            9.,
+        );
+        scene.fill(
+            Fill::NonZero,
+            ui_to_phys,
+            to_peniko(ColorRgba::WHITE),
+            None,
+            &knob,
+        );
+        if let Some(hit) = clip_rect_to_bounds(rect, layout.body_rect) {
+            layout.buttons.push((kind, hit));
+        }
+        return;
+    }
+    let t = i18n::t();
+    let segments = match dd_id {
+        GpuPower => Some((
+            [t.opt_gpu_high, t.opt_gpu_low],
+            v.gpu_power_preference == GpuPowerPreference::ALL[1],
+        )),
+        OcrAccuracy => Some((
+            [t.opt_ocr_accurate, t.opt_ocr_fast],
+            v.ocr_accuracy == schim_core::settings::OcrAccuracy::ALL[1],
+        )),
+        ScrollCaptureRateMode => Some((
+            [t.opt_scroll_mode_auto, t.opt_scroll_mode_manual],
+            v.scroll_capture_rate_mode == schim_core::settings::ScrollCaptureRateMode::ALL[1],
+        )),
+        DefaultRecordingFormat => Some((
+            ["MP4", "GIF"],
+            v.default_recording_format == RecordingFormatPref::Gif,
+        )),
+        Mp4Codec => Some((
+            ["H.264", "HEVC"],
+            v.mp4.codec == schim_core::recording::Codec::ALL[1],
+        )),
+        _ => None,
+    };
+    if let Some((labels, second)) = segments {
+        let w = (trig_w - 2.) * 0.5;
+        for (idx, label) in labels.into_iter().enumerate() {
+            let rect = RectF::new(
+                trig_rect.x + idx as f32 * (w + 2.),
+                trig_rect.y,
+                w,
+                CONTROL_H,
+            );
+            draw_compact_button(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                ui_to_phys,
+                rect,
+                SettingsButtonKind::DropdownOption(dd_id, idx),
+                label,
+                idx == usize::from(second),
+                view.hovered_button,
+                Some(layout.body_rect),
+            );
+        }
+        return;
+    }
     let kind = SettingsButtonKind::DropdownTrigger(dd_id);
     let is_open = view.open_dropdown == Some(dd_id);
     let is_hovered = view.hovered_button == Some(kind);

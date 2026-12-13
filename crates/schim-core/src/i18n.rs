@@ -254,7 +254,7 @@ catalog! {
 
     pref_gpu => { zh: "GPU 功耗策略", en: "GPU Power Mode" },
     pref_gpu_desc => { zh: "控制 wgpu / Metal 适配器选择偏好", en: "Adapter selection preference for wgpu / Metal" },
-    opt_gpu_high => { zh: "高性能优先", en: "High Performance" },
+    opt_gpu_high => { zh: "高性能优先", en: "Performance" },
     opt_gpu_low => { zh: "低功耗节能", en: "Low Power" },
 
     pref_config_actions => { zh: "config.toml 操作", en: "config.toml Actions" },
@@ -321,12 +321,12 @@ catalog! {
 
     pref_ocr_accuracy => { zh: "OCR 识别精度", en: "OCR Recognition Mode" },
     pref_ocr_accuracy_desc => { zh: "Apple Vision 离线识字的精度与速度权衡", en: "Accuracy vs. speed tradeoff for Vision OCR" },
-    opt_ocr_accurate => { zh: "高精度 (Accurate)", en: "Accurate (Best quality)" },
-    opt_ocr_fast => { zh: "极速 (Fast)", en: "Fast (Lower latency)" },
+    opt_ocr_accurate => { zh: "高精度", en: "Accurate" },
+    opt_ocr_fast => { zh: "极速", en: "Fast" },
 
     pref_scroll_rate_mode => { zh: "截取频率模式", en: "Capture Rate Mode" },
     pref_scroll_rate_mode_desc => { zh: "自动按滚动速度动态调节抓帧频率，或切换为手动固定档位", en: "Adapt capture cadence to scroll speed automatically, or lock a manual tier" },
-    opt_scroll_mode_auto => { zh: "自动调节", en: "Auto (Adaptive)" },
+    opt_scroll_mode_auto => { zh: "自动调节", en: "Auto" },
     opt_scroll_mode_manual => { zh: "手动设置", en: "Manual" },
 
     pref_scroll_speed => { zh: "手动截取频率", en: "Manual Capture Rate" },
