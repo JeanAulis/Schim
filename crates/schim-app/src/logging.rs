@@ -391,6 +391,23 @@ pub fn apply_config(cfg: &LogConfig, cleanup: bool) {
     }
 }
 
+pub fn capture_memory(capture: u64, stage: &str) {
+    #[cfg(target_os = "macos")]
+    if tracing::enabled!(tracing::Level::DEBUG)
+        && let Some((current, peak)) = crate::large_alloc::process_footprint()
+    {
+        tracing::debug!(
+            capture,
+            stage,
+            footprint_kib = current / 1024,
+            lifetime_peak_kib = peak / 1024,
+            "capture memory"
+        );
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (capture, stage);
+}
+
 pub fn log_file_path() -> PathBuf {
     if let Some(hub) = HUB.get()
         && let Ok(guard) = hub.inner.lock()

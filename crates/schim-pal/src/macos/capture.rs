@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -12,12 +12,12 @@ use objc2_core_foundation::{
     CFDictionary, CFNumber, CFNumberType, CFRetained, CFString, CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGContext, CGDirectDisplayID, CGDisplayBounds,
-    CGDisplayCopyDisplayMode, CGDisplayMode, CGDisplayPixelsHigh, CGDisplayPixelsWide,
-    CGGetActiveDisplayList, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGMainDisplayID,
-    CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName,
-    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+    CGBitmapContextCreate, CGBlendMode, CGColorSpace, CGContext, CGDirectDisplayID,
+    CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGDisplayPixelsHigh,
+    CGDisplayPixelsWide, CGGetActiveDisplayList, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
+    CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
+    CGWindowListOption, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer,
+    kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
@@ -31,12 +31,22 @@ use schim_core::{
 use crate::macos::permissions;
 use crate::{CaptureTrace, CapturedDisplayFrame, PalError, RegionCapturer, ScreenCapturer};
 
-#[derive(Debug, Default)]
-pub struct MacScreenCapturer;
+#[derive(Default)]
+pub struct MacScreenCapturer {
+    // Only immutable filter/configuration pairs. Never retain a content snapshot,
+    // window list, CGImage, or pixel buffers between captures.
+    cache: Mutex<Option<DisplayBatch>>,
+}
+
+struct DisplayBatch {
+    topology: MonitorTopology,
+    targets: Vec<(DisplayId, MacRegionCapturer)>,
+    created: std::time::SystemTime,
+}
 
 impl MacScreenCapturer {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     /// Generates a clear synthetic Retina-scaled grid test pattern when Screen Recording TCC
@@ -73,6 +83,7 @@ impl ScreenCapturer for MacScreenCapturer {
         self.capture_behind_overlays(
             topology,
             &[],
+            false,
             CaptureTrace {
                 id: 0,
                 started: Instant::now(),
@@ -84,34 +95,97 @@ impl ScreenCapturer for MacScreenCapturer {
         &self,
         topology: &MonitorTopology,
         window_ids: &[u32],
+        exclude_app: bool,
         trace: CaptureTrace,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
-        // Interactive callers preflight permission on the main thread.
+        // Take ownership briefly under the lock; never wait on SCK with the lock held.
+        let previous = self.cache.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut allow_reuse = exclude_app;
+        if let Some(mut batch) = previous.filter(|batch| exclude_app && batch.is_current(topology))
+        {
+            tracing::debug!(
+                capture = trace.id,
+                start_us = trace.elapsed_us(),
+                shareable_us = 0,
+                exclusion_us = 0,
+                displays = batch.targets.len(),
+                cache_hit = true,
+                exclude_app = true,
+                "capture content"
+            );
+            match batch.capture(trace) {
+                Ok(frames) => {
+                    *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(batch);
+                    return Ok(frames);
+                }
+                Err(e) => {
+                    allow_reuse = false;
+                    tracing::warn!(capture = trace.id, error = %e, "cached capture failed; refreshing displays");
+                }
+            }
+        }
+
+        let (mut batch, reusable) =
+            DisplayBatch::prepare(topology, window_ids, allow_reuse, trace)?;
+        let frames = match batch.capture(trace) {
+            Err(e) if reusable => {
+                tracing::warn!(capture = trace.id, error = %e, "retrying capture with per-window exclusions");
+                return DisplayBatch::prepare(topology, window_ids, false, trace)?
+                    .0
+                    .capture(trace);
+            }
+            result => result?,
+        };
+        if reusable {
+            *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(batch);
+        }
+        Ok(frames)
+    }
+
+    fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError> {
+        enumerate_onscreen_windows()
+    }
+}
+
+impl DisplayBatch {
+    fn is_current(&self, topology: &MonitorTopology) -> bool {
+        // A wall-clock bound also invalidates the filters across machine sleep.
+        self.created
+            .elapsed()
+            .is_ok_and(|age| age < Duration::from_secs(30))
+            && self.topology.monitors == topology.monitors
+    }
+
+    fn prepare(
+        topology: &MonitorTopology,
+        window_ids: &[u32],
+        exclude_app: bool,
+        trace: CaptureTrace,
+    ) -> Result<(Self, bool), PalError> {
         let begin = trace.elapsed_us();
         let content = fetch_shareable_content()?;
         let fetched = trace.elapsed_us();
         let sc_displays = unsafe { content.displays() };
-        let windows = unsafe { content.windows() };
-        let excluded: Vec<_> = (0..windows.count())
-            .map(|i| windows.objectAtIndex(i))
-            .filter(|w| window_ids.contains(&unsafe { w.windowID() }))
-            .collect();
-        let excluded = NSArray::from_retained_slice(&excluded);
-
-        tracing::debug!(
-            capture = trace.id,
-            start_us = begin,
-            shareable_us = fetched - begin,
-            exclusion_us = trace.elapsed_us() - fetched,
-            displays = sc_displays.count(),
-            excluded = excluded.count(),
-            "capture content"
-        );
-
-        // Pipeline pairs of displays so the second snapshot need not wait for
-        // the first callback and RGBA conversion. Bound outstanding CGImages.
-        let mut pending = Vec::with_capacity(2);
-        let mut captured = Vec::with_capacity(sc_displays.count());
+        let own_app = if exclude_app {
+            let apps = unsafe { content.applications() };
+            (0..apps.count())
+                .map(|i| apps.objectAtIndex(i))
+                .find(|app| unsafe { app.processID() } == std::process::id() as i32)
+                .map(|app| NSArray::from_retained_slice(&[app]))
+        } else {
+            None
+        };
+        let excluded = if own_app.is_some() {
+            NSArray::new()
+        } else {
+            let windows = unsafe { content.windows() };
+            let overlays: Vec<_> = (0..windows.count())
+                .map(|i| windows.objectAtIndex(i))
+                .filter(|w| window_ids.contains(&unsafe { w.windowID() }))
+                .collect();
+            NSArray::from_retained_slice(&overlays)
+        };
+        let mut targets = Vec::with_capacity(sc_displays.count());
         for i in 0..sc_displays.count() {
             let sc_disp: Retained<SCDisplay> = sc_displays.objectAtIndex(i);
             let display_id = unsafe { sc_disp.displayID() };
@@ -130,68 +204,189 @@ impl ScreenCapturer for MacScreenCapturer {
                 }
             };
 
-            let request = request_display_image(&sc_disp, &excluded, phys_w, phys_h, trace);
-            pending.push((DisplayId(display_id), scale_factor, request));
-            if pending.len() == 2 || i + 1 == sc_displays.count() {
-                for (display_id, scale, request) in pending.drain(..) {
-                    let wait_start = trace.elapsed_us();
-                    let (image, callback) = request
-                        .rx
-                        .recv_timeout(Duration::from_secs(5))
-                        .map_err(|_| {
-                            PalError::CaptureFailed(
-                                "timed out capturing display via SCScreenshotManager".into(),
-                            )
-                        })?
-                        .map_err(PalError::CaptureFailed)?;
-                    let received = trace.elapsed_us();
-                    let (frame, pixels) = convert_image(&image, scale)?;
-                    let done = trace.elapsed_us();
-                    // Callback latency overlaps sibling displays. Only wait_us blocks this worker.
-                    tracing::debug!(
-                        capture = trace.id,
-                        display = display_id.0,
-                        setup_us = request.sent - request.begin,
-                        sent_at_us = request.sent,
-                        submit_us = request.returned - request.sent,
-                        callback_at_us = callback,
-                        latency_us = callback - request.sent,
-                        wait_us = received - wait_start,
-                        queued_us = received - callback,
-                        "capture screenshot"
-                    );
-                    tracing::debug!(
-                        capture = trace.id,
-                        display = display_id.0,
-                        width = frame.width,
-                        height = frame.height,
-                        start_us = received,
-                        bitmap_us = pixels.bitmap,
-                        draw_us = pixels.draw,
-                        alpha_us = pixels.alpha,
-                        total_us = done - received,
-                        "capture rgba"
-                    );
-                    captured.push(CapturedDisplayFrame {
-                        display_id,
-                        frame: Arc::new(frame),
-                    });
+            let filter = unsafe {
+                if let Some(apps) = &own_app {
+                    SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                        SCContentFilter::alloc(),
+                        &sc_disp,
+                        apps,
+                        &excluded,
+                    )
+                } else {
+                    SCContentFilter::initWithDisplay_excludingWindows(
+                        SCContentFilter::alloc(),
+                        &sc_disp,
+                        &excluded,
+                    )
                 }
+            };
+            let config = unsafe { SCStreamConfiguration::new() };
+            unsafe {
+                config.setWidth(phys_w as usize);
+                config.setHeight(phys_h as usize);
+                config.setShowsCursor(false);
+                config.setScalesToFit(true);
             }
+            targets.push((
+                DisplayId(display_id),
+                MacRegionCapturer {
+                    filter,
+                    config,
+                    width: phys_w,
+                    height: phys_h,
+                    scale_factor,
+                },
+            ));
         }
-
-        if captured.is_empty() {
+        // A hot plug during enumeration can produce a mixed snapshot. Never cache it.
+        let reusable = own_app.is_some()
+            && targets.len() == topology.monitors.len()
+            && topology
+                .monitors
+                .iter()
+                .all(|m| targets.iter().any(|(id, _)| *id == m.id));
+        tracing::debug!(
+            capture = trace.id,
+            start_us = begin,
+            shareable_us = fetched - begin,
+            exclusion_us = trace.elapsed_us() - fetched,
+            displays = targets.len(),
+            excluded = excluded.count(),
+            cache_hit = false,
+            exclude_app = own_app.is_some(),
+            reusable,
+            "capture content"
+        );
+        if targets.is_empty() {
             return Err(PalError::CaptureFailed(
                 "ScreenCaptureKit returned zero displays".into(),
             ));
         }
-
-        Ok(captured)
+        Ok((
+            Self {
+                topology: topology.clone(),
+                targets,
+                created: std::time::SystemTime::now(),
+            },
+            reusable,
+        ))
     }
 
-    fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError> {
-        enumerate_onscreen_windows()
+    fn capture(&mut self, trace: CaptureTrace) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        let mut frames = Vec::with_capacity(self.targets.len());
+        for pair in self.targets.chunks_mut(2) {
+            // Only overlap conversions for a bounded pair. Larger displays still
+            // submit both SCK requests before converting one image at a time.
+            let parallel = can_overlap(pair.iter().map(|(_, t)| (t.width, t.height)));
+            if parallel {
+                let (left, right) = pair.split_at_mut(1);
+                std::thread::scope(|scope| -> Result<(), PalError> {
+                    let (id, target) = &mut right[0];
+                    let task = std::thread::Builder::new()
+                        .name("schim-second-display".into())
+                        .spawn_scoped(scope, move || {
+                            finish_image(
+                                *id,
+                                target.scale_factor,
+                                request_display_image(target, trace),
+                                trace,
+                                true,
+                            )
+                        })
+                        .map_err(|e| PalError::CaptureFailed(e.to_string()))?;
+                    let (id, target) = &left[0];
+                    let first = finish_image(
+                        *id,
+                        target.scale_factor,
+                        request_display_image(target, trace),
+                        trace,
+                        true,
+                    );
+                    let second = task
+                        .join()
+                        .map_err(|_| PalError::CaptureFailed("display worker panicked".into()))?;
+                    frames.push(first?);
+                    frames.push(second?);
+                    Ok(())
+                })?;
+            } else {
+                let requests: Vec<_> = pair
+                    .iter()
+                    .map(|(id, target)| {
+                        (
+                            *id,
+                            target.scale_factor,
+                            request_display_image(target, trace),
+                        )
+                    })
+                    .collect();
+                for (id, scale, request) in requests {
+                    frames.push(finish_image(id, scale, request, trace, false)?);
+                }
+            }
+        }
+        Ok(frames)
     }
+}
+
+fn can_overlap(sizes: impl ExactSizeIterator<Item = (u32, u32)>) -> bool {
+    const MAX_PAIR_BYTES: u64 = 48 * 1024 * 1024;
+    sizes.len() == 2
+        && sizes
+            .map(|(w, h)| u64::from(w) * u64::from(h))
+            .fold(0u64, u64::saturating_add)
+            <= MAX_PAIR_BYTES / 4
+}
+
+fn finish_image(
+    display_id: DisplayId,
+    scale: f32,
+    request: ImageRequest,
+    trace: CaptureTrace,
+    parallel: bool,
+) -> Result<CapturedDisplayFrame, PalError> {
+    let wait_start = trace.elapsed_us();
+    let (image, callback) = request
+        .rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| {
+            PalError::CaptureFailed("timed out capturing display via SCScreenshotManager".into())
+        })?
+        .map_err(PalError::CaptureFailed)?;
+    let received = trace.elapsed_us();
+    let (frame, pixels) = convert_image(&image, scale)?;
+    let done = trace.elapsed_us();
+    drop(image);
+    // Callback latency overlaps sibling displays. Only wait_us blocks this worker.
+    tracing::debug!(
+        capture = trace.id,
+        display = display_id.0,
+        setup_us = request.sent - request.begin,
+        sent_at_us = request.sent,
+        submit_us = request.returned - request.sent,
+        callback_at_us = callback,
+        latency_us = callback - request.sent,
+        wait_us = received - wait_start,
+        queued_us = received - callback,
+        "capture screenshot"
+    );
+    tracing::debug!(
+        capture = trace.id,
+        display = display_id.0,
+        parallel,
+        width = frame.width,
+        height = frame.height,
+        start_us = received,
+        bitmap_us = pixels.bitmap,
+        draw_us = pixels.draw,
+        alpha_us = pixels.alpha,
+        total_us = done - received,
+        "capture rgba"
+    );
+    Ok(CapturedDisplayFrame {
+        display_id,
+        frame: Arc::new(frame),
+    })
 }
 
 /// Reusable ScreenCaptureKit region capturer locked to one display sub-rectangle
@@ -504,29 +699,8 @@ struct ImageRequest {
     rx: mpsc::Receiver<Result<(CFRetained<CGImage>, u64), String>>,
 }
 
-fn request_display_image(
-    display: &SCDisplay,
-    excluded_windows: &NSArray<SCWindow>,
-    phys_w: u32,
-    phys_h: u32,
-    trace: CaptureTrace,
-) -> ImageRequest {
+fn request_display_image(target: &MacRegionCapturer, trace: CaptureTrace) -> ImageRequest {
     let begin = trace.elapsed_us();
-    let filter = unsafe {
-        SCContentFilter::initWithDisplay_excludingWindows(
-            SCContentFilter::alloc(),
-            display,
-            excluded_windows,
-        )
-    };
-    let config = unsafe { SCStreamConfiguration::new() };
-    unsafe {
-        config.setWidth(phys_w as usize);
-        config.setHeight(phys_h as usize);
-        config.setShowsCursor(false);
-        config.setScalesToFit(true);
-    }
-
     let (tx, rx) = mpsc::channel();
     let block = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
         let callback = trace.elapsed_us();
@@ -546,8 +720,8 @@ fn request_display_image(
     let sent = trace.elapsed_us();
     unsafe {
         SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-            &filter,
-            &config,
+            &target.filter,
+            &target.config,
             Some(&block),
         );
     }
@@ -562,7 +736,7 @@ fn request_display_image(
 
 /// Converts a `CGImage` into a tightly packed top-left origin RGBA8 `RgbaFrame`.
 pub fn cg_image_to_rgba_frame(img: &CGImage, scale_factor: f32) -> Result<RgbaFrame, PalError> {
-    convert_image(img, scale_factor).map(|(frame, _)| frame)
+    draw_rgba(img, scale_factor, false).map(|(frame, _)| frame)
 }
 
 struct PixelTimes {
@@ -572,6 +746,14 @@ struct PixelTimes {
 }
 
 fn convert_image(img: &CGImage, scale_factor: f32) -> Result<(RgbaFrame, PixelTimes), PalError> {
+    draw_rgba(img, scale_factor, true)
+}
+
+fn draw_rgba(
+    img: &CGImage,
+    scale_factor: f32,
+    optimized: bool,
+) -> Result<(RgbaFrame, PixelTimes), PalError> {
     let start = Instant::now();
     let width = CGImage::width(Some(img)) as u32;
     let height = CGImage::height(Some(img)) as u32;
@@ -604,23 +786,39 @@ fn convert_image(img: &CGImage, scale_factor: f32) -> Result<(RgbaFrame, PixelTi
         CGPoint::new(0.0, 0.0),
         CGSize::new(width as f64, height as f64),
     );
+    if optimized {
+        CGContext::set_blend_mode(Some(&ctx), CGBlendMode::Copy);
+    }
     let bitmap = start.elapsed().as_micros() as u64;
     CGContext::draw_image(Some(&ctx), rect, Some(img));
     CGContext::flush(Some(&ctx));
     drop(ctx);
 
     let drawn = start.elapsed().as_micros() as u64;
-    // Unpremultiply alpha where needed (opaque screen capture normally has alpha=255).
-    for px in data.as_chunks_mut::<4>().0 {
-        let a = px[3];
-        if a > 0 && a < 255 {
-            let af = f32::from(a) / 255.0;
-            px[0] = ((f32::from(px[0]) / af).min(255.0)) as u8;
-            px[1] = ((f32::from(px[1]) / af).min(255.0)) as u8;
-            px[2] = ((f32::from(px[2]) / af).min(255.0)) as u8;
+    // AND four groups of four RGBA pixels. Skip the entire block only if
+    // all 16 alpha bytes are opaque. Odd widths and translucent pixels use
+    // the exact same unpremultiplication as the original implementation.
+    for block in data.chunks_mut(64) {
+        if optimized && let Ok(bytes) = <&[u8; 64]>::try_from(&*block) {
+            const ALPHAS: u128 = 0xff000000_ff000000_ff000000_ff000000;
+            let words = bytes.as_chunks::<16>().0;
+            let mask = words
+                .iter()
+                .fold(u128::MAX, |v, word| v & u128::from_le_bytes(*word));
+            if mask & ALPHAS == ALPHAS {
+                continue;
+            }
+        }
+        for px in block.as_chunks_mut::<4>().0 {
+            let a = px[3];
+            if a > 0 && a < 255 {
+                let af = f32::from(a) / 255.0;
+                px[0] = ((f32::from(px[0]) / af).min(255.0)) as u8;
+                px[1] = ((f32::from(px[1]) / af).min(255.0)) as u8;
+                px[2] = ((f32::from(px[2]) / af).min(255.0)) as u8;
+            }
         }
     }
-
     let alpha = start.elapsed().as_micros() as u64 - drawn;
     let frame = RgbaFrame::new(width, height, scale_factor, data)
         .map_err(|e| PalError::CaptureFailed(e.to_string()))?;
@@ -719,5 +917,124 @@ mod tests {
         assert_eq!(extracted.height, 2);
         assert_eq!(extracted.get_pixel(0, 0), Some(ColorRgba::rgb(255, 0, 0)));
         assert_eq!(extracted.get_pixel(0, 1), Some(ColorRgba::rgb(0, 0, 255)));
+    }
+
+    fn pattern(
+        width: usize,
+        height: usize,
+        cs: &CGColorSpace,
+        transparent: bool,
+    ) -> CFRetained<CGImage> {
+        let mut data = vec![0; width * height * 4];
+        for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let a = if transparent { (i % 256) as u8 } else { 255 };
+            *px = [
+                (i as u8).min(a),
+                ((i / 7) as u8).min(a),
+                ((i / 251) as u8).min(a),
+                a,
+            ];
+        }
+        let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+        let ctx = unsafe {
+            CGBitmapContextCreate(
+                data.as_mut_ptr().cast(),
+                width,
+                height,
+                8,
+                width * 4,
+                Some(cs),
+                info,
+            )
+        }
+        .unwrap();
+        let image = CGBitmapContextCreateImage(Some(&ctx)).unwrap();
+        drop(ctx);
+        image
+    }
+
+    #[test]
+    fn filter_cache_rejects_stale_or_changed_display_topology() {
+        let topology = MonitorTopology::new(vec![MonitorInfo {
+            id: DisplayId(1),
+            name: "test".into(),
+            logical_rect: LogicalRect::new(0., 0., 1280., 720.),
+            physical_size: PhysicalSize::new(2560, 1440),
+            scale_factor: 2.,
+            is_primary: true,
+        }]);
+        let mut batch = DisplayBatch {
+            topology: topology.clone(),
+            targets: Vec::new(),
+            created: std::time::SystemTime::now(),
+        };
+        assert!(batch.is_current(&topology));
+        let mut changed = topology.clone();
+        changed.monitors[0].scale_factor = 1.;
+        assert!(!batch.is_current(&changed));
+        changed.monitors.clear();
+        assert!(!batch.is_current(&changed));
+        batch.created -= Duration::from_secs(31);
+        assert!(!batch.is_current(&topology));
+    }
+
+    #[test]
+    fn bound_concurrent_conversion_to_two_small_enough_displays() {
+        assert!(can_overlap([(2560, 1440), (3360, 2100)].into_iter()));
+        assert!(!can_overlap([(3840, 2160); 2].into_iter()));
+        assert!(!can_overlap([(1920, 1080)].into_iter()));
+        assert!(!can_overlap([(u32::MAX, u32::MAX); 2].into_iter()));
+    }
+
+    #[test]
+    fn optimized_pixels_match_reference_color_and_alpha() {
+        use objc2_core_graphics::{kCGColorSpaceDisplayP3, kCGColorSpaceSRGB};
+        for space in [
+            CGColorSpace::new_device_rgb(),
+            CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })),
+            CGColorSpace::with_name(Some(unsafe { kCGColorSpaceDisplayP3 })),
+        ] {
+            let space = space.unwrap();
+            for transparent in [false, true] {
+                let image = pattern(513, 257, &space, transparent);
+                let old = draw_rgba(&image, 2.0, false).unwrap().0;
+                let new = convert_image(&image, 2.0).unwrap().0;
+                assert_eq!(old.data.len(), new.data.len());
+                assert_eq!(
+                    old.data.iter().zip(&new.data).position(|(a, b)| a != b),
+                    None,
+                    "space={:?}, transparent={transparent}",
+                    CGColorSpace::name(Some(&space))
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release-only synthetic timing probe"]
+    fn benchmark_color_paths() {
+        use objc2_core_graphics::{kCGColorSpaceDisplayP3, kCGColorSpaceSRGB};
+        for space in [
+            CGColorSpace::new_device_rgb(),
+            CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })),
+            CGColorSpace::with_name(Some(unsafe { kCGColorSpaceDisplayP3 })),
+        ] {
+            let space = space.unwrap();
+
+            eprintln!("space={:?}", CGColorSpace::name(Some(&space)));
+            for i in 0..6 {
+                for optimized in [i % 2 == 0, i % 2 != 0] {
+                    let image = pattern(3360, 2100, &space, false);
+                    let (frame, t) = draw_rgba(&image, 2.0, optimized).unwrap();
+                    std::hint::black_box(frame);
+                    eprintln!(
+                        "optimized={optimized} draw={} alpha={} sum={}",
+                        t.draw,
+                        t.alpha,
+                        t.bitmap + t.draw + t.alpha
+                    );
+                }
+            }
+        }
     }
 }

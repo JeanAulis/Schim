@@ -69,11 +69,14 @@ pub trait ScreenCapturer: Send + Sync {
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         self.capture_all_displays()
     }
-    /// Capture behind the temporary input windows, retaining other visible pins.
+    /// Capture behind the temporary input windows. Only allow application-wide
+    /// exclusion when there are no pins or other Schim windows to preserve.
+    /// Backends without overlay support fall back to their regular capture.
     fn capture_behind_overlays(
         &self,
         topology: &MonitorTopology,
         _window_ids: &[u32],
+        _exclude_app: bool,
         _trace: CaptureTrace,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         self.capture_displays(topology)

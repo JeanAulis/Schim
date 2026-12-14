@@ -222,6 +222,10 @@ impl PendingCapture {
     }
 }
 
+// Keep font state and display filters only during a short burst of screenshots.
+// Neither cache holds the device, capture surfaces or desktop pixels.
+const CAPTURE_CACHE_IDLE: Duration = Duration::from_secs(8);
+
 struct SchimApp {
     pending_capture: Option<PendingCapture>,
     capture_generation: u64,
@@ -237,7 +241,8 @@ struct SchimApp {
     tray: Option<PlatformStatusBar>,
     hotkeys: Option<PlatformGlobalHotkeys>,
     hotkey_conflicts: Vec<ShortcutSlot>,
-    capturer: Box<dyn ScreenCapturer>,
+    capturer: Arc<dyn ScreenCapturer>,
+    capture_cache_expires: Option<Instant>,
     capture_sessions: HashMap<WindowId, CaptureSession>,
     pins: HashMap<WindowId, PinWindow>,
     compressing_pin: bool,
@@ -278,7 +283,8 @@ impl SchimApp {
             tray: None,
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
-            capturer: default_capturer(),
+            capturer: default_capturer().into(),
+            capture_cache_expires: None,
             pending_capture: None,
             capture_generation: 0,
             capture_sessions: HashMap::new(),
@@ -356,8 +362,10 @@ impl SchimApp {
         self.capture_generation += 1;
         let id = self.capture_generation;
         let trace = schim_pal::CaptureTrace { id, started };
+        self.expire_capture_cache(Instant::now());
         let dispatch = trace.elapsed_us();
         if !has_screen_capture_permission() {
+            self.capturer = default_capturer().into();
             open_screen_recording_settings();
             return;
         }
@@ -426,15 +434,22 @@ impl SchimApp {
             "capture input windows ordered"
         );
         let proxy = self.proxy.clone();
+        // An app-wide exclusion is safe only when no other Schim window
+        // (notably a pin) should be visible in the screenshot.
+        let exclude_app = self.pins.is_empty()
+            && self.settings_win.is_none()
+            && self.whats_new_win.is_none()
+            && self.recording.is_none()
+            && self.scroll_capture.is_none();
+        let capturer = Arc::clone(&self.capturer);
         let worker = std::thread::Builder::new()
             .name("schim-capture".into())
             .spawn(move || {
                 let worker_start = trace.elapsed_us();
-                let capturer = default_capturer();
                 let windows = capturer.window_hierarchy().unwrap_or_default();
                 let hierarchy = trace.elapsed_us();
                 let result = capturer
-                    .capture_behind_overlays(&topology, &excluded, trace)
+                    .capture_behind_overlays(&topology, &excluded, exclude_app, trace)
                     .map(|frames| CaptureSnapshot { frames, windows });
                 tracing::info!(
                     capture = id,
@@ -453,6 +468,7 @@ impl SchimApp {
         let gpu_start = trace.elapsed_us();
         let reused = self.gpu.is_some();
         if let Err(e) = self.ensure_gpu() {
+            self.capturer = default_capturer().into();
             tracing::error!(error = %e, "failed to initialize GPU context");
             return;
         }
@@ -463,6 +479,18 @@ impl SchimApp {
             reused,
             "capture gpu setup"
         );
+        // Build the font database while the worker is waiting on ScreenCaptureKit.
+        let text_start = trace.elapsed_us();
+        let text_hit = self.text_engine.is_some();
+        self.text_engine.get_or_insert_with(TextEngine::new);
+        tracing::debug!(
+            capture = id,
+            start_us = text_start,
+            text_us = trace.elapsed_us() - text_start,
+            reused = text_hit,
+            "capture text setup"
+        );
+        self.capture_cache_expires = Some(Instant::now() + CAPTURE_CACHE_IDLE);
         self.pending_capture = Some(PendingCapture {
             id,
             started,
@@ -502,6 +530,7 @@ impl SchimApp {
             ..
         } = pending;
         let trace = schim_pal::CaptureTrace { id, started };
+        logging::capture_memory(id, "frames_ready");
         let setup = trace.elapsed_us();
         for (monitor, window) in overlays {
             let Some(item) = frames.iter().find(|f| f.display_id == monitor.id) else {
@@ -596,6 +625,24 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
+    fn expire_capture_cache(&mut self, now: Instant) {
+        if self
+            .capture_cache_expires
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.capture_cache_expires = None;
+            // A cancelled job can only populate its detached capturer.
+            logging::capture_memory(self.capture_generation, "before_expiry");
+            self.capturer = default_capturer().into();
+            if self.gpu.is_none() {
+                self.text_engine = None;
+                release_free_heap_memory();
+                logging::capture_memory(self.capture_generation, "after_expiry");
+            }
+            tracing::debug!("capture cache expired");
+        }
+    }
+
     /// Once the last Schim window is gone, drops the whole GPU context (device, queue,
     /// vello renderer, pipelines) and trims libmalloc's small-block caches, so the menu-bar
     /// daemon idles small. Metal's per-queue command-buffer pools only grow, so keeping the
@@ -609,12 +656,16 @@ impl SchimApp {
             && self.whats_new_win.is_none()
             && self.recording.is_none()
             && self.scroll_capture.is_none();
-        if !idle || (self.gpu.is_none() && self.text_engine.is_none()) {
+        if !idle || self.gpu.is_none() {
             return;
         }
         self.filters = None;
         self.gpu = None;
-        self.text_engine = None;
+        if self.capture_cache_expires.is_some() {
+            self.capture_cache_expires = Some(Instant::now() + CAPTURE_CACHE_IDLE);
+        } else {
+            self.text_engine = None;
+        }
         GpuContext::release_global();
         let heap = release_free_heap_memory();
         tracing::debug!(bytes = heap, "returned cached heap memory to the OS");
@@ -1381,7 +1432,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
     /// sleeps until the next event: hovering never turns into a redraw loop.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let mut next_wake: Option<Instant> = None;
+        self.expire_capture_cache(now);
+        let mut next_wake = self.capture_cache_expires;
         let mut handle = |poll: TooltipPoll, window: &Window| match poll {
             TooltipPoll::Idle => {}
             TooltipPoll::Show => window.request_redraw(),
@@ -1565,6 +1617,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     if event.state.is_pressed() && event.logical_key == winit::keyboard::NamedKey::Escape)
             {
                 self.pending_capture = None;
+                self.capturer = default_capturer().into();
                 self.release_gpu_memory_if_idle();
             } else {
                 pending.buffer(window_id, event);
