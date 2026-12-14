@@ -48,9 +48,27 @@ pub fn configure_capture_overlay_window(
     window: &impl HasWindowHandle,
     logical_rect: Option<LogicalRect>,
 ) -> Result<(), PalError> {
+    show_overlay(window, logical_rect, &NSColor::clearColor()).map(|_| ())
+}
+
+/// Give WindowServer a nonzero hit-test surface before Metal has presented a frame.
+/// The opaque screenshot will cover this background. Exclude this window by ID in SCK.
+pub fn show_capture_input_window(
+    window: &impl HasWindowHandle,
+    rect: LogicalRect,
+) -> Result<u32, PalError> {
+    let tint = NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.02);
+    show_overlay(window, Some(rect), &tint)
+}
+
+fn show_overlay(
+    window: &impl HasWindowHandle,
+    logical_rect: Option<LogicalRect>,
+    background: &NSColor,
+) -> Result<u32, PalError> {
     let (_view, ns_win) = appkit_view_and_window(window)?;
     ns_win.setOpaque(false);
-    ns_win.setBackgroundColor(Some(&NSColor::clearColor()));
+    ns_win.setBackgroundColor(Some(background));
     ns_win.setHasShadow(false);
     // Above menubar, Dock, and fullscreen Space transitions (kCGScreenSaverWindowLevel = 1000).
     ns_win.setLevel(1000);
@@ -72,7 +90,7 @@ pub fn configure_capture_overlay_window(
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
     ns_win.makeKeyAndOrderFront(None);
-    Ok(())
+    Ok(ns_win.windowNumber() as u32)
 }
 
 /// Configures a floating borderless pin window (prepared for Phase 2 pin windows).

@@ -56,6 +56,14 @@ pub trait ScreenCapturer: Send + Sync {
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         self.capture_all_displays()
     }
+    /// Capture behind the temporary input windows, retaining other visible pins.
+    fn capture_behind_overlays(
+        &self,
+        topology: &MonitorTopology,
+        _window_ids: &[u32],
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        self.capture_displays(topology)
+    }
     fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError>;
 }
 

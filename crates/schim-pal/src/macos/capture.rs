@@ -70,10 +70,27 @@ impl ScreenCapturer for MacScreenCapturer {
             }
         }
 
+        self.capture_behind_overlays(topology, &[])
+    }
+
+    fn capture_behind_overlays(
+        &self,
+        topology: &MonitorTopology,
+        window_ids: &[u32],
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        // Interactive callers preflight permission on the main thread.
         let content = fetch_shareable_content()?;
         let sc_displays = unsafe { content.displays() };
-        let empty_windows: Retained<NSArray<SCWindow>> = NSArray::new();
+        let windows = unsafe { content.windows() };
+        let excluded: Vec<_> = (0..windows.count())
+            .map(|i| windows.objectAtIndex(i))
+            .filter(|w| window_ids.contains(&unsafe { w.windowID() }))
+            .collect();
+        let excluded = NSArray::from_retained_slice(&excluded);
 
+        // Pipeline pairs of displays so the second snapshot need not wait for
+        // the first callback and RGBA conversion. Bound outstanding CGImages.
+        let mut pending = Vec::with_capacity(2);
         let mut captured = Vec::with_capacity(sc_displays.count());
         for i in 0..sc_displays.count() {
             let sc_disp: Retained<SCDisplay> = sc_displays.objectAtIndex(i);
@@ -93,12 +110,24 @@ impl ScreenCapturer for MacScreenCapturer {
                 }
             };
 
-            let cg_img = capture_sc_display_image(&sc_disp, &empty_windows, phys_w, phys_h)?;
-            let frame = cg_image_to_rgba_frame(&cg_img, scale_factor)?;
-            captured.push(CapturedDisplayFrame {
-                display_id: DisplayId(display_id),
-                frame: Arc::new(frame),
-            });
+            let rx = request_display_image(&sc_disp, &excluded, phys_w, phys_h);
+            pending.push((DisplayId(display_id), scale_factor, rx));
+            if pending.len() == 2 || i + 1 == sc_displays.count() {
+                for (display_id, scale, rx) in pending.drain(..) {
+                    let image = rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .map_err(|_| {
+                            PalError::CaptureFailed(
+                                "timed out capturing display via SCScreenshotManager".into(),
+                            )
+                        })?
+                        .map_err(PalError::CaptureFailed)?;
+                    captured.push(CapturedDisplayFrame {
+                        display_id,
+                        frame: Arc::new(cg_image_to_rgba_frame(&image, scale)?),
+                    });
+                }
+            }
         }
 
         if captured.is_empty() {
@@ -418,12 +447,12 @@ pub(crate) fn fetch_shareable_content() -> Result<Retained<SCShareableContent>, 
         .map_err(PalError::CaptureFailed)
 }
 
-pub(crate) fn capture_sc_display_image(
+fn request_display_image(
     display: &SCDisplay,
     excluded_windows: &NSArray<SCWindow>,
     phys_w: u32,
     phys_h: u32,
-) -> Result<CFRetained<CGImage>, PalError> {
+) -> mpsc::Receiver<Result<CFRetained<CGImage>, String>> {
     let filter = unsafe {
         SCContentFilter::initWithDisplay_excludingWindows(
             SCContentFilter::alloc(),
@@ -462,11 +491,7 @@ pub(crate) fn capture_sc_display_image(
         );
     }
 
-    rx.recv_timeout(Duration::from_secs(5))
-        .map_err(|_| {
-            PalError::CaptureFailed("timed out capturing display via SCScreenshotManager".into())
-        })?
-        .map_err(PalError::CaptureFailed)
+    rx
 }
 
 /// Converts a `CGImage` into a tightly packed top-left origin RGBA8 `RgbaFrame`.

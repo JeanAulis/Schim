@@ -43,6 +43,17 @@ mod imp {
     };
 }
 
+#[cfg(target_os = "macos")]
+pub use crate::macos::window::show_capture_input_window;
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_capture_input_window(
+    window: &impl raw_window_handle::HasWindowHandle,
+    rect: LogicalRect,
+) -> Result<u32, PalError> {
+    configure_capture_overlay_window(window, Some(rect)).map(|_| 0)
+}
+
 pub use imp::{
     PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
     PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,

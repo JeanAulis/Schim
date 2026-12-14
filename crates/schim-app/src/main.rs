@@ -38,10 +38,10 @@ use schim_core::{
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
-    PlatformGlobalHotkeys, PlatformStatusBar, choose_directory_dialog,
-    configure_capture_overlay_window, default_capturer, default_clipboard,
-    has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    open_url_in_browser, release_free_heap_memory,
+    PlatformGlobalHotkeys, PlatformStatusBar, choose_directory_dialog, default_capturer,
+    default_clipboard, has_screen_capture_permission, open_file_in_default_app,
+    open_screen_recording_settings, open_url_in_browser, release_free_heap_memory,
+    show_capture_input_window,
 };
 use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
 use schim_render::{
@@ -118,7 +118,8 @@ impl CaptureOutput {
 
 #[derive(Debug)]
 enum AppUserEvent {
-    Action(SystemAction),
+    Action(SystemAction, Instant),
+    Captured(u64, Result<CaptureSnapshot, PalError>),
     TickRecordingHud,
     OutputReady {
         id: u64,
@@ -186,7 +187,44 @@ struct ResetSnapshot {
     config: Option<Box<AppConfig>>,
 }
 
+#[derive(Debug)]
+struct CaptureSnapshot {
+    frames: Vec<schim_pal::CapturedDisplayFrame>,
+    windows: Vec<schim_core::WindowRectInfo>,
+}
+
+struct PendingCapture {
+    id: u64,
+    started: Instant,
+    intent: CaptureIntent,
+    overlays: Vec<(schim_core::MonitorInfo, Arc<Window>)>,
+    input: Vec<(WindowId, WindowEvent)>,
+}
+
+impl PendingCapture {
+    fn buffer(&mut self, id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CursorMoved { .. } => {
+                // winit emits a position before each click. Never coalesce across
+                // a button transition, modifier change or display boundary.
+                if let Some((last_id, last @ WindowEvent::CursorMoved { .. })) =
+                    self.input.last_mut()
+                    && *last_id == id
+                {
+                    *last = event;
+                    return;
+                }
+            }
+            WindowEvent::MouseInput { .. } | WindowEvent::ModifiersChanged(_) => {}
+            _ => return,
+        }
+        self.input.push((id, event));
+    }
+}
+
 struct SchimApp {
+    pending_capture: Option<PendingCapture>,
+    capture_generation: u64,
     reset_snapshot: Option<ResetSnapshot>,
     config: AppConfig,
     boot_config: BootSnapshot,
@@ -241,6 +279,8 @@ impl SchimApp {
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
             capturer: default_capturer(),
+            pending_capture: None,
+            capture_generation: 0,
             capture_sessions: HashMap::new(),
             pins: HashMap::new(),
             compressing_pin: false,
@@ -304,19 +344,19 @@ impl SchimApp {
         Ok(gpu)
     }
 
-    fn start_capture_session(&mut self, event_loop: &ActiveEventLoop, intent: CaptureIntent) {
-        if !self.capture_sessions.is_empty() {
+    fn start_capture_session(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        intent: CaptureIntent,
+        started: Instant,
+    ) {
+        if self.pending_capture.is_some() || !self.capture_sessions.is_empty() {
             return;
         }
-        let started = Instant::now();
-        let gpu = match self.ensure_gpu() {
-            Ok(g) => g,
-            Err(e) => {
-                tracing::error!(error = %e, "failed to initialize GPU context");
-                return;
-            }
-        };
-
+        if !has_screen_capture_permission() {
+            open_screen_recording_settings();
+            return;
+        }
         let topology = match self.capturer.displays() {
             Ok(t) => t,
             Err(e) => {
@@ -324,33 +364,16 @@ impl SchimApp {
                 return;
             }
         };
-        let windows = self.capturer.window_hierarchy().unwrap_or_default();
-
-        let captured = match self.capturer.capture_displays(&topology) {
-            Ok(frames) => frames,
-            Err(PalError::PermissionDenied("Screen Recording")) => {
-                tracing::warn!(
-                    "Screen Recording TCC permission not granted; opening System Settings"
-                );
-                open_screen_recording_settings();
-                return;
-            }
-            Err(e) => {
-                tracing::error!(error = %e, "display capture failed");
-                return;
-            }
-        };
-
-        for item in captured {
-            let Some(monitor) = topology.monitor_by_id(item.display_id).cloned() else {
-                continue;
-            };
+        // Install the actual selection windows before GPU setup or pixel acquisition.
+        let mut overlays = Vec::new();
+        let mut excluded = Vec::new();
+        for monitor in &topology.monitors {
             let attrs = Window::default_attributes()
                 .with_title("Schim Capture Overlay")
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_resizable(false)
-                .with_visible(true)
+                .with_visible(false)
                 .with_inner_size(LogicalSize::new(
                     monitor.logical_rect.width,
                     monitor.logical_rect.height,
@@ -360,18 +383,101 @@ impl SchimApp {
                     monitor.logical_rect.y,
                 ));
 
+            #[cfg(target_os = "macos")]
+            let attrs = {
+                use winit::platform::macos::WindowAttributesExtMacOS;
+                attrs.with_accepts_first_mouse(true)
+            };
             let window = match event_loop.create_window(attrs) {
                 Ok(w) => Arc::new(w),
                 Err(e) => {
                     tracing::error!(error = %e, "failed to create overlay window");
-                    continue;
+                    return;
                 }
             };
 
-            if let Err(e) = configure_capture_overlay_window(&*window, Some(monitor.logical_rect)) {
-                tracing::error!(error = %e, "failed to configure capture overlay");
+            match show_capture_input_window(&*window, monitor.logical_rect) {
+                Ok(id) => excluded.push(id),
+                Err(e) => {
+                    tracing::error!(error = %e, "failed to show capture overlay");
+                    return;
+                }
             }
+            window.set_cursor(winit::window::CursorIcon::Crosshair);
+            overlays.push((monitor.clone(), window));
+        }
+        if overlays.is_empty() {
+            return;
+        }
+        tracing::info!(
+            us = started.elapsed().as_micros(),
+            "capture input windows ordered"
+        );
+        self.capture_generation += 1;
+        let id = self.capture_generation;
+        let proxy = self.proxy.clone();
+        let worker = std::thread::Builder::new()
+            .name("schim-capture".into())
+            .spawn(move || {
+                let capturer = default_capturer();
+                let windows = capturer.window_hierarchy().unwrap_or_default();
+                let result = capturer
+                    .capture_behind_overlays(&topology, &excluded)
+                    .map(|frames| CaptureSnapshot { frames, windows });
+                tracing::info!(
+                    us = started.elapsed().as_micros(),
+                    "capture worker finished"
+                );
+                let _ = proxy.send_event(AppUserEvent::Captured(id, result));
+            });
+        if let Err(e) = worker {
+            tracing::error!(error = %e, "failed to start capture worker");
+            return;
+        }
+        if let Err(e) = self.ensure_gpu() {
+            tracing::error!(error = %e, "failed to initialize GPU context");
+            return;
+        }
+        self.pending_capture = Some(PendingCapture {
+            id,
+            started,
+            intent,
+            overlays,
+            input: Vec::new(),
+        });
+    }
 
+    fn finish_capture(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        id: u64,
+        result: Result<CaptureSnapshot, PalError>,
+    ) {
+        // Escape may have cancelled this request and a newer one may already be active.
+        let Some(pending) = self.pending_capture.take_if(|p| p.id == id) else {
+            return;
+        };
+        let CaptureSnapshot { frames, windows } = match result {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                drop(pending);
+                self.release_gpu_memory_if_idle();
+                tracing::error!(error = %e, "display capture failed");
+                return;
+            }
+        };
+        let Some(gpu) = self.gpu.clone() else { return };
+        let PendingCapture {
+            started,
+            intent,
+            overlays,
+            input,
+            ..
+        } = pending;
+        for (monitor, window) in overlays {
+            let Some(item) = frames.iter().find(|f| f.display_id == monitor.id) else {
+                continue;
+            };
             let doc_id = self.next_doc_id;
             self.next_doc_id += 1;
 
@@ -382,7 +488,7 @@ impl SchimApp {
                 intent,
                 monitor,
                 Arc::clone(&window),
-                item.frame,
+                Arc::clone(&item.frame),
                 &windows,
                 self.config.default_color,
                 self.config.stroke_width,
@@ -402,9 +508,19 @@ impl SchimApp {
                 }
             }
         }
+        drop(frames);
+        drop(gpu);
+        self.release_gpu_memory_if_idle();
+        // Replay only after every display has a session. A release can close all windows.
+        for (wid, event) in input {
+            if self.capture_sessions.contains_key(&wid) {
+                self.window_event(event_loop, wid, event);
+            }
+        }
     }
 
     fn close_all_capture_sessions(&mut self) {
+        self.pending_capture = None;
         if let Some(filters) = &mut self.filters {
             for session in self.capture_sessions.values() {
                 filters.release_layer(session.base_layer_id());
@@ -446,7 +562,8 @@ impl SchimApp {
     /// device alive pinned tens of MB after every capture. The next window rebuilds the
     /// context (`ensure_gpu`) in ~10 ms, warm from the system shader cache.
     fn release_gpu_memory_if_idle(&mut self) {
-        let idle = self.capture_sessions.is_empty()
+        let idle = self.pending_capture.is_none()
+            && self.capture_sessions.is_empty()
             && self.pins.is_empty()
             && self.settings_win.is_none()
             && self.whats_new_win.is_none()
@@ -1170,7 +1287,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         if self.tray.is_none() {
             let p = self.proxy.clone();
             match PlatformStatusBar::new(&self.config.shortcuts, move |act| {
-                let _ = p.send_event(AppUserEvent::Action(act));
+                let _ = p.send_event(AppUserEvent::Action(act, Instant::now()));
             }) {
                 Ok(tray) => {
                     tray.set_menu_bar_click(self.config.menu_bar_click);
@@ -1183,7 +1300,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         if self.hotkeys.is_none() {
             let p = self.proxy.clone();
             match PlatformGlobalHotkeys::register_with_config(&self.config.shortcuts, move |act| {
-                let _ = p.send_event(AppUserEvent::Action(act));
+                let _ = p.send_event(AppUserEvent::Action(act, Instant::now()));
             }) {
                 Ok((hk, conflicts)) => {
                     self.hotkey_conflicts = conflicts;
@@ -1197,7 +1314,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             std::mem::take(&mut self.immediate_capture),
             std::mem::take(&mut self.open_settings_on_start),
         ) {
-            self.user_event(event_loop, AppUserEvent::Action(action));
+            self.user_event(event_loop, AppUserEvent::Action(action, Instant::now()));
         }
 
         if !self.startup_update_checked {
@@ -1283,6 +1400,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.complete_shutdown(event_loop);
             }
             _ if self.shutdown.is_some() => {}
+            AppUserEvent::Captured(id, result) => self.finish_capture(event_loop, id, result),
             AppUserEvent::PinCompressed {
                 window,
                 source,
@@ -1323,15 +1441,15 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     sc.window.request_redraw();
                 }
             }
-            AppUserEvent::Action(SystemAction::StartCapture) => {
+            AppUserEvent::Action(SystemAction::StartCapture, started) => {
                 tracing::info!("starting area capture");
-                self.start_capture_session(event_loop, CaptureIntent::Standard);
+                self.start_capture_session(event_loop, CaptureIntent::Standard, started);
             }
-            AppUserEvent::Action(SystemAction::StartOcrCapture) => {
+            AppUserEvent::Action(SystemAction::StartOcrCapture, started) => {
                 tracing::info!("starting quick OCR capture");
-                self.start_capture_session(event_loop, CaptureIntent::QuickOcr);
+                self.start_capture_session(event_loop, CaptureIntent::QuickOcr, started);
             }
-            AppUserEvent::Action(SystemAction::StartRecording) => {
+            AppUserEvent::Action(SystemAction::StartRecording, started) => {
                 if self.recording.is_some() {
                     self.stop_recording_session();
                 } else {
@@ -1340,27 +1458,31 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         RecordingFormatPref::Gif => RecordingFormat::Gif,
                     };
                     tracing::info!(?format, "starting area screen recording");
-                    self.start_capture_session(event_loop, CaptureIntent::StartRecording(format));
+                    self.start_capture_session(
+                        event_loop,
+                        CaptureIntent::StartRecording(format),
+                        started,
+                    );
                 }
             }
-            AppUserEvent::Action(SystemAction::StopRecording) => {
+            AppUserEvent::Action(SystemAction::StopRecording, _) => {
                 self.stop_recording_session();
             }
-            AppUserEvent::Action(SystemAction::UnlockAllPins) => {
+            AppUserEvent::Action(SystemAction::UnlockAllPins, _) => {
                 for pin in self.pins.values_mut() {
                     pin.set_mouse_passthrough(false);
                 }
             }
-            AppUserEvent::Action(SystemAction::CloseAllPins) => {
+            AppUserEvent::Action(SystemAction::CloseAllPins, _) => {
                 self.close_all_pins();
             }
-            AppUserEvent::Action(SystemAction::OpenShortcutSettings) => {
+            AppUserEvent::Action(SystemAction::OpenShortcutSettings, _) => {
                 self.open_or_focus_settings_window(event_loop);
             }
-            AppUserEvent::Action(SystemAction::ReloadConfig) => {
+            AppUserEvent::Action(SystemAction::ReloadConfig, _) => {
                 self.reload_config_from_disk();
             }
-            AppUserEvent::Action(SystemAction::OpenPreferencesHint) => {
+            AppUserEvent::Action(SystemAction::OpenPreferencesHint, _) => {
                 if !has_screen_capture_permission() {
                     open_screen_recording_settings();
                 } else {
@@ -1372,7 +1494,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     );
                 }
             }
-            AppUserEvent::Action(SystemAction::CheckForUpdates) => {
+            AppUserEvent::Action(SystemAction::CheckForUpdates, _) => {
                 self.open_or_focus_settings_window(event_loop);
                 if let Some(sw) = &mut self.settings_win {
                     sw.select_general();
@@ -1381,7 +1503,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     self.start_update_check(false, None);
                 }
             }
-            AppUserEvent::Action(SystemAction::Quit) => {
+            AppUserEvent::Action(SystemAction::Quit, _) => {
                 self.begin_shutdown(Shutdown::Quit, event_loop);
             }
         }
@@ -1393,6 +1515,21 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        if let Some(pending) = &mut self.pending_capture
+            && pending.overlays.iter().any(|(_, w)| w.id() == window_id)
+        {
+            if matches!(event, WindowEvent::CloseRequested)
+                || matches!(&event, WindowEvent::KeyboardInput { event, .. }
+                    if event.state.is_pressed() && event.logical_key == winit::keyboard::NamedKey::Escape)
+            {
+                self.pending_capture = None;
+                self.release_gpu_memory_if_idle();
+            } else {
+                pending.buffer(window_id, event);
+            }
+            return;
+        }
+
         let Some(gpu) = self.gpu.as_ref().map(Arc::clone) else {
             return;
         };
@@ -2159,6 +2296,68 @@ fn run_self_test() -> Result<(), String> {
         ShortcutSlot::ALL.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod capture_start_tests {
+    use super::*;
+    use winit::event::{DeviceId, ElementState, MouseButton};
+
+    fn pending() -> PendingCapture {
+        PendingCapture {
+            id: 2,
+            started: Instant::now(),
+            intent: CaptureIntent::Standard,
+            overlays: Vec::new(),
+            input: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn early_drag_preserves_press_and_release_coordinates() {
+        let mut capture = pending();
+        let id = WindowId::dummy();
+        let position = |x| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(x, 50.0),
+        };
+        let button = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        capture.buffer(id, position(1.0));
+        capture.buffer(id, position(10.0));
+        capture.buffer(id, button(ElementState::Pressed));
+        capture.buffer(id, position(20.0));
+        capture.buffer(id, WindowEvent::RedrawRequested);
+        capture.buffer(id, position(90.0));
+        capture.buffer(id, button(ElementState::Released));
+        assert_eq!(
+            capture.input,
+            vec![
+                (id, position(10.0)),
+                (id, button(ElementState::Pressed)),
+                (id, position(90.0)),
+                (id, button(ElementState::Released)),
+            ]
+        );
+    }
+
+    #[test]
+    fn early_motion_stays_on_its_display() {
+        let mut capture = pending();
+        for i in [1, 2] {
+            capture.buffer(
+                WindowId::from(i),
+                WindowEvent::CursorMoved {
+                    device_id: DeviceId::dummy(),
+                    position: winit::dpi::PhysicalPosition::new(1.0, 2.0),
+                },
+            );
+        }
+        assert_eq!(capture.input.len(), 2);
+    }
 }
 
 #[cfg(test)]
