@@ -119,7 +119,7 @@ impl CaptureOutput {
 #[derive(Debug)]
 enum AppUserEvent {
     Action(SystemAction, Instant),
-    Captured(u64, Result<CaptureSnapshot, PalError>),
+    Captured(u64, Instant, Result<CaptureSnapshot, PalError>),
     TickRecordingHud,
     OutputReady {
         id: u64,
@@ -353,10 +353,15 @@ impl SchimApp {
         if self.pending_capture.is_some() || !self.capture_sessions.is_empty() {
             return;
         }
+        self.capture_generation += 1;
+        let id = self.capture_generation;
+        let trace = schim_pal::CaptureTrace { id, started };
+        let dispatch = trace.elapsed_us();
         if !has_screen_capture_permission() {
             open_screen_recording_settings();
             return;
         }
+        let permitted = trace.elapsed_us();
         let topology = match self.capturer.displays() {
             Ok(t) => t,
             Err(e) => {
@@ -364,6 +369,7 @@ impl SchimApp {
                 return;
             }
         };
+        let enumerated = trace.elapsed_us();
         // Install the actual selection windows before GPU setup or pixel acquisition.
         let mut overlays = Vec::new();
         let mut excluded = Vec::new();
@@ -409,35 +415,54 @@ impl SchimApp {
         if overlays.is_empty() {
             return;
         }
+        let ordered = trace.elapsed_us();
         tracing::info!(
-            us = started.elapsed().as_micros(),
+            capture = id,
+            us = ordered,
+            dispatch_us = dispatch,
+            permission_us = permitted - dispatch,
+            topology_us = enumerated - permitted,
+            overlays_us = ordered - enumerated,
             "capture input windows ordered"
         );
-        self.capture_generation += 1;
-        let id = self.capture_generation;
         let proxy = self.proxy.clone();
         let worker = std::thread::Builder::new()
             .name("schim-capture".into())
             .spawn(move || {
+                let worker_start = trace.elapsed_us();
                 let capturer = default_capturer();
                 let windows = capturer.window_hierarchy().unwrap_or_default();
+                let hierarchy = trace.elapsed_us();
                 let result = capturer
-                    .capture_behind_overlays(&topology, &excluded)
+                    .capture_behind_overlays(&topology, &excluded, trace)
                     .map(|frames| CaptureSnapshot { frames, windows });
                 tracing::info!(
-                    us = started.elapsed().as_micros(),
+                    capture = id,
+                    us = trace.elapsed_us(),
+                    start_us = worker_start,
+                    hierarchy_us = hierarchy - worker_start,
+                    success = result.is_ok(),
                     "capture worker finished"
                 );
-                let _ = proxy.send_event(AppUserEvent::Captured(id, result));
+                let _ = proxy.send_event(AppUserEvent::Captured(id, Instant::now(), result));
             });
         if let Err(e) = worker {
             tracing::error!(error = %e, "failed to start capture worker");
             return;
         }
+        let gpu_start = trace.elapsed_us();
+        let reused = self.gpu.is_some();
         if let Err(e) = self.ensure_gpu() {
             tracing::error!(error = %e, "failed to initialize GPU context");
             return;
         }
+        tracing::debug!(
+            capture = id,
+            start_us = gpu_start,
+            gpu_us = trace.elapsed_us() - gpu_start,
+            reused,
+            "capture gpu setup"
+        );
         self.pending_capture = Some(PendingCapture {
             id,
             started,
@@ -451,8 +476,10 @@ impl SchimApp {
         &mut self,
         event_loop: &ActiveEventLoop,
         id: u64,
+        sent: Instant,
         result: Result<CaptureSnapshot, PalError>,
     ) {
+        let received = Instant::now();
         // Escape may have cancelled this request and a newer one may already be active.
         let Some(pending) = self.pending_capture.take_if(|p| p.id == id) else {
             return;
@@ -474,6 +501,8 @@ impl SchimApp {
             input,
             ..
         } = pending;
+        let trace = schim_pal::CaptureTrace { id, started };
+        let setup = trace.elapsed_us();
         for (monitor, window) in overlays {
             let Some(item) = frames.iter().find(|f| f.display_id == monitor.id) else {
                 continue;
@@ -484,7 +513,7 @@ impl SchimApp {
             match CaptureSession::new(
                 &gpu,
                 doc_id,
-                started,
+                trace,
                 intent,
                 monitor,
                 Arc::clone(&window),
@@ -512,11 +541,22 @@ impl SchimApp {
         drop(gpu);
         self.release_gpu_memory_if_idle();
         // Replay only after every display has a session. A release can close all windows.
+        let replay = trace.elapsed_us();
+        let buffered = input.len();
         for (wid, event) in input {
             if self.capture_sessions.contains_key(&wid) {
                 self.window_event(event_loop, wid, event);
             }
         }
+        tracing::debug!(
+            capture = id,
+            received_at_us = received.duration_since(started).as_micros(),
+            event_queue_us = received.duration_since(sent).as_micros(),
+            setup_us = replay - setup,
+            buffered,
+            replay_us = trace.elapsed_us() - replay,
+            "capture main thread"
+        );
     }
 
     fn close_all_capture_sessions(&mut self) {
@@ -1400,7 +1440,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.complete_shutdown(event_loop);
             }
             _ if self.shutdown.is_some() => {}
-            AppUserEvent::Captured(id, result) => self.finish_capture(event_loop, id, result),
+            AppUserEvent::Captured(id, sent, result) => {
+                self.finish_capture(event_loop, id, sent, result)
+            }
             AppUserEvent::PinCompressed {
                 window,
                 source,
@@ -1981,8 +2023,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             if let Some(session) = self.capture_sessions.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
-                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        session.render(&gpu, filters, te);
+                        session.render(&gpu, filters, &mut self.text_engine);
                     }
                     WindowEvent::Resized(size) => {
                         session.resize(&gpu, size.width, size.height);

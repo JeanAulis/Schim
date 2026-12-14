@@ -46,6 +46,19 @@ pub struct CapturedDisplayFrame {
     pub frame: Arc<RgbaFrame>,
 }
 
+/// Shared monotonic origin for one interactive capture, including both displays.
+#[derive(Clone, Copy, Debug)]
+pub struct CaptureTrace {
+    pub id: u64,
+    pub started: std::time::Instant,
+}
+
+impl CaptureTrace {
+    pub fn elapsed_us(self) -> u64 {
+        self.started.elapsed().as_micros() as u64
+    }
+}
+
 /// Cross-platform screen capture & window geometry inspection contract.
 pub trait ScreenCapturer: Send + Sync {
     fn displays(&self) -> Result<MonitorTopology, PalError>;
@@ -61,6 +74,7 @@ pub trait ScreenCapturer: Send + Sync {
         &self,
         topology: &MonitorTopology,
         _window_ids: &[u32],
+        _trace: CaptureTrace,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         self.capture_displays(topology)
     }

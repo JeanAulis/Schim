@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::AnyThread;
@@ -29,7 +29,7 @@ use schim_core::{
 };
 
 use crate::macos::permissions;
-use crate::{CapturedDisplayFrame, PalError, RegionCapturer, ScreenCapturer};
+use crate::{CaptureTrace, CapturedDisplayFrame, PalError, RegionCapturer, ScreenCapturer};
 
 #[derive(Debug, Default)]
 pub struct MacScreenCapturer;
@@ -70,16 +70,26 @@ impl ScreenCapturer for MacScreenCapturer {
             }
         }
 
-        self.capture_behind_overlays(topology, &[])
+        self.capture_behind_overlays(
+            topology,
+            &[],
+            CaptureTrace {
+                id: 0,
+                started: Instant::now(),
+            },
+        )
     }
 
     fn capture_behind_overlays(
         &self,
         topology: &MonitorTopology,
         window_ids: &[u32],
+        trace: CaptureTrace,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         // Interactive callers preflight permission on the main thread.
+        let begin = trace.elapsed_us();
         let content = fetch_shareable_content()?;
+        let fetched = trace.elapsed_us();
         let sc_displays = unsafe { content.displays() };
         let windows = unsafe { content.windows() };
         let excluded: Vec<_> = (0..windows.count())
@@ -87,6 +97,16 @@ impl ScreenCapturer for MacScreenCapturer {
             .filter(|w| window_ids.contains(&unsafe { w.windowID() }))
             .collect();
         let excluded = NSArray::from_retained_slice(&excluded);
+
+        tracing::debug!(
+            capture = trace.id,
+            start_us = begin,
+            shareable_us = fetched - begin,
+            exclusion_us = trace.elapsed_us() - fetched,
+            displays = sc_displays.count(),
+            excluded = excluded.count(),
+            "capture content"
+        );
 
         // Pipeline pairs of displays so the second snapshot need not wait for
         // the first callback and RGBA conversion. Bound outstanding CGImages.
@@ -110,11 +130,13 @@ impl ScreenCapturer for MacScreenCapturer {
                 }
             };
 
-            let rx = request_display_image(&sc_disp, &excluded, phys_w, phys_h);
-            pending.push((DisplayId(display_id), scale_factor, rx));
+            let request = request_display_image(&sc_disp, &excluded, phys_w, phys_h, trace);
+            pending.push((DisplayId(display_id), scale_factor, request));
             if pending.len() == 2 || i + 1 == sc_displays.count() {
-                for (display_id, scale, rx) in pending.drain(..) {
-                    let image = rx
+                for (display_id, scale, request) in pending.drain(..) {
+                    let wait_start = trace.elapsed_us();
+                    let (image, callback) = request
+                        .rx
                         .recv_timeout(Duration::from_secs(5))
                         .map_err(|_| {
                             PalError::CaptureFailed(
@@ -122,9 +144,37 @@ impl ScreenCapturer for MacScreenCapturer {
                             )
                         })?
                         .map_err(PalError::CaptureFailed)?;
+                    let received = trace.elapsed_us();
+                    let (frame, pixels) = convert_image(&image, scale)?;
+                    let done = trace.elapsed_us();
+                    // Callback latency overlaps sibling displays. Only wait_us blocks this worker.
+                    tracing::debug!(
+                        capture = trace.id,
+                        display = display_id.0,
+                        setup_us = request.sent - request.begin,
+                        sent_at_us = request.sent,
+                        submit_us = request.returned - request.sent,
+                        callback_at_us = callback,
+                        latency_us = callback - request.sent,
+                        wait_us = received - wait_start,
+                        queued_us = received - callback,
+                        "capture screenshot"
+                    );
+                    tracing::debug!(
+                        capture = trace.id,
+                        display = display_id.0,
+                        width = frame.width,
+                        height = frame.height,
+                        start_us = received,
+                        bitmap_us = pixels.bitmap,
+                        draw_us = pixels.draw,
+                        alpha_us = pixels.alpha,
+                        total_us = done - received,
+                        "capture rgba"
+                    );
                     captured.push(CapturedDisplayFrame {
                         display_id,
-                        frame: Arc::new(cg_image_to_rgba_frame(&image, scale)?),
+                        frame: Arc::new(frame),
                     });
                 }
             }
@@ -447,12 +497,21 @@ pub(crate) fn fetch_shareable_content() -> Result<Retained<SCShareableContent>, 
         .map_err(PalError::CaptureFailed)
 }
 
+struct ImageRequest {
+    begin: u64,
+    sent: u64,
+    returned: u64,
+    rx: mpsc::Receiver<Result<(CFRetained<CGImage>, u64), String>>,
+}
+
 fn request_display_image(
     display: &SCDisplay,
     excluded_windows: &NSArray<SCWindow>,
     phys_w: u32,
     phys_h: u32,
-) -> mpsc::Receiver<Result<CFRetained<CGImage>, String>> {
+    trace: CaptureTrace,
+) -> ImageRequest {
+    let begin = trace.elapsed_us();
     let filter = unsafe {
         SCContentFilter::initWithDisplay_excludingWindows(
             SCContentFilter::alloc(),
@@ -468,8 +527,9 @@ fn request_display_image(
         config.setScalesToFit(true);
     }
 
-    let (tx, rx) = mpsc::channel::<Result<CFRetained<CGImage>, String>>();
+    let (tx, rx) = mpsc::channel();
     let block = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
+        let callback = trace.elapsed_us();
         if !err.is_null() {
             let err_ref = unsafe { &*err };
             let _ = tx.send(Err(err_ref.localizedDescription().to_string()));
@@ -480,9 +540,10 @@ fn request_display_image(
             return;
         };
         let retained = unsafe { CFRetained::retain(nn) };
-        let _ = tx.send(Ok(retained));
+        let _ = tx.send(Ok((retained, callback)));
     });
 
+    let sent = trace.elapsed_us();
     unsafe {
         SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
             &filter,
@@ -491,11 +552,27 @@ fn request_display_image(
         );
     }
 
-    rx
+    ImageRequest {
+        begin,
+        sent,
+        returned: trace.elapsed_us(),
+        rx,
+    }
 }
 
 /// Converts a `CGImage` into a tightly packed top-left origin RGBA8 `RgbaFrame`.
 pub fn cg_image_to_rgba_frame(img: &CGImage, scale_factor: f32) -> Result<RgbaFrame, PalError> {
+    convert_image(img, scale_factor).map(|(frame, _)| frame)
+}
+
+struct PixelTimes {
+    bitmap: u64,
+    draw: u64,
+    alpha: u64,
+}
+
+fn convert_image(img: &CGImage, scale_factor: f32) -> Result<(RgbaFrame, PixelTimes), PalError> {
+    let start = Instant::now();
     let width = CGImage::width(Some(img)) as u32;
     let height = CGImage::height(Some(img)) as u32;
     if width == 0 || height == 0 {
@@ -527,10 +604,12 @@ pub fn cg_image_to_rgba_frame(img: &CGImage, scale_factor: f32) -> Result<RgbaFr
         CGPoint::new(0.0, 0.0),
         CGSize::new(width as f64, height as f64),
     );
+    let bitmap = start.elapsed().as_micros() as u64;
     CGContext::draw_image(Some(&ctx), rect, Some(img));
     CGContext::flush(Some(&ctx));
     drop(ctx);
 
+    let drawn = start.elapsed().as_micros() as u64;
     // Unpremultiply alpha where needed (opaque screen capture normally has alpha=255).
     for px in data.as_chunks_mut::<4>().0 {
         let a = px[3];
@@ -542,8 +621,17 @@ pub fn cg_image_to_rgba_frame(img: &CGImage, scale_factor: f32) -> Result<RgbaFr
         }
     }
 
-    RgbaFrame::new(width, height, scale_factor, data)
-        .map_err(|e| PalError::CaptureFailed(e.to_string()))
+    let alpha = start.elapsed().as_micros() as u64 - drawn;
+    let frame = RgbaFrame::new(width, height, scale_factor, data)
+        .map_err(|e| PalError::CaptureFailed(e.to_string()))?;
+    Ok((
+        frame,
+        PixelTimes {
+            bitmap,
+            draw: drawn - bitmap,
+            alpha,
+        },
+    ))
 }
 
 fn dict_value(dict: &CFDictionary, key: &CFString) -> Option<*const c_void> {

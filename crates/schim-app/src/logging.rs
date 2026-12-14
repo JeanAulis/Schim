@@ -57,7 +57,10 @@ impl LogHub {
     }
 
     fn apply_config(&self, cfg: &LogConfig, cleanup: bool) {
-        self.level.store(cfg.level as u8, Ordering::Relaxed);
+        // Layer::register_callsite caches Interest::never for previously filtered events.
+        if self.level.swap(cfg.level as u8, Ordering::Relaxed) != cfg.level as u8 {
+            tracing::callsite::rebuild_interest_cache();
+        }
         self.file_enabled.store(cfg.file_enabled, Ordering::Relaxed);
         self.max_file_bytes.store(
             (cfg.max_file_size_kb as usize).max(64) * 1024,
@@ -435,6 +438,38 @@ pub fn format_entries_plain(entries: &[LogEntry]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_to_debug_reenables_a_previously_filtered_callsite() {
+        let mut cfg = LogConfig {
+            level: LogLevel::Warn,
+            file_enabled: false,
+            ..Default::default()
+        };
+        let hub = HUB.get_or_init(|| LogHub::new(&cfg));
+        let subscriber = tracing_subscriber::registry().with(SchimLogLayer);
+        tracing::subscriber::with_default(subscriber, || {
+            let emit = || tracing::debug!(capture = 42, "capture timing probe");
+            let before = generation();
+            emit();
+            assert_eq!(generation(), before);
+            cfg.level = LogLevel::Debug;
+            hub.apply_config(&cfg, false);
+            emit();
+            assert_eq!(generation(), before + 1);
+            assert!(
+                snapshot_entries()
+                    .last()
+                    .unwrap()
+                    .message
+                    .contains("capture=42")
+            );
+            cfg.level = LogLevel::Warn;
+            hub.apply_config(&cfg, false);
+            emit();
+            assert_eq!(generation(), before + 1);
+        });
+    }
 
     #[test]
     fn ring_buffer_stays_bounded_and_truncates_utf8_safely() {
