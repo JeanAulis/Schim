@@ -146,6 +146,9 @@ pub struct CaptureSession {
     scene: Scene,
     /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
     cursor_icon: CursorIcon,
+    preview: Option<schim_pal::platform::FreezeLayer>,
+    pub next_retry: Option<Instant>,
+    retries: u8,
     first_render: Option<(schim_pal::CaptureTrace, u64)>,
     tooltip: HoverTooltip<ToolbarButtonKind>,
 }
@@ -236,6 +239,9 @@ impl CaptureSession {
             shortcuts,
             scene: Scene::new(),
             cursor_icon: CursorIcon::Default,
+            preview: None,
+            next_retry: None,
+            retries: 0,
             first_render: None,
             tooltip: HoverTooltip::default(),
         };
@@ -253,6 +259,11 @@ impl CaptureSession {
             "capture surface setup"
         );
         Ok(session)
+    }
+
+    pub fn with_preview(mut self, layer: Option<schim_pal::platform::FreezeLayer>) -> Self {
+        self.preview = layer;
+        self
     }
 
     pub fn set_runtime_prefs(
@@ -350,7 +361,15 @@ impl CaptureSession {
             }
             Ok(false) => {
                 if let Some((trace, _)) = self.first_render {
+                    let retry_ms = 8u64 << self.retries.min(4);
+                    self.retries = self.retries.saturating_add(1);
+                    self.next_retry = (self.retries <= 8)
+                        .then(|| Instant::now() + std::time::Duration::from_millis(retry_ms));
                     tracing::debug!(
+                        retries = self.retries,
+                        retry_ms,
+                        scheduled = self.next_retry.is_some(),
+                        render_us = done - redraw,
                         capture = trace.id,
                         display = display_id,
                         elapsed_us = done,
@@ -360,6 +379,8 @@ impl CaptureSession {
             }
             Ok(true) => {
                 if let Some((trace, ready)) = self.first_render.take() {
+                    self.next_retry = None;
+                    self.preview.take();
                     tracing::debug!(
                         capture = trace.id,
                         display = display_id,
@@ -373,6 +394,7 @@ impl CaptureSession {
                     tracing::debug!(
                         capture = trace.id,
                         display = display_id,
+                        retries = self.retries,
                         vello_us = times.vello,
                         acquire_us = times.acquire,
                         encode_us = times.encode,

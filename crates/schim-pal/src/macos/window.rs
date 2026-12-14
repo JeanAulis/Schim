@@ -410,6 +410,62 @@ impl RecordingFrame {
     }
 }
 
+/// Translate AppKit's bottom-left coordinates to the CG desktop coordinate space.
+pub fn pointer_display(topology: &schim_core::MonitorTopology) -> Option<schim_core::DisplayId> {
+    let point = objc2_app_kit::NSEvent::mouseLocation();
+    let primary = topology.primary_monitor()?;
+    topology
+        .monitor_at_logical_point(schim_core::LogicalPoint::new(
+            point.x,
+            primary.logical_rect.height - point.y,
+        ))
+        .map(|m| m.id)
+}
+
+/// Main-thread only. The original tagged CGImage is retained by Core Animation
+/// until Metal takes over, without allocating a second CPU RGBA buffer.
+pub struct FreezeLayer(Retained<objc2_quartz_core::CALayer>, MainThreadMarker);
+
+impl FreezeLayer {
+    pub fn show(
+        window: &impl HasWindowHandle,
+        preview: &crate::CapturePreview,
+    ) -> Result<Self, PalError> {
+        use objc2_quartz_core::{CALayer, CATransaction};
+        let (view, win) = appkit_view_and_window(window)?;
+        let marker = MainThreadMarker::new().unwrap();
+        view.setWantsLayer(true);
+        let parent = view
+            .layer()
+            .ok_or_else(|| PalError::WindowFailed("missing overlay layer".into()))?;
+        let layer = CALayer::new();
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        layer.setFrame(parent.bounds());
+        layer.setContentsScale(win.backingScaleFactor());
+        layer.setZPosition(1.0);
+        // CALayer.contents explicitly accepts CGImageRef. The layer retains it.
+        unsafe {
+            layer.setContents(Some(
+                &*std::ptr::from_ref(&*preview.image).cast::<objc2::runtime::AnyObject>(),
+            ));
+        }
+        parent.addSublayer(&layer);
+        CATransaction::commit();
+        CATransaction::flush();
+        Ok(Self(layer, marker))
+    }
+}
+impl Drop for FreezeLayer {
+    fn drop(&mut self) {
+        use objc2_quartz_core::CATransaction;
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.0.removeFromSuperlayer();
+        CATransaction::commit();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

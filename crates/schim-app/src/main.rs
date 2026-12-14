@@ -119,6 +119,7 @@ impl CaptureOutput {
 #[derive(Debug)]
 enum AppUserEvent {
     Action(SystemAction, Instant),
+    Preview(u64, Instant, schim_pal::CapturePreview),
     Captured(u64, Instant, Result<CaptureSnapshot, PalError>),
     TickRecordingHud,
     OutputReady {
@@ -197,6 +198,8 @@ struct PendingCapture {
     id: u64,
     started: Instant,
     intent: CaptureIntent,
+    previews: HashMap<WindowId, schim_pal::platform::FreezeLayer>,
+    priority: Option<schim_core::DisplayId>,
     overlays: Vec<(schim_core::MonitorInfo, Arc<Window>)>,
     input: Vec<(WindowId, WindowEvent)>,
 }
@@ -377,11 +380,15 @@ impl SchimApp {
                 return;
             }
         };
+        let priority = schim_pal::platform::pointer_display(&topology);
+
         let enumerated = trace.elapsed_us();
         // Install the actual selection windows before GPU setup or pixel acquisition.
         let mut overlays = Vec::new();
         let mut excluded = Vec::new();
-        for monitor in &topology.monitors {
+        let mut order: Vec<_> = topology.monitors.iter().collect();
+        order.sort_by_key(|m| Some(m.id) != priority);
+        for monitor in order {
             let attrs = Window::default_attributes()
                 .with_title("Schim Capture Overlay")
                 .with_decorations(false)
@@ -418,6 +425,14 @@ impl SchimApp {
                 }
             }
             window.set_cursor(winit::window::CursorIcon::Crosshair);
+            if priority == Some(monitor.id) {
+                tracing::debug!(
+                    capture = id,
+                    display = monitor.id.0,
+                    us = trace.elapsed_us(),
+                    "capture pointer window ordered"
+                );
+            }
             overlays.push((monitor.clone(), window));
         }
         if overlays.is_empty() {
@@ -441,6 +456,17 @@ impl SchimApp {
             && self.whats_new_win.is_none()
             && self.recording.is_none()
             && self.scroll_capture.is_none();
+        tracing::debug!(
+            capture = id,
+            priority = ?priority.map(|d| d.0),
+            pins = self.pins.len(),
+            settings = self.settings_win.is_some(),
+            whats_new = self.whats_new_win.is_some(),
+            recording = self.recording.is_some(),
+            scroll = self.scroll_capture.is_some(),
+            exclude_app,
+            "capture exclusion policy"
+        );
         let capturer = Arc::clone(&self.capturer);
         let worker = std::thread::Builder::new()
             .name("schim-capture".into())
@@ -448,8 +474,21 @@ impl SchimApp {
                 let worker_start = trace.elapsed_us();
                 let windows = capturer.window_hierarchy().unwrap_or_default();
                 let hierarchy = trace.elapsed_us();
+                let preview = |frame| {
+                    let _ = proxy.send_event(AppUserEvent::Preview(id, Instant::now(), frame));
+                };
+                let feedback = schim_pal::CaptureFeedback {
+                    priority,
+                    preview: &preview,
+                };
                 let result = capturer
-                    .capture_behind_overlays(&topology, &excluded, exclude_app, trace)
+                    .capture_behind_overlays(
+                        &topology,
+                        &excluded,
+                        exclude_app,
+                        trace,
+                        Some(&feedback),
+                    )
                     .map(|frames| CaptureSnapshot { frames, windows });
                 tracing::info!(
                     capture = id,
@@ -496,6 +535,8 @@ impl SchimApp {
             started,
             intent,
             overlays,
+            priority,
+            previews: HashMap::new(),
             input: Vec::new(),
         });
     }
@@ -526,12 +567,14 @@ impl SchimApp {
             started,
             intent,
             overlays,
+            mut previews,
             input,
             ..
         } = pending;
         let trace = schim_pal::CaptureTrace { id, started };
         logging::capture_memory(id, "frames_ready");
         let setup = trace.elapsed_us();
+
         for (monitor, window) in overlays {
             let Some(item) = frames.iter().find(|f| f.display_id == monitor.id) else {
                 continue;
@@ -558,6 +601,7 @@ impl SchimApp {
             ) {
                 Ok(session) => {
                     let wid = window.id();
+                    let session = session.with_preview(previews.remove(&wid));
                     window.request_redraw();
                     self.capture_sessions.insert(wid, session);
                 }
@@ -1441,6 +1485,14 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         };
         for session in self.capture_sessions.values_mut() {
             handle(session.poll_tooltip(now), &session.window);
+            if let Some(at) = session.next_retry {
+                if now >= at {
+                    session.next_retry = None;
+                    session.window.request_redraw();
+                } else {
+                    handle(TooltipPoll::At(at), &session.window);
+                }
+            }
         }
         for pin in self.pins.values_mut() {
             handle(pin.poll_tooltip(now), &pin.window);
@@ -1492,6 +1544,39 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.complete_shutdown(event_loop);
             }
             _ if self.shutdown.is_some() => {}
+            AppUserEvent::Preview(id, sent, frame) => {
+                if let Some(pending) = self.pending_capture.as_mut().filter(|p| p.id == id)
+                    && let Some((_, window)) =
+                        pending.overlays.iter().find(|(m, _)| m.id == frame.display)
+                {
+                    let trace = schim_pal::CaptureTrace {
+                        id,
+                        started: pending.started,
+                    };
+                    let start = trace.elapsed_us();
+                    let queue = sent.elapsed().as_micros();
+                    match schim_pal::platform::FreezeLayer::show(&**window, &frame) {
+                        Ok(layer) => {
+                            pending.previews.insert(window.id(), layer);
+                            let done = trace.elapsed_us();
+                            tracing::info!(
+                                capture = id,
+                                display = frame.display.0,
+                                priority = pending.priority == Some(frame.display),
+                                callback_at_us = frame.callback_us,
+                                event_queue_us = queue,
+                                layer_us = done - start,
+                                elapsed_us = done,
+                                "capture freeze submitted"
+                            );
+                            logging::capture_memory(id, "preview");
+                        }
+                        Err(e) => {
+                            tracing::warn!(capture=id,display=frame.display.0,error=%e,"capture preview unavailable")
+                        }
+                    }
+                }
+            }
             AppUserEvent::Captured(id, sent, result) => {
                 self.finish_capture(event_loop, id, sent, result)
             }
@@ -1620,6 +1705,14 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.capturer = default_capturer().into();
                 self.release_gpu_memory_if_idle();
             } else {
+                if let WindowEvent::MouseInput { state, .. } = &event {
+                    tracing::debug!(
+                        capture = pending.id,
+                        us = pending.started.elapsed().as_micros(),
+                        ?state,
+                        "capture buffered mouse button"
+                    );
+                }
                 pending.buffer(window_id, event);
             }
             return;
@@ -2402,6 +2495,8 @@ mod capture_start_tests {
             id: 2,
             started: Instant::now(),
             intent: CaptureIntent::Standard,
+            priority: None,
+            previews: HashMap::new(),
             overlays: Vec::new(),
             input: Vec::new(),
         }

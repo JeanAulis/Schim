@@ -29,7 +29,10 @@ use schim_core::{
 };
 
 use crate::macos::permissions;
-use crate::{CaptureTrace, CapturedDisplayFrame, PalError, RegionCapturer, ScreenCapturer};
+use crate::{
+    CaptureFeedback, CapturePreview, CaptureTrace, CapturedDisplayFrame, PalError, RegionCapturer,
+    ScreenCapturer,
+};
 
 #[derive(Default)]
 pub struct MacScreenCapturer {
@@ -88,6 +91,7 @@ impl ScreenCapturer for MacScreenCapturer {
                 id: 0,
                 started: Instant::now(),
             },
+            None,
         )
     }
 
@@ -97,10 +101,19 @@ impl ScreenCapturer for MacScreenCapturer {
         window_ids: &[u32],
         exclude_app: bool,
         trace: CaptureTrace,
+        feedback: Option<&CaptureFeedback<'_>>,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         // Take ownership briefly under the lock; never wait on SCK with the lock held.
         let previous = self.cache.lock().unwrap_or_else(|e| e.into_inner()).take();
         let mut allow_reuse = exclude_app;
+        let reason = match &previous {
+            _ if !exclude_app => "other_windows",
+            None => "empty",
+            Some(b) if b.topology.monitors != topology.monitors => "topology",
+            Some(b) if !b.is_current(topology) => "expired",
+            Some(_) => "hit",
+        };
+        tracing::debug!(capture = trace.id, reason, "capture filter lookup");
         if let Some(mut batch) = previous.filter(|batch| exclude_app && batch.is_current(topology))
         {
             tracing::debug!(
@@ -113,7 +126,7 @@ impl ScreenCapturer for MacScreenCapturer {
                 exclude_app = true,
                 "capture content"
             );
-            match batch.capture(trace) {
+            match batch.capture(trace, feedback) {
                 Ok(frames) => {
                     *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(batch);
                     return Ok(frames);
@@ -127,12 +140,12 @@ impl ScreenCapturer for MacScreenCapturer {
 
         let (mut batch, reusable) =
             DisplayBatch::prepare(topology, window_ids, allow_reuse, trace)?;
-        let frames = match batch.capture(trace) {
+        let frames = match batch.capture(trace, feedback) {
             Err(e) if reusable => {
                 tracing::warn!(capture = trace.id, error = %e, "retrying capture with per-window exclusions");
                 return DisplayBatch::prepare(topology, window_ids, false, trace)?
                     .0
-                    .capture(trace);
+                    .capture(trace, feedback);
             }
             result => result?,
         };
@@ -163,14 +176,25 @@ impl DisplayBatch {
         trace: CaptureTrace,
     ) -> Result<(Self, bool), PalError> {
         let begin = trace.elapsed_us();
-        let content = fetch_shareable_content()?;
+        // Accessory apps can be absent from the on-screen-only list while the
+        // overlay is still being ordered. Include offscreen owners on cache fill.
+        let content = fetch_content(!exclude_app)?;
         let fetched = trace.elapsed_us();
         let sc_displays = unsafe { content.displays() };
+        let mut owner_source = "none";
         let own_app = if exclude_app {
             let apps = unsafe { content.applications() };
             (0..apps.count())
                 .map(|i| apps.objectAtIndex(i))
                 .find(|app| unsafe { app.processID() } == std::process::id() as i32)
+                .inspect(|_| owner_source = "applications")
+                .or_else(|| {
+                    let windows = unsafe { content.windows() };
+                    (0..windows.count())
+                        .filter_map(|i| unsafe { windows.objectAtIndex(i).owningApplication() })
+                        .find(|app| unsafe { app.processID() } == std::process::id() as i32)
+                        .inspect(|_| owner_source = "window")
+                })
                 .map(|app| NSArray::from_retained_slice(&[app]))
         } else {
             None
@@ -253,6 +277,8 @@ impl DisplayBatch {
             displays = targets.len(),
             excluded = excluded.count(),
             cache_hit = false,
+            requested_app = exclude_app,
+            owner_source,
             exclude_app = own_app.is_some(),
             reusable,
             "capture content"
@@ -272,7 +298,16 @@ impl DisplayBatch {
         ))
     }
 
-    fn capture(&mut self, trace: CaptureTrace) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+    fn capture(
+        &mut self,
+        trace: CaptureTrace,
+        feedback: Option<&CaptureFeedback<'_>>,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        if let Some(id) = feedback.and_then(|f| f.priority)
+            && let Some(index) = self.targets.iter().position(|(d, _)| *d == id)
+        {
+            self.targets.swap(0, index);
+        }
         let mut frames = Vec::with_capacity(self.targets.len());
         for pair in self.targets.chunks_mut(2) {
             // Only overlap conversions for a bounded pair. Larger displays still
@@ -291,6 +326,7 @@ impl DisplayBatch {
                                 request_display_image(target, trace),
                                 trace,
                                 true,
+                                feedback,
                             )
                         })
                         .map_err(|e| PalError::CaptureFailed(e.to_string()))?;
@@ -301,6 +337,7 @@ impl DisplayBatch {
                         request_display_image(target, trace),
                         trace,
                         true,
+                        feedback,
                     );
                     let second = task
                         .join()
@@ -321,7 +358,7 @@ impl DisplayBatch {
                     })
                     .collect();
                 for (id, scale, request) in requests {
-                    frames.push(finish_image(id, scale, request, trace, false)?);
+                    frames.push(finish_image(id, scale, request, trace, false, feedback)?);
                 }
             }
         }
@@ -344,6 +381,7 @@ fn finish_image(
     request: ImageRequest,
     trace: CaptureTrace,
     parallel: bool,
+    feedback: Option<&CaptureFeedback<'_>>,
 ) -> Result<CapturedDisplayFrame, PalError> {
     let wait_start = trace.elapsed_us();
     let (image, callback) = request
@@ -354,8 +392,28 @@ fn finish_image(
         })?
         .map_err(PalError::CaptureFailed)?;
     let received = trace.elapsed_us();
+    if let Some(f) = feedback {
+        (f.preview)(CapturePreview {
+            display: display_id,
+            callback_us: callback,
+            image: image.clone(),
+        });
+    }
+    let conversion = trace.elapsed_us();
     let (frame, pixels) = convert_image(&image, scale)?;
     let done = trace.elapsed_us();
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        let color_space = CGImage::color_space(Some(&image))
+            .and_then(|space| CGColorSpace::name(Some(&space)))
+            .map(|name| name.to_string());
+        tracing::debug!(
+            capture = trace.id,
+            display = display_id.0,
+            ?color_space,
+            bits = CGImage::bits_per_component(Some(&image)),
+            "capture source format"
+        );
+    }
     drop(image);
     // Callback latency overlaps sibling displays. Only wait_us blocks this worker.
     tracing::debug!(
@@ -376,11 +434,12 @@ fn finish_image(
         parallel,
         width = frame.width,
         height = frame.height,
-        start_us = received,
+        start_us = conversion,
+        preview_dispatch_us = conversion - received,
         bitmap_us = pixels.bitmap,
         draw_us = pixels.draw,
         alpha_us = pixels.alpha,
-        total_us = done - received,
+        total_us = done - conversion,
         "capture rgba"
     );
     Ok(CapturedDisplayFrame {
@@ -657,6 +716,10 @@ pub fn enumerate_onscreen_windows() -> Result<Vec<WindowRectInfo>, PalError> {
 }
 
 pub(crate) fn fetch_shareable_content() -> Result<Retained<SCShareableContent>, PalError> {
+    fetch_content(true)
+}
+
+fn fetch_content(onscreen: bool) -> Result<Retained<SCShareableContent>, PalError> {
     let (tx, rx) = mpsc::channel::<Result<Retained<SCShareableContent>, String>>();
     let block = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
         if !err.is_null() {
@@ -682,7 +745,7 @@ pub(crate) fn fetch_shareable_content() -> Result<Retained<SCShareableContent>, 
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
             false,
-            true,
+            onscreen,
             &block,
         );
     }
@@ -951,6 +1014,48 @@ mod tests {
         let image = CGBitmapContextCreateImage(Some(&ctx)).unwrap();
         drop(ctx);
         image
+    }
+
+    #[test]
+    fn preview_precedes_frame_delivery_and_keeps_original_image() {
+        use std::sync::Mutex;
+        let color =
+            CGColorSpace::with_name(Some(unsafe { objc2_core_graphics::kCGColorSpaceDisplayP3 }))
+                .unwrap();
+        let image = pattern(513, 257, &color, false);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok((image.clone(), 0))).unwrap();
+        let retained = Mutex::new(None);
+        let display = DisplayId(9);
+        let frame = finish_image(
+            display,
+            2.0,
+            ImageRequest {
+                begin: 0,
+                sent: 0,
+                returned: 0,
+                rx,
+            },
+            CaptureTrace {
+                id: 1,
+                started: Instant::now(),
+            },
+            false,
+            Some(&CaptureFeedback {
+                priority: Some(display),
+                preview: &|preview| {
+                    assert_eq!(preview.display, display);
+                    *retained.lock().unwrap() = Some(preview.image);
+                },
+            }),
+        )
+        .unwrap();
+        let preview = retained.into_inner().unwrap().unwrap();
+        assert!(std::ptr::eq(&*preview, &*image));
+        assert_eq!(
+            frame.frame.data,
+            draw_rgba(&preview, 2.0, false).unwrap().0.data
+        );
     }
 
     #[test]

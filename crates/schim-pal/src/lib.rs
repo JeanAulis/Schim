@@ -59,6 +59,20 @@ impl CaptureTrace {
     }
 }
 
+/// An immutable snapshot for native display before editor pixels are ready.
+#[derive(Debug)]
+pub struct CapturePreview {
+    pub display: DisplayId,
+    pub callback_us: u64,
+    #[cfg(target_os = "macos")]
+    pub image: objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>,
+}
+
+pub struct CaptureFeedback<'a> {
+    pub priority: Option<DisplayId>,
+    pub preview: &'a (dyn Fn(CapturePreview) + Sync),
+}
+
 /// Cross-platform screen capture & window geometry inspection contract.
 pub trait ScreenCapturer: Send + Sync {
     fn displays(&self) -> Result<MonitorTopology, PalError>;
@@ -78,6 +92,7 @@ pub trait ScreenCapturer: Send + Sync {
         _window_ids: &[u32],
         _exclude_app: bool,
         _trace: CaptureTrace,
+        _feedback: Option<&CaptureFeedback<'_>>,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         self.capture_displays(topology)
     }

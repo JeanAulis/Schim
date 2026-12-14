@@ -44,7 +44,25 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use crate::macos::window::show_capture_input_window;
+pub use crate::macos::window::{FreezeLayer, pointer_display, show_capture_input_window};
+
+#[cfg(not(target_os = "macos"))]
+pub fn pointer_display(_: &schim_core::MonitorTopology) -> Option<DisplayId> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct FreezeLayer;
+
+#[cfg(not(target_os = "macos"))]
+impl FreezeLayer {
+    pub fn show(
+        _: &impl raw_window_handle::HasWindowHandle,
+        _: &crate::CapturePreview,
+    ) -> Result<Self, PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn show_capture_input_window(

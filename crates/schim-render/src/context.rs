@@ -746,8 +746,15 @@ impl GpuContext {
                 match win_surface.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(frame)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                    wgpu::CurrentSurfaceTexture::Timeout
-                    | wgpu::CurrentSurfaceTexture::Occluded => return Ok(false),
+                    reason @ (wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded) => {
+                        tracing::debug!(
+                            ?reason,
+                            acquire_us = elapsed() - vello,
+                            "surface unavailable after reconfigure"
+                        );
+                        return Ok(false);
+                    }
                     other => {
                         return Err(RenderError::Surface(format!(
                             "surface acquire failed after reconfigure: {other:?}"
@@ -755,8 +762,13 @@ impl GpuContext {
                     }
                 }
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                tracing::debug!("surface not ready (timeout or occluded); frame skipped");
+            reason @ (wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded) => {
+                tracing::debug!(
+                    ?reason,
+                    acquire_us = elapsed() - vello,
+                    "surface not ready; frame skipped"
+                );
                 return Ok(false);
             }
             other => {
