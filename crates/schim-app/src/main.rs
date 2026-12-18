@@ -2176,6 +2176,9 @@ mod output_tests {
         fn copy_text(&self, text: &str) -> Result<(), PalError> {
             self.copy_png_bytes(text.as_bytes())
         }
+        fn copy_file_url(&self, path: &std::path::Path) -> Result<(), PalError> {
+            self.copy_png_bytes(path.to_string_lossy().as_bytes())
+        }
         fn copy_png_bytes(&self, bytes: &[u8]) -> Result<(), PalError> {
             *self.0.lock().unwrap() = bytes.to_vec();
             Ok(())

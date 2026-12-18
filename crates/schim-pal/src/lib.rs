@@ -8,7 +8,7 @@ pub mod stubs;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use schim_core::{DisplayId, LogicalRect, MonitorTopology, OcrDocument, RgbaFrame, WindowRectInfo};
@@ -75,6 +75,7 @@ pub trait ClipboardProvider: Send + Sync {
         None
     }
     fn copy_text(&self, text: &str) -> Result<(), PalError>;
+    fn copy_file_url(&self, path: &Path) -> Result<(), PalError>;
     fn copy_png_bytes(&self, png_bytes: &[u8]) -> Result<(), PalError>;
     fn copy_rgba_frame(&self, frame: &RgbaFrame) -> Result<(), PalError>;
 }

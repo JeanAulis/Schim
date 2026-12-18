@@ -63,6 +63,10 @@ impl ClipboardProvider for StubPlatform {
         Err(PalError::UnsupportedPlatform)
     }
 
+    fn copy_file_url(&self, _path: &Path) -> Result<(), PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+
     fn copy_png_bytes(&self, _png_bytes: &[u8]) -> Result<(), PalError> {
         Err(PalError::UnsupportedPlatform)
     }
