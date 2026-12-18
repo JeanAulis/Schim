@@ -536,6 +536,8 @@ catalog! {
     // ── Scrolling / Long Screenshot HUD ─────────────────────────────────────
     scroll_hud_status => { zh: "{}×{} px · {} 帧", en: "{}×{} px · {} frames" },
     scroll_hud_hint => { zh: "请向下滚动选区内容…", en: "Scroll down inside frame…" },
+    scroll_hud_limit => { zh: "已达长截图上限，请保存或复制", en: "Limit reached — save or copy" },
+    scroll_hud_interrupted => { zh: "长截图采集中断，请重试", en: "Capture interrupted — retry" },
     scroll_hud_nomatch => { zh: "滚动过快，请慢一点", en: "Too fast — scroll slower" },
     scroll_hud_save => { zh: "保存", en: "Save" },
     scroll_hud_save_as => { zh: "另存为…", en: "Save As…" },

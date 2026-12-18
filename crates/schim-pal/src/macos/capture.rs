@@ -293,6 +293,14 @@ impl RegionCapturer for MacRegionCapturer {
             }
 
             let crop = clamp_crop_to_image(self.crop_rect, self.display_phys, (img_w, img_h));
+            if (crop.width, crop.height) != self.dimensions() {
+                return Err(PalError::CaptureFailed(format!(
+                    "scroll crop dimensions changed from {:?} to {}x{}",
+                    self.dimensions(),
+                    crop.width,
+                    crop.height
+                )));
+            }
             let cg_crop = CGRect::new(
                 CGPoint::new(f64::from(crop.x), f64::from(crop.y)),
                 CGSize::new(f64::from(crop.width), f64::from(crop.height)),

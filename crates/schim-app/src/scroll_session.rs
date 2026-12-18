@@ -27,7 +27,8 @@ use schim_pal::platform::{
 };
 use schim_render::{
     BaseDraw, BaseLayer, GpuContext, Scene, ScrollHudButtonKind, ScrollHudLayout, ScrollHudView,
-    TextEngine, WindowSurface, draw_scroll_capture_hud, encode_jpeg_rgb_to_writer_ex, peniko,
+    ScrollWarning, TextEngine, WindowSurface, draw_scroll_capture_hud,
+    encode_jpeg_rgb_to_writer_ex, peniko,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton};
@@ -220,7 +221,7 @@ pub struct ScrollCaptureSession {
     stitched_width: u32,
     stitched_height: Arc<AtomicU32>,
     frame_count: Arc<AtomicU32>,
-    warning_too_fast: Arc<AtomicBool>,
+    warning: Arc<Mutex<Option<ScrollWarning>>>,
     preview_layer: Option<BaseLayer>,
     pending_preview: Arc<Mutex<Option<schim_core::RgbaFrame>>>,
     stop_flag: Arc<AtomicBool>,
@@ -252,7 +253,7 @@ impl ScrollCaptureSession {
         let pending_preview = Arc::new(Mutex::new(None));
         let stitched_height = Arc::new(AtomicU32::new(phys_h));
         let frame_count = Arc::new(AtomicU32::new(0));
-        let warning_too_fast = Arc::new(AtomicBool::new(false));
+        let warning = Arc::new(Mutex::new(None));
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let global_region = LogicalRect::new(
@@ -312,7 +313,7 @@ impl ScrollCaptureSession {
         let preview_slot = Arc::clone(&pending_preview);
         let height_c = Arc::clone(&stitched_height);
         let count_c = Arc::clone(&frame_count);
-        let warn_c = Arc::clone(&warning_too_fast);
+        let warn_c = Arc::clone(&warning);
         let stop_c = Arc::clone(&stop_flag);
 
         let worker = thread::spawn(move || {
@@ -322,8 +323,23 @@ impl ScrollCaptureSession {
             thread::park_timeout(Duration::from_millis(80));
             while !stop_c.load(Ordering::SeqCst) {
                 let tick = Instant::now();
-                if let Ok(frame) = capturer.capture_frame()
-                    && let Ok(outcome) = stitcher.push_frame(frame)
+                let result = capturer
+                    .capture_frame()
+                    .map_err(|e| format!("capture: {e}"))
+                    .and_then(|frame| {
+                        stitcher
+                            .push_frame(frame)
+                            .map_err(|e| format!("stitch: {e}"))
+                    });
+                let outcome = match result {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        tracing::warn!(%error, "scroll capture interrupted");
+                        *warn_c.lock().unwrap() = Some(ScrollWarning::Interrupted);
+                        on_update();
+                        break;
+                    }
+                };
                 {
                     cadence.update(outcome);
                     let changed = match outcome {
@@ -336,12 +352,15 @@ impl ScrollCaptureSession {
                                 *preview_slot.lock().unwrap() = snapshot;
                                 published_revision = revision;
                             }
-                            warn_c.store(false, Ordering::Relaxed);
+                            *warn_c.lock().unwrap() = None;
                             true
                         }
-                        StitchOutcome::NoMatch => !warn_c.swap(true, Ordering::Relaxed),
+                        StitchOutcome::NoMatch => {
+                            warn_c.lock().unwrap().replace(ScrollWarning::TooFast)
+                                != Some(ScrollWarning::TooFast)
+                        }
                         StitchOutcome::MaxHeightReached | StitchOutcome::MemoryLimitReached => {
-                            warn_c.store(false, Ordering::Relaxed);
+                            *warn_c.lock().unwrap() = Some(ScrollWarning::Limit);
                             on_update();
                             break;
                         }
@@ -376,7 +395,7 @@ impl ScrollCaptureSession {
             stitched_width: phys_w,
             stitched_height,
             frame_count,
-            warning_too_fast,
+            warning,
             preview_layer: None,
             pending_preview,
             stop_flag,
@@ -399,9 +418,9 @@ impl ScrollCaptureSession {
             self.preview_layer = Some(BaseLayer::from_frame(gpu, &frame));
         }
 
-        let warning = self.warning_too_fast.load(Ordering::Relaxed);
+        let warning = *self.warning.lock().unwrap();
         if let Some(overlay) = &self.frame_overlay {
-            overlay.set_warning(warning);
+            overlay.set_warning(warning.is_some());
         }
 
         let (display_w, display_h) = self.scroll_quality.scaled_dimensions(
@@ -418,7 +437,7 @@ impl ScrollCaptureSession {
                 .preview_layer
                 .as_ref()
                 .map(|layer| layer.width() as f32 / layer.height() as f32),
-            warning_too_fast: warning,
+            warning,
         };
         self.hud_layout = draw_scroll_capture_hud(&mut self.scene, &view, text_engine);
 

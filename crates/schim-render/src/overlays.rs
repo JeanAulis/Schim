@@ -578,6 +578,13 @@ impl ScrollHudLayout {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScrollWarning {
+    TooFast,
+    Limit,
+    Interrupted,
+}
+
 pub struct ScrollHudView {
     pub viewport_logical: (f32, f32),
     pub scale_factor: f32,
@@ -585,7 +592,7 @@ pub struct ScrollHudView {
     pub stitched_height: u32,
     pub frame_count: u32,
     pub preview_aspect: Option<f32>,
-    pub warning_too_fast: bool,
+    pub warning: Option<ScrollWarning>,
 }
 
 /// Renders the compact floating side panel shown while manually scrolling for a long screenshot:
@@ -665,7 +672,7 @@ pub fn draw_scroll_capture_hud(
         &preview_border,
     );
 
-    let dot_color = if view.warning_too_fast {
+    let dot_color = if view.warning.is_some() {
         Color::from_rgba8(245, 158, 11, 255)
     } else {
         Color::from_rgba8(34, 197, 94, 255)
@@ -674,8 +681,13 @@ pub fn draw_scroll_capture_hud(
     scene.fill(Fill::NonZero, ui_to_phys, dot_color, None, &dot);
 
     let t = i18n::t();
-    let status = if view.warning_too_fast {
-        t.scroll_hud_nomatch.to_string()
+    let status = if let Some(warning) = view.warning {
+        match warning {
+            ScrollWarning::TooFast => t.scroll_hud_nomatch,
+            ScrollWarning::Limit => t.scroll_hud_limit,
+            ScrollWarning::Interrupted => t.scroll_hud_interrupted,
+        }
+        .to_string()
     } else if view.frame_count <= 1 {
         t.scroll_hud_hint.to_string()
     } else {
@@ -688,7 +700,7 @@ pub fn draw_scroll_capture_hud(
             ],
         )
     };
-    let status_color = if view.warning_too_fast {
+    let status_color = if view.warning.is_some() {
         ColorRgba::rgb(251, 191, 36)
     } else {
         ColorRgba::WHITE
@@ -780,9 +792,20 @@ mod tests {
             stitched_height: 2400,
             frame_count: 6,
             preview_aspect: Some(0.5),
-            warning_too_fast: false,
+            warning: None,
         };
         let layout = draw_scroll_capture_hud(&mut scene, &view, &mut text_engine);
+        for warning in [ScrollWarning::Limit, ScrollWarning::Interrupted] {
+            let warned = draw_scroll_capture_hud(
+                &mut scene,
+                &ScrollHudView {
+                    warning: Some(warning),
+                    ..view
+                },
+                &mut text_engine,
+            );
+            assert_eq!(warned.buttons, layout.buttons);
+        }
         assert_eq!(layout.buttons.len(), 4);
         for kind in [
             ScrollHudButtonKind::Save,
