@@ -842,11 +842,13 @@ impl SettingsWindow {
             return SettingsOutcome::None;
         }
 
-        if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape))
-            && self.pending_confirmation.is_some()
-        {
-            self.dismiss_confirmation();
-            return SettingsOutcome::Redraw;
+        match modal_key_action(self.pending_confirmation.is_some(), event.physical_key) {
+            ModalKeyAction::Dismiss => {
+                self.dismiss_confirmation();
+                return SettingsOutcome::Redraw;
+            }
+            ModalKeyAction::Swallow => return SettingsOutcome::None,
+            ModalKeyAction::PassThrough => {}
         }
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
@@ -1422,14 +1424,48 @@ fn retention_display_label(retention: AutoSaveRetention) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModalKeyAction {
+    PassThrough,
+    Dismiss,
+    Swallow,
+}
+
+/// While a confirmation modal is open, only `Escape` dismisses it; every other key (including
+/// `Cmd+1..5` category switches and `Cmd+W`) is swallowed so modal isolation is preserved.
+fn modal_key_action(has_pending_confirmation: bool, physical_key: PhysicalKey) -> ModalKeyAction {
+    if !has_pending_confirmation {
+        return ModalKeyAction::PassThrough;
+    }
+    if matches!(physical_key, PhysicalKey::Code(KeyCode::Escape)) {
+        ModalKeyAction::Dismiss
+    } else {
+        ModalKeyAction::Swallow
+    }
+}
+
+/// Truncates an overly long filename in the middle so a single preview bullet stays on one line.
+fn truncate_preview_filename(name: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max_chars || max_chars < 8 {
+        return name.to_string();
+    }
+    let tail_len = (max_chars / 3).max(6);
+    let head_len = max_chars.saturating_sub(tail_len + 1);
+    let head: String = chars[..head_len].iter().collect();
+    let tail: String = chars[chars.len() - tail_len..].iter().collect();
+    format!("{head}…{tail}")
+}
+
 /// Formats up to 4 candidate filenames for the danger confirmation modal so it stays compact
 /// even at the minimum window height.
 fn format_candidate_preview(entries: &[AutoSaveEntry]) -> String {
     const MAX_SHOWN: usize = 4;
+    const MAX_NAME_CHARS: usize = 44;
     let mut lines = String::new();
     for entry in entries.iter().take(MAX_SHOWN) {
         lines.push_str("• ");
-        lines.push_str(&entry.file_name);
+        lines.push_str(&truncate_preview_filename(&entry.file_name, MAX_NAME_CHARS));
         lines.push('\n');
     }
     if entries.len() > MAX_SHOWN {
@@ -1597,5 +1633,48 @@ mod tests {
         assert_eq!(cfg.auto_save.retention, AutoSaveRetention::ThirtyDays);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn modal_key_action_blocks_all_non_escape_keys_including_category_shortcuts() {
+        assert_eq!(
+            modal_key_action(true, PhysicalKey::Code(KeyCode::Escape)),
+            ModalKeyAction::Dismiss
+        );
+        for blocked in [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::KeyW,
+            KeyCode::Enter,
+        ] {
+            assert_eq!(
+                modal_key_action(true, PhysicalKey::Code(blocked)),
+                ModalKeyAction::Swallow,
+                "expected {blocked:?} to be swallowed while confirmation modal is open"
+            );
+        }
+        assert_eq!(
+            modal_key_action(false, PhysicalKey::Code(KeyCode::Digit2)),
+            ModalKeyAction::PassThrough
+        );
+    }
+
+    #[test]
+    fn candidate_preview_truncates_very_long_filenames_with_ellipsis() {
+        let long_name = format!("Schim_auto_capture_20261201_100000_{}.png", "x".repeat(60));
+        let entry = AutoSaveEntry {
+            path: std::path::PathBuf::from(format!("/tmp/{long_name}")),
+            file_name: long_name.clone(),
+            size_bytes: 256,
+            modified: None,
+        };
+        let preview = format_candidate_preview(&[entry]);
+        let line = preview.lines().next().unwrap();
+        assert!(line.contains('…'));
+        assert!(line.ends_with(".png"));
+        assert!(line.chars().count() <= 48);
     }
 }

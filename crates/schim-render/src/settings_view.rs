@@ -737,12 +737,13 @@ pub fn draw_settings_panel(
         );
         let w = (vw - 48.).min(440.);
         let style = TextStyle::new(14., WEIGHT_REGULAR, pal.text_primary);
-        let h = 124.
-            + text_engine
-                .measure_styled_text(detail, style, Some(w - 48.))
-                .1;
+        let measured_detail_h = text_engine
+            .measure_styled_text(detail, style, Some(w - 48.))
+            .1;
+        let max_modal_h = (vh - 24.).max(180.);
+        let h = (124. + measured_detail_h).min(max_modal_h);
         let x = (vw - w) * 0.5;
-        let y = (vh - h) * 0.5;
+        let y = ((vh - h) * 0.5).max(12.);
         let rect = RectF::new(x, y, w, h);
         layout.buttons.push((ModalPanel, rect));
         scene.fill(
@@ -760,14 +761,24 @@ pub fn draw_settings_panel(
             Some(w - 48.),
             ui_to_phys,
         );
+        let detail_top = y + 54.;
+        let btn_y = y + h - 52.;
+        let detail_clip = RectF::new(
+            x + 24.,
+            detail_top,
+            w - 48.,
+            (btn_y - detail_top - 8.).max(24.),
+        );
+        scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(detail_clip));
         text_engine.draw_styled_text(
             scene,
             detail,
-            PointF::new(x + 24., y + 54.),
+            PointF::new(x + 24., detail_top),
             style,
             Some(w - 48.),
             ui_to_phys,
         );
+        scene.pop_layer();
         let danger = Palette {
             accent_fill: Color::from_rgba8(198, 42, 49, 255),
             accent_fill_hover: Color::from_rgba8(175, 30, 39, 255),
@@ -5927,6 +5938,43 @@ mod tests {
         ] {
             let (_, rect) = modal.buttons.iter().find(|(k, _)| *k == kind).unwrap();
             assert_eq!(modal.hit_test(rect.center()), Some(kind));
+        }
+
+        // At minimum window height with very long multi-line detail, modal clamps within the
+        // viewport so Cancel & Delete buttons remain completely visible and clickable.
+        let huge_detail = format!(
+            "Shortening retention affects 20 files:\n{}\n{}\n{}\n{}\n… and 16 more\nCancel restores previous retention.",
+            "• Schim_auto_capture_20261201_100000_very_long_name_segment_aaaaaa.png",
+            "• Schim_auto_capture_20261201_100001_very_long_name_segment_bbbbbb.png",
+            "• Schim_auto_capture_20261201_100002_very_long_name_segment_cccccc.png",
+            "• Schim_auto_capture_20261201_100003_very_long_name_segment_dddddd.png",
+        );
+        let mut min_modal_values = sample_values(&shortcuts);
+        min_modal_values.pending_confirmation =
+            Some(SettingsButtonKind::ConfirmShortenAutoSaveRetention);
+        min_modal_values.pending_confirmation_detail = Some(&huge_detail);
+        let min_modal_view = SettingsPanelView {
+            viewport_logical: (SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_MIN_HEIGHT),
+            values: min_modal_values,
+            ..view
+        };
+        let min_modal = draw_settings_panel(&mut scene, &min_modal_view, &mut text_engine);
+        for kind in [
+            SettingsButtonKind::ModalPanel,
+            SettingsButtonKind::CancelModal,
+            SettingsButtonKind::ConfirmModal,
+        ] {
+            let (_, rect) = min_modal.buttons.iter().find(|(k, _)| *k == kind).unwrap();
+            assert!(
+                rect.x >= 0.0
+                    && rect.y >= 0.0
+                    && rect.right() <= SETTINGS_WINDOW_MIN_WIDTH
+                    && rect.bottom() <= SETTINGS_WINDOW_MIN_HEIGHT,
+                "modal element {kind:?} escaped minimum viewport: {rect:?}"
+            );
+            if kind != SettingsButtonKind::ModalPanel {
+                assert_eq!(min_modal.hit_test(rect.center()), Some(kind));
+            }
         }
     }
 }

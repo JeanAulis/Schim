@@ -2215,10 +2215,15 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     if let Err(err) = fs::create_dir_all(&dir) {
                         tracing::warn!(dir = %dir.display(), error = %err, "failed to open directory");
                         if let Some(sw) = &mut self.settings_win {
-                            sw.set_status(
-                                i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err]),
-                                true,
-                            );
+                            let msg = if target == DirectoryTarget::AutoSaveDir {
+                                i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err])
+                            } else {
+                                i18n::fill(
+                                    i18n::t().settings_status_open_dir_failed,
+                                    &[&pretty_display_path(&dir), &err],
+                                )
+                            };
+                            sw.set_status(msg, true);
                         }
                     } else {
                         open_file_in_default_app(&dir);

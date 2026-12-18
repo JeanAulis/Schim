@@ -584,6 +584,7 @@ catalog! {
     auto_save_status_cleaned => { zh: "已清理 {} 个自动保存文件（释放 {}）", en: "Cleaned {} auto-saved file(s) (freed {})" },
     auto_save_status_cleaned_partial => { zh: "已清理 {} 个文件（释放 {}），另有 {} 个删除失败，请检查权限", en: "Cleaned {} file(s) (freed {}), {} failed — check permissions" },
     auto_save_status_scan_failed => { zh: "无法检查自动保存目录：{}，请检查路径与权限", en: "Couldn't scan auto-save folder: {}. Check path and permissions" },
+    settings_status_open_dir_failed => { zh: "无法打开目录（{}）：{}", en: "Couldn't open folder ({}): {}" },
     auto_save_alert_title => { zh: "自动保存提示", en: "Auto-Save Notice" },
     auto_save_fallback_notice => { zh: "自动保存目录 {} 不可用（{}），已安全回退保存到 {}", en: "Auto-save folder {} was unavailable ({}); saved to fallback folder {}" },
     auto_save_failed_notice => { zh: "自动保存截图失败（{}）：{}", en: "Auto-save failed ({}): {}" },
