@@ -392,6 +392,112 @@ impl RecordingFrame {
     }
 }
 
+/// Lightweight, zero-GPU-swapchain native AppKit HUD pill for transient status feedback
+/// (e.g. toggling screenshot cursor via global shortcut). Click-through, non-activating,
+/// and hidden from OS capture/recording via `NSWindowSharingType::None`.
+pub struct MacStatusToast {
+    window: Retained<NSWindow>,
+}
+
+impl MacStatusToast {
+    pub fn show(message: &str) -> Result<Self, PalError> {
+        use objc2_app_kit::{NSEvent, NSFont, NSScreen, NSTextAlignment, NSTextView};
+
+        let mtm = MainThreadMarker::new().ok_or_else(|| {
+            PalError::WindowFailed("status toast must be created on main thread".into())
+        })?;
+
+        let est_text_w: f64 = message
+            .chars()
+            .map(|c| if c.is_ascii() { 7.8 } else { 13.8 })
+            .sum();
+        let pill_w = (est_text_w + 36.0).clamp(180.0, 420.0);
+        let pill_h = 36.0;
+
+        let mouse = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let target_screen = (0..screens.count())
+            .map(|i| screens.objectAtIndex(i))
+            .find(|s| {
+                let f = s.frame();
+                mouse.x >= f.origin.x
+                    && mouse.x <= f.origin.x + f.size.width
+                    && mouse.y >= f.origin.y
+                    && mouse.y <= f.origin.y + f.size.height
+            })
+            .or_else(|| screens.firstObject());
+
+        let screen_frame = target_screen
+            .map(|s| s.visibleFrame())
+            .unwrap_or_else(|| CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1440.0, 900.0)));
+        let x = screen_frame.origin.x + (screen_frame.size.width - pill_w) * 0.5;
+        let y = screen_frame.origin.y + 64.0;
+        let frame = CGRect::new(CGPoint::new(x, y), CGSize::new(pill_w, pill_h));
+
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe {
+            window.setReleasedWhenClosed(false);
+        }
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(true);
+        window.setIgnoresMouseEvents(true);
+        window.setLevel(1000);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary,
+        );
+        window.setSharingType(NSWindowSharingType::None);
+
+        if let Some(view) = window.contentView() {
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.094, 0.094, 0.106, 0.92);
+                let border = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.18);
+                layer.setBackgroundColor(Some(&bg.CGColor()));
+                layer.setCornerRadius(10.0);
+                layer.setBorderWidth(1.0);
+                layer.setBorderColor(Some(&border.CGColor()));
+            }
+            let text_frame = CGRect::new(
+                CGPoint::new(10.0, 8.0),
+                CGSize::new((pill_w - 20.0).max(40.0), 20.0),
+            );
+            let text_view = NSTextView::initWithFrame(NSTextView::alloc(mtm), text_frame);
+            text_view.setEditable(false);
+            text_view.setSelectable(false);
+            text_view.setDrawsBackground(false);
+            text_view.setBackgroundColor(&NSColor::clearColor());
+            text_view.setRichText(false);
+            text_view.setAlignment(NSTextAlignment::Center);
+            text_view.setTextColor(Some(&NSColor::whiteColor()));
+            let font = NSFont::systemFontOfSize(13.0);
+            text_view.setFont(Some(&font));
+            text_view.setString(&NSString::from_str(message));
+            view.addSubview(&text_view);
+        }
+
+        window.orderFrontRegardless();
+        Ok(Self { window })
+    }
+}
+
+impl Drop for MacStatusToast {
+    fn drop(&mut self) {
+        self.window.orderOut(None);
+        self.window.close();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

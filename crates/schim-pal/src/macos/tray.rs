@@ -101,6 +101,11 @@ define_class!(
             (self.ivars().on_action)(SystemAction::StartCapture);
         }
 
+        #[unsafe(method(onToggleCaptureCursor:))]
+        fn on_toggle_capture_cursor(&self, _sender: Option<&AnyObject>) {
+            (self.ivars().on_action)(SystemAction::ToggleCaptureCursor);
+        }
+
         #[unsafe(method(onStartOcr:))]
         fn on_start_ocr(&self, _sender: Option<&AnyObject>) {
             (self.ivars().on_action)(SystemAction::StartOcrCapture);
@@ -173,6 +178,7 @@ pub struct MacStatusBar {
     status_item: Retained<NSStatusItem>,
     target: Retained<SchimTrayTarget>,
     capture_item: Retained<NSMenuItem>,
+    capture_cursor_item: Retained<NSMenuItem>,
     ocr_item: Retained<NSMenuItem>,
     record_item: Retained<NSMenuItem>,
     stop_recording_item: Retained<NSMenuItem>,
@@ -240,6 +246,7 @@ impl MacStatusBar {
         };
 
         let capture_item = add_item("viewfinder", sel!(onStartCapture:));
+        let capture_cursor_item = add_item("cursorarrow", sel!(onToggleCaptureCursor:));
         let ocr_item = add_item("text.viewfinder", sel!(onStartOcr:));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let record_item = add_item("record.circle", sel!(onStartRecording:));
@@ -261,6 +268,7 @@ impl MacStatusBar {
             status_item,
             target,
             capture_item,
+            capture_cursor_item,
             ocr_item,
             record_item,
             stop_recording_item,
@@ -297,6 +305,8 @@ impl MacStatusBar {
         self.set_menu_bar_click(self.target.ivars().click.get());
         set(&self.capture_item, t.tray_capture);
         set_shortcut(&self.capture_item, &shortcuts.global_capture);
+        set(&self.capture_cursor_item, t.tray_show_capture_cursor);
+        set_shortcut(&self.capture_cursor_item, &shortcuts.global_toggle_cursor);
         set(&self.ocr_item, t.tray_ocr);
         set_shortcut(&self.ocr_item, &shortcuts.global_ocr);
         set(&self.record_item, t.tray_record);
@@ -313,6 +323,14 @@ impl MacStatusBar {
         set(&self.check_permission_item, t.tray_check_permission);
         self.refresh_update_label();
         set(&self.quit_item, t.tray_quit);
+    }
+
+    pub fn set_capture_cursor(&self, enabled: bool) {
+        let state: isize = isize::from(enabled);
+        // `-[NSMenuItem setState:]` takes `NSControlStateValue` (NSInteger: 0 = Off, 1 = On).
+        unsafe {
+            let _: () = msg_send![&self.capture_cursor_item, setState: state];
+        }
     }
 
     pub fn set_has_pins(&self, has_pins: bool) {

@@ -9,8 +9,8 @@ use schim_core::{
 };
 
 use crate::{
-    CapturedDisplayFrame, ClipboardProvider, MediaRecorder, OcrHints, OcrProvider, PalError,
-    RecordingConfig, RecordingSummary, RegionCapturer, ScreenCapturer, SystemAction,
+    CaptureOptions, CapturedDisplayFrame, ClipboardProvider, MediaRecorder, OcrHints, OcrProvider,
+    PalError, RecordingConfig, RecordingSummary, RegionCapturer, ScreenCapturer, SystemAction,
 };
 
 #[derive(Debug, Default)]
@@ -28,6 +28,14 @@ impl ScreenCapturer for StubPlatform {
     }
 
     fn capture_all_displays(&self) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+
+    fn capture_displays_with_options(
+        &self,
+        _topology: &MonitorTopology,
+        _options: CaptureOptions,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         Err(PalError::UnsupportedPlatform)
     }
 
@@ -124,6 +132,7 @@ impl StubStatusBar {
         Err(PalError::UnsupportedPlatform)
     }
 
+    pub fn set_capture_cursor(&self, _enabled: bool) {}
     pub fn set_has_pins(&self, _has_pins: bool) {}
     pub fn set_recording(&self, _recording: bool, _binding: &schim_core::HotkeyBinding) {}
     pub fn set_menu_bar_click(&self, _click: schim_core::settings::MenuBarClick) {}
@@ -257,6 +266,14 @@ pub fn show_optional_component_prompt(
     _prompt: &ComponentPrompt,
 ) -> Result<ComponentPromptAction, PalError> {
     Err(PalError::UnsupportedPlatform)
+}
+
+pub struct StubStatusToast;
+
+impl StubStatusToast {
+    pub fn show(_message: &str) -> Result<Self, PalError> {
+        Ok(Self)
+    }
 }
 
 pub struct RecordingFrame;

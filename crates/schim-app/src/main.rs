@@ -38,12 +38,14 @@ use schim_core::{
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
-    PlatformGlobalHotkeys, PlatformStatusBar, choose_directory_dialog,
+    PlatformGlobalHotkeys, PlatformStatusBar, PlatformStatusToast, choose_directory_dialog,
     configure_capture_overlay_window, default_capturer, default_clipboard,
     has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
     open_url_in_browser, release_free_heap_memory,
 };
-use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
+use schim_pal::{
+    CaptureOptions, OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction,
+};
 use schim_render::{
     DirectoryTarget, FilterPipelineCache, GpuContext, TextEngine, export_document_png,
     export_document_rgba, set_preferred_gpu_power,
@@ -197,6 +199,7 @@ struct SchimApp {
     filters: Option<FilterPipelineCache>,
     text_engine: Option<TextEngine>,
     tray: Option<PlatformStatusBar>,
+    status_toast: Option<(PlatformStatusToast, Instant)>,
     hotkeys: Option<PlatformGlobalHotkeys>,
     hotkey_conflicts: Vec<ShortcutSlot>,
     capturer: Box<dyn ScreenCapturer>,
@@ -238,6 +241,7 @@ impl SchimApp {
             filters: None,
             text_engine: None,
             tray: None,
+            status_toast: None,
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
             capturer: default_capturer(),
@@ -326,7 +330,14 @@ impl SchimApp {
         };
         let windows = self.capturer.window_hierarchy().unwrap_or_default();
 
-        let captured = match self.capturer.capture_displays(&topology) {
+        let capture_options = CaptureOptions {
+            show_cursor: matches!(intent, CaptureIntent::Standard)
+                && self.config.show_capture_cursor,
+        };
+        let captured = match self
+            .capturer
+            .capture_displays_with_options(&topology, capture_options)
+        {
             Ok(frames) => frames,
             Err(PalError::PermissionDenied("Screen Recording")) => {
                 tracing::warn!(
@@ -635,6 +646,7 @@ impl SchimApp {
         self.cancel_scroll_capture_session();
         self.close_all_capture_sessions();
         self.close_all_pins();
+        self.status_toast = None;
         self.settings_win = None;
         self.close_whats_new_window();
         self.config.save_best_effort();
@@ -728,6 +740,9 @@ impl SchimApp {
             && let Some(tray) = &self.tray
         {
             tray.set_menu_bar_click(new_cfg.menu_bar_click);
+        }
+        if let Some(tray) = &self.tray {
+            tray.set_capture_cursor(new_cfg.show_capture_cursor);
         }
         self.config = new_cfg;
         self.config.apply_language();
@@ -1174,6 +1189,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             }) {
                 Ok(tray) => {
                     tray.set_menu_bar_click(self.config.menu_bar_click);
+                    tray.set_capture_cursor(self.config.show_capture_cursor);
                     self.tray = Some(tray)
                 }
                 Err(e) => tracing::error!(error = %e, "failed to create menubar tray"),
@@ -1252,6 +1268,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             && let Some(at) = sw.poll_saved_status(now)
         {
             next_wake = Some(next_wake.map_or(at, |n| n.min(at)));
+        }
+        if let Some((_, expires)) = &self.status_toast {
+            if now >= *expires {
+                self.status_toast = None;
+            } else {
+                next_wake = Some(next_wake.map_or(*expires, |n| n.min(*expires)));
+            }
         }
         self.compress_next_pin();
         event_loop.set_control_flow(match next_wake {
@@ -1349,6 +1372,32 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Action(SystemAction::UnlockAllPins) => {
                 for pin in self.pins.values_mut() {
                     pin.set_mouse_passthrough(false);
+                }
+            }
+            AppUserEvent::Action(SystemAction::ToggleCaptureCursor) => {
+                let mut next_cfg = self.config.clone();
+                next_cfg.show_capture_cursor = !next_cfg.show_capture_cursor;
+                let enabled = next_cfg.show_capture_cursor;
+                let (conflicts, saved) = self.apply_config(next_cfg, ConfigChange::Edit);
+                let msg = if enabled {
+                    i18n::t().status_capture_cursor_on
+                } else {
+                    i18n::t().status_capture_cursor_off
+                };
+                tracing::info!(
+                    show_capture_cursor = enabled,
+                    "toggled screenshot mouse cursor"
+                );
+                if let Some(sw) = &mut self.settings_win {
+                    sw.sync_from_app(self.config.clone(), conflicts, msg.to_string(), false);
+                    sw.show_save_result(saved);
+                }
+                match PlatformStatusToast::show(msg) {
+                    Ok(toast) => {
+                        self.status_toast =
+                            Some((toast, Instant::now() + Duration::from_millis(1600)));
+                    }
+                    Err(e) => tracing::debug!(error = %e, "could not display cursor toggle toast"),
                 }
             }
             AppUserEvent::Action(SystemAction::CloseAllPins) => {

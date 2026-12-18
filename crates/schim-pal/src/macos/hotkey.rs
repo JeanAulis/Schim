@@ -202,6 +202,7 @@ extern "C" fn hotkey_handler(
             2 => Some(SystemAction::StartOcrCapture),
             3 => Some(SystemAction::StartRecording),
             4 => Some(SystemAction::UnlockAllPins),
+            5 => Some(SystemAction::ToggleCaptureCursor),
             _ => None,
         };
         if let Some(act) = action {
@@ -281,11 +282,16 @@ impl MacGlobalHotkeys {
         }
 
         let target = unsafe { GetApplicationEventTarget() };
-        let entries: [(u32, ShortcutSlot, HotkeyBinding); 4] = [
+        let entries: [(u32, ShortcutSlot, HotkeyBinding); 5] = [
             (1, ShortcutSlot::GlobalCapture, config.global_capture),
             (2, ShortcutSlot::GlobalOcr, config.global_ocr),
             (3, ShortcutSlot::GlobalRecord, config.global_record),
             (4, ShortcutSlot::GlobalUnlockPins, config.global_unlock_pins),
+            (
+                5,
+                ShortcutSlot::GlobalToggleCursor,
+                config.global_toggle_cursor,
+            ),
         ];
 
         let mut failed_slots = Vec::new();

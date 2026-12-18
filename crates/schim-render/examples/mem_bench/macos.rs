@@ -72,6 +72,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         scroll_capture_speed: schim_core::ScrollCaptureSpeed::default(),
         screenshot_format: schim_core::ScreenshotFormat::default(),
         jpeg_quality: schim_core::DEFAULT_JPEG_QUALITY,
+        show_capture_cursor: false,
         save_dir_display: "~/Pictures/Schim",
         recording_dir_display: "~/Movies/Schim",
         default_recording_format: RecordingFormatPref::default(),
