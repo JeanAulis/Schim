@@ -1,7 +1,6 @@
 //! Capture overlay state machine: window snapping, 11x11 loupe, vector editing,
 //! Live-Text OCR selection, Pin handoff, and Screen Recording launch.
 
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,7 +32,7 @@ const SELECTION_CORNER_GRAB: f32 = 12.0;
 /// How long the floating thickness pill remains visible next to the cursor after wheel changes.
 const STROKE_HUD_DURATION: Duration = Duration::from_millis(900);
 
-use crate::auto_save::{AutoSaveJob, AutoSavePayload};
+use crate::auto_save::{AutoSaveJob, AutoSavePayload, save_manual_and_build_auto_save_job};
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
@@ -1416,10 +1415,6 @@ impl CaptureSession {
             self.screenshot_export,
         ) {
             Ok(bytes) => {
-                if let Err(e) = fs::create_dir_all(&self.save_dir) {
-                    tracing::error!(error = %e, dir = %self.save_dir.display(), "mkdir failed");
-                    return;
-                }
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
@@ -1429,24 +1424,35 @@ impl CaptureSession {
                     u128::from(ts),
                     self.screenshot_export.format,
                 );
-                let out_path = self.save_dir.join(filename);
-                if let Err(e) = fs::write(&out_path, &bytes) {
-                    tracing::error!(error = %e, path = %out_path.display(), "save failed");
-                } else {
-                    tracing::info!(
-                        path = %out_path.display(),
-                        format = ?self.screenshot_export.format,
-                        bytes = bytes.len(),
-                        "saved screenshot"
-                    );
+                let byte_len = bytes.len();
+                let (write_res, auto_job) = save_manual_and_build_auto_save_job(
+                    &self.save_dir,
+                    &filename,
+                    bytes,
+                    self.auto_save_enabled,
+                    AutoSaveCaptureKind::Capture,
+                    self.screenshot_export,
+                );
+                match write_res {
+                    Ok(out_path) => {
+                        tracing::info!(
+                            path = %out_path.display(),
+                            format = ?self.screenshot_export.format,
+                            bytes = byte_len,
+                            "saved screenshot"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            error = %e,
+                            dir = %self.save_dir.display(),
+                            filename = %filename,
+                            "save failed"
+                        );
+                    }
                 }
-                if self.auto_save_enabled {
-                    self.auto_save_job = Some(AutoSaveJob {
-                        kind: AutoSaveCaptureKind::Capture,
-                        payload: AutoSavePayload::EncodedBytes(bytes),
-                        manual_save_dir: Some(self.save_dir.clone()),
-                        export: self.screenshot_export,
-                    });
+                if let Some(job) = auto_job {
+                    self.auto_save_job = Some(job);
                 }
             }
             Err(e) => tracing::error!(error = %e, "offscreen screenshot export failed"),

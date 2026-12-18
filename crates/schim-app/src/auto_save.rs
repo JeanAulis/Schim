@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use schim_core::{
     AutoSaveCaptureKind, AutoSaveCleanupMode, AutoSaveCleanupScope, AutoSaveRetention,
     PhysicalRect, RgbaFrame, ScreenshotExportOptions, allocate_unique_auto_save_file,
-    compact_stamp_from_local, execute_cleanup, paths_refer_to_same_dir,
+    compact_stamp_from_local, execute_cleanup, paths_refer_to_same_dir, write_screenshot_bytes,
 };
 use schim_pal::paths::default_auto_save_dir;
 use schim_pal::platform::local_timestamp_now;
@@ -69,6 +69,38 @@ pub enum AutoSaveEvent {
         freed_bytes: u64,
         failed_files: usize,
     },
+}
+
+/// Writes a manual screenshot atomically to `save_dir/filename` and builds the companion
+/// `AutoSaveJob` when `auto_save_enabled` is true.
+///
+/// Only passes `manual_save_dir: Some(save_dir)` when the manual write actually succeeded so a
+/// failed manual save never causes same-directory deduplication to skip auto-saving (or fallback).
+pub fn save_manual_and_build_auto_save_job(
+    save_dir: &Path,
+    filename: &str,
+    bytes: Vec<u8>,
+    auto_save_enabled: bool,
+    kind: AutoSaveCaptureKind,
+    export: ScreenshotExportOptions,
+) -> (io::Result<PathBuf>, Option<AutoSaveJob>) {
+    let out_path = save_dir.join(filename);
+    let write_res = write_screenshot_bytes(&out_path, &bytes).map(|()| out_path);
+    let job = if auto_save_enabled {
+        Some(AutoSaveJob {
+            kind,
+            payload: AutoSavePayload::EncodedBytes(bytes),
+            manual_save_dir: if write_res.is_ok() {
+                Some(save_dir.to_path_buf())
+            } else {
+                None
+            },
+            export,
+        })
+    } else {
+        None
+    };
+    (write_res, job)
 }
 
 /// Writes `payload` to a unique auto-save file in `config.directory`, falling back safely to
@@ -408,6 +440,47 @@ mod tests {
                 assert!(data.starts_with(b"\x89PNG"));
             }
             other => panic!("expected SavedToFallback, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn manual_save_failure_does_not_skip_auto_save_even_when_dirs_match() {
+        let root = TempDir::new("manual_fail");
+        let bad_dir = root.0.join("unwritable_file");
+        fs::write(&bad_dir, b"blocker").unwrap();
+        let fallback_dir = root.0.join("Fallback");
+
+        let export = ScreenshotExportOptions::new(ScreenshotFormat::Png, 90);
+        let (write_res, job) = save_manual_and_build_auto_save_job(
+            &bad_dir,
+            "Schim_1.png",
+            b"\x89PNG\r\n\x1a\npayload".to_vec(),
+            true,
+            AutoSaveCaptureKind::Capture,
+            export,
+        );
+        assert!(write_res.is_err());
+        let job = job.expect("auto-save job must still be created when manual save fails");
+        assert!(
+            job.manual_save_dir.is_none(),
+            "failed manual save must not set manual_save_dir for same-dir dedup"
+        );
+
+        let cfg = AutoSaveConfig {
+            enabled: true,
+            directory: bad_dir.clone(),
+            retention: AutoSaveRetention::SevenDays,
+            cleanup_mode: AutoSaveCleanupMode::Auto,
+        };
+        match write_auto_save_sync(&cfg, &fallback_dir, job, false) {
+            Some(AutoSaveEvent::SavedToFallback { fallback_path, .. }) => {
+                assert!(fallback_path.starts_with(&fallback_dir));
+                assert_eq!(
+                    fs::read(&fallback_path).unwrap(),
+                    b"\x89PNG\r\n\x1a\npayload"
+                );
+            }
+            other => panic!("expected SavedToFallback after manual save failure, got {other:?}"),
         }
     }
 }

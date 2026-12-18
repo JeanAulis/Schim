@@ -1201,10 +1201,7 @@ impl SettingsWindow {
                             self.status_message =
                                 i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err]);
                             self.status_is_error = true;
-                            return SettingsOutcome::ConfigUpdated(
-                                self.config.clone(),
-                                ConfigChange::Edit,
-                            );
+                            return SettingsOutcome::Redraw;
                         }
                     }
                 } else {
@@ -1380,7 +1377,8 @@ fn select_auto_save_retention(
             }
             Ok(_) => {}
             Err(err) => {
-                config.auto_save.retention = new_ret;
+                // Never modify or persist a shorter retention when directory scanning fails;
+                // otherwise a later auto-cleanup could delete files without user confirmation.
                 return RetentionSelectionOutcome::ScanFailed(err);
             }
         }
@@ -1570,5 +1568,34 @@ mod tests {
         assert_eq!(cfg.auto_save.retention, AutoSaveRetention::OneDay);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shorten_retention_scan_failure_preserves_previous_retention() {
+        use std::fs;
+        use std::time::UNIX_EPOCH;
+
+        let root = std::env::temp_dir().join(format!(
+            "schim-shorten-scan-fail-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let not_a_dir = root.join("regular_file");
+        fs::write(&not_a_dir, b"blocker").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.auto_save.directory = not_a_dir;
+        cfg.auto_save.retention = AutoSaveRetention::ThirtyDays;
+
+        let outcome =
+            select_auto_save_retention(&mut cfg, AutoSaveRetention::OneDay, SystemTime::now());
+        assert!(matches!(outcome, RetentionSelectionOutcome::ScanFailed(_)));
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::ThirtyDays);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

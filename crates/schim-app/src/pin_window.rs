@@ -1,7 +1,6 @@
 //! Floating borderless Pin window with vector-sharp zoom, QOI+LZ4 sleep,
 //! in-place secondary re-editing, and Live-Text OCR partial selection.
 
-use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -24,7 +23,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
-use crate::auto_save::{AutoSaveJob, AutoSavePayload};
+use crate::auto_save::{AutoSaveJob, AutoSavePayload, save_manual_and_build_auto_save_job};
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
@@ -786,7 +785,7 @@ impl PinWindow {
                     self.copy_to_clipboard(gpu, filters, text_engine);
                     return PinEventOutcome::None;
                 }
-                if cmd && lower == "s" {
+                if is_pin_save_shortcut(cmd, shift, &lower) {
                     self.save_to_disk(gpu, filters, text_engine);
                     return PinEventOutcome::None;
                 }
@@ -1067,6 +1066,14 @@ impl PinWindow {
                     height = frame.height,
                     "copied Pin image to clipboard"
                 );
+                if self.auto_save_enabled {
+                    self.auto_save_job = Some(AutoSaveJob {
+                        kind: AutoSaveCaptureKind::Pin,
+                        payload: AutoSavePayload::Frame(frame),
+                        manual_save_dir: None,
+                        export: self.screenshot_export,
+                    });
+                }
             }
             Err(e) => tracing::error!(error = %e, "Pin export failed"),
         }
@@ -1081,35 +1088,67 @@ impl PinWindow {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
-        if let Ok(bytes) = export_document_screenshot(
+        match export_document_screenshot(
             gpu,
             filters,
             text_engine,
             &mut self.doc,
             Some(&self.base_layer),
             self.screenshot_export,
-        ) && fs::create_dir_all(&self.save_dir).is_ok()
-        {
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let ext = self.screenshot_export.format.extension();
-            let out_path = self.save_dir.join(format!("Schim_Pin_{ts}.{ext}"));
-            let _ = fs::write(&out_path, &bytes);
-            tracing::info!(
-                path = %out_path.display(),
-                format = ?self.screenshot_export.format,
-                "saved Pin screenshot"
-            );
-            if self.auto_save_enabled {
-                self.auto_save_job = Some(AutoSaveJob {
-                    kind: AutoSaveCaptureKind::Pin,
-                    payload: AutoSavePayload::EncodedBytes(bytes),
-                    manual_save_dir: Some(self.save_dir.clone()),
-                    export: self.screenshot_export,
-                });
+        ) {
+            Ok(bytes) => {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let ext = self.screenshot_export.format.extension();
+                let filename = format!("Schim_Pin_{ts}.{ext}");
+                let (write_res, auto_job) = save_manual_and_build_auto_save_job(
+                    &self.save_dir,
+                    &filename,
+                    bytes,
+                    self.auto_save_enabled,
+                    AutoSaveCaptureKind::Pin,
+                    self.screenshot_export,
+                );
+                match write_res {
+                    Ok(out_path) => {
+                        tracing::info!(
+                            path = %out_path.display(),
+                            format = ?self.screenshot_export.format,
+                            "saved Pin screenshot"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            error = %e,
+                            dir = %self.save_dir.display(),
+                            filename = %filename,
+                            "Pin save failed"
+                        );
+                    }
+                }
+                if let Some(job) = auto_job {
+                    self.auto_save_job = Some(job);
+                }
             }
+            Err(e) => tracing::error!(error = %e, "Pin screenshot export failed"),
         }
+    }
+}
+
+fn is_pin_save_shortcut(cmd: bool, shift: bool, lower: &str) -> bool {
+    cmd && !shift && lower == "s"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_save_shortcut_excludes_shift_modifier() {
+        assert!(is_pin_save_shortcut(true, false, "s"));
+        assert!(!is_pin_save_shortcut(true, true, "s"));
+        assert!(!is_pin_save_shortcut(false, false, "s"));
     }
 }
