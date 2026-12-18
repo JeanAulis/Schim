@@ -136,7 +136,7 @@ pub enum SettingsOutcome {
     UndoRequested,
     BackupRequested,
     ClearLogsRequested,
-    CleanAutoSavesRequested(AutoSaveCleanupScope),
+    CleanAutoSavesRequested(AutoSaveCleanupScope, Option<AppConfig>),
     ReloadRequested,
     OpenConfigRequested,
     CheckForUpdatesRequested,
@@ -151,11 +151,12 @@ pub enum SettingsOutcome {
     CloseWindow,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingAutoSaveCleanup {
     scope: AutoSaveCleanupScope,
-    candidate_count: usize,
-    from_shorten_retention: bool,
+    /// Present when this modal was triggered by shortening `auto_save.retention`:
+    /// `(previous_retention, new_retention)`. Applied only on Confirm; reverted on Cancel.
+    shorten_retention: Option<(AutoSaveRetention, AutoSaveRetention)>,
 }
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
@@ -744,7 +745,14 @@ impl SettingsWindow {
                         | SettingsButtonKind::ConfirmShortenAutoSaveRetention
                 ) {
                     return match cleanup_plan {
-                        Some(plan) => SettingsOutcome::CleanAutoSavesRequested(plan.scope),
+                        Some(plan) => {
+                            let updated_cfg =
+                                confirm_pending_auto_save_cleanup(&mut self.config, plan);
+                            if updated_cfg.is_some() {
+                                self.refresh_auto_save_summary();
+                            }
+                            SettingsOutcome::CleanAutoSavesRequested(plan.scope, updated_cfg)
+                        }
                         None => SettingsOutcome::Redraw,
                     };
                 }
@@ -962,14 +970,12 @@ impl SettingsWindow {
         self.pending_confirmation = None;
         self.pending_confirmation_detail = None;
         if let Some(plan) = self.pending_auto_save_cleanup.take()
-            && plan.from_shorten_retention
+            && let Some(msg) = cancel_pending_auto_save_cleanup(&mut self.config, plan)
         {
             self.saved_until = None;
-            self.status_message = i18n::fill(
-                i18n::t().auto_save_status_kept_old,
-                &[&plan.candidate_count],
-            );
+            self.status_message = msg;
             self.status_is_error = false;
+            self.refresh_auto_save_summary();
         }
     }
 
@@ -1014,8 +1020,7 @@ impl SettingsWindow {
                 self.pending_confirmation_detail = Some(detail);
                 self.pending_auto_save_cleanup = Some(PendingAutoSaveCleanup {
                     scope,
-                    candidate_count: candidates.len(),
-                    from_shorten_retention: false,
+                    shorten_retention: None,
                 });
                 SettingsOutcome::Redraw
             }
@@ -1151,57 +1156,30 @@ impl SettingsWindow {
             }
             DropdownId::AutoSaveRetention => {
                 if let Some(&new_ret) = AutoSaveRetention::ALL.get(idx) {
-                    let old_ret = self.config.auto_save.retention.sanitized();
-                    if new_ret == old_ret {
-                        changed = false;
-                    } else {
-                        self.config.auto_save.retention = new_ret;
-                        self.refresh_auto_save_summary();
-                        if new_ret.is_shorter_than(old_ret) {
-                            let scope = AutoSaveCleanupScope::Expired(new_ret);
-                            match find_cleanup_candidates(
-                                &self.config.auto_save.directory,
-                                scope,
-                                SystemTime::now(),
-                            ) {
-                                Ok(candidates) if !candidates.is_empty() => {
-                                    let t = i18n::t();
-                                    let total_bytes: u64 = candidates
-                                        .iter()
-                                        .fold(0u64, |acc, e| acc.saturating_add(e.size_bytes));
-                                    let size_str = format_bytes(total_bytes);
-                                    let file_list = format_candidate_preview(&candidates);
-                                    let detail = i18n::fill(
-                                        t.auto_save_confirm_shorten_detail,
-                                        &[
-                                            &retention_display_label(new_ret),
-                                            &candidates.len(),
-                                            &size_str,
-                                            &file_list,
-                                        ],
-                                    );
-                                    self.pending_confirmation =
-                                        Some(SettingsButtonKind::ConfirmShortenAutoSaveRetention);
-                                    self.pending_confirmation_detail = Some(detail);
-                                    self.pending_auto_save_cleanup = Some(PendingAutoSaveCleanup {
-                                        scope,
-                                        candidate_count: candidates.len(),
-                                        from_shorten_retention: true,
-                                    });
-                                }
-                                Ok(_) => {}
-                                Err(err) => {
-                                    self.auto_save_summary = None;
-                                    self.saved_until = None;
-                                    self.status_message =
-                                        i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err]);
-                                    self.status_is_error = true;
-                                    return SettingsOutcome::ConfigUpdated(
-                                        self.config.clone(),
-                                        ConfigChange::Edit,
-                                    );
-                                }
-                            }
+                    match select_auto_save_retention(&mut self.config, new_ret, SystemTime::now()) {
+                        RetentionSelectionOutcome::Unchanged => {
+                            changed = false;
+                        }
+                        RetentionSelectionOutcome::Applied => {
+                            self.refresh_auto_save_summary();
+                        }
+                        RetentionSelectionOutcome::NeedsConfirmation { detail, plan } => {
+                            self.pending_confirmation =
+                                Some(SettingsButtonKind::ConfirmShortenAutoSaveRetention);
+                            self.pending_confirmation_detail = Some(detail);
+                            self.pending_auto_save_cleanup = Some(plan);
+                            return SettingsOutcome::Redraw;
+                        }
+                        RetentionSelectionOutcome::ScanFailed(err) => {
+                            self.auto_save_summary = None;
+                            self.saved_until = None;
+                            self.status_message =
+                                i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err]);
+                            self.status_is_error = true;
+                            return SettingsOutcome::ConfigUpdated(
+                                self.config.clone(),
+                                ConfigChange::Edit,
+                            );
                         }
                     }
                 } else {
@@ -1316,6 +1294,93 @@ impl SettingsWindow {
     }
 }
 
+enum RetentionSelectionOutcome {
+    Unchanged,
+    Applied,
+    NeedsConfirmation {
+        detail: String,
+        plan: PendingAutoSaveCleanup,
+    },
+    ScanFailed(std::io::Error),
+}
+
+/// Evaluates selecting `new_ret` for `config.auto_save.retention`.
+///
+/// When shortening retention and expired auto-saved files exist, leaves `config` unchanged and
+/// returns [`RetentionSelectionOutcome::NeedsConfirmation`] so cancelling restores the previous
+/// setting without modifying config or deleting files.
+fn select_auto_save_retention(
+    config: &mut AppConfig,
+    new_ret: AutoSaveRetention,
+    now: SystemTime,
+) -> RetentionSelectionOutcome {
+    let old_ret = config.auto_save.retention.sanitized();
+    let new_ret = new_ret.sanitized();
+    if new_ret == old_ret {
+        return RetentionSelectionOutcome::Unchanged;
+    }
+    if new_ret.is_shorter_than(old_ret) {
+        let scope = AutoSaveCleanupScope::Expired(new_ret);
+        match find_cleanup_candidates(&config.auto_save.directory, scope, now) {
+            Ok(candidates) if !candidates.is_empty() => {
+                let t = i18n::t();
+                let total_bytes: u64 = candidates
+                    .iter()
+                    .fold(0u64, |acc, e| acc.saturating_add(e.size_bytes));
+                let size_str = format_bytes(total_bytes);
+                let file_list = format_candidate_preview(&candidates);
+                let detail = i18n::fill(
+                    t.auto_save_confirm_shorten_detail,
+                    &[
+                        &retention_display_label(new_ret),
+                        &candidates.len(),
+                        &size_str,
+                        &file_list,
+                    ],
+                );
+                return RetentionSelectionOutcome::NeedsConfirmation {
+                    detail,
+                    plan: PendingAutoSaveCleanup {
+                        scope,
+                        shorten_retention: Some((old_ret, new_ret)),
+                    },
+                };
+            }
+            Ok(_) => {}
+            Err(err) => {
+                config.auto_save.retention = new_ret;
+                return RetentionSelectionOutcome::ScanFailed(err);
+            }
+        }
+    }
+    config.auto_save.retention = new_ret;
+    RetentionSelectionOutcome::Applied
+}
+
+/// Applies the pending shorter retention to `config` when the user confirms the red danger modal.
+fn confirm_pending_auto_save_cleanup(
+    config: &mut AppConfig,
+    plan: PendingAutoSaveCleanup,
+) -> Option<AppConfig> {
+    let (_, new_ret) = plan.shorten_retention?;
+    config.auto_save.retention = new_ret;
+    Some(config.clone())
+}
+
+/// Restores the previous retention (leaving config unchanged) and returns the status notice
+/// when the user cancels a retention-shortening confirmation modal.
+fn cancel_pending_auto_save_cleanup(
+    config: &mut AppConfig,
+    plan: PendingAutoSaveCleanup,
+) -> Option<String> {
+    let (old_ret, _) = plan.shorten_retention?;
+    config.auto_save.retention = old_ret;
+    Some(i18n::fill(
+        i18n::t().auto_save_status_kept_old,
+        &[&retention_display_label(old_ret)],
+    ))
+}
+
 fn retention_display_label(retention: AutoSaveRetention) -> &'static str {
     let t = i18n::t();
     match retention.sanitized() {
@@ -1391,5 +1456,87 @@ mod tests {
         let long_text = format_candidate_preview(&long_entries);
         assert_eq!(long_text.lines().count(), 5);
         assert!(long_text.contains('2'));
+    }
+
+    #[test]
+    fn shorten_retention_cancel_reverts_config_and_confirm_applies_and_cleans() {
+        use std::fs::{self, File, FileTimes};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "schim-shorten-modal-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let now = SystemTime::now();
+        let old_time = now - Duration::from_secs(10 * 86_400);
+        let fresh_time = now - Duration::from_secs(2 * 86_400);
+        let expired_path = dir.join("Schim_auto_capture_20261201_100000.png");
+        let fresh_path = dir.join("Schim_auto_capture_20261216_100000.png");
+        let manual_path = dir.join("Schim_1734520000.png");
+
+        for (p, mtime) in [
+            (&expired_path, old_time),
+            (&fresh_path, fresh_time),
+            (&manual_path, old_time),
+        ] {
+            let f = File::create(p).unwrap();
+            fs::write(p, b"imgdata").unwrap();
+            f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
+        }
+
+        let mut cfg = AppConfig::default();
+        cfg.auto_save.directory = dir.clone();
+        cfg.auto_save.retention = AutoSaveRetention::ThirtyDays;
+
+        // 1. Shortening from 30d -> 7d with an expired auto-save asks for confirmation
+        //    without mutating cfg yet.
+        let plan = match select_auto_save_retention(&mut cfg, AutoSaveRetention::SevenDays, now) {
+            RetentionSelectionOutcome::NeedsConfirmation { detail, plan } => {
+                assert!(detail.contains("Schim_auto_capture_20261201_100000.png"));
+                plan
+            }
+            _ => panic!("expected NeedsConfirmation when expired auto-saves exist"),
+        };
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::ThirtyDays);
+
+        // 2. Cancelling restores/keeps 30d, emits status message, and deletes nothing.
+        let status = cancel_pending_auto_save_cleanup(&mut cfg, plan).expect("cancel status");
+        assert!(!status.is_empty());
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::ThirtyDays);
+        assert!(expired_path.exists());
+        assert!(fresh_path.exists());
+        assert!(manual_path.exists());
+
+        // 3. Re-triggering and confirming applies 7d and cleans only the expired auto-save file.
+        let plan2 = match select_auto_save_retention(&mut cfg, AutoSaveRetention::SevenDays, now) {
+            RetentionSelectionOutcome::NeedsConfirmation { plan, .. } => plan,
+            _ => panic!("expected NeedsConfirmation"),
+        };
+        let updated = confirm_pending_auto_save_cleanup(&mut cfg, plan2).expect("updated config");
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::SevenDays);
+        assert_eq!(updated.auto_save.retention, AutoSaveRetention::SevenDays);
+
+        let report = schim_core::execute_cleanup(&dir, plan2.scope, now).unwrap();
+        assert_eq!(report.deleted_files, 1);
+        assert!(!expired_path.exists());
+        assert!(fresh_path.exists());
+        assert!(manual_path.exists());
+
+        // 4. Shortening from 7d -> 1d when 0 files are older than 1d applies immediately?
+        //    fresh_path is 2d old so 7d -> 1d asks again; removing it first should apply immediately.
+        fs::remove_file(&fresh_path).unwrap();
+        assert!(matches!(
+            select_auto_save_retention(&mut cfg, AutoSaveRetention::OneDay, now),
+            RetentionSelectionOutcome::Applied
+        ));
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::OneDay);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

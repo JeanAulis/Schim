@@ -1953,7 +1953,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.set_status(msg.to_string(), !success);
                     }
                 }
-                SettingsOutcome::CleanAutoSavesRequested(scope) => {
+                SettingsOutcome::CleanAutoSavesRequested(scope, updated_config) => {
+                    let config_apply = updated_config
+                        .map(|new_cfg| self.apply_config(new_cfg, ConfigChange::Edit));
                     let res = schim_core::execute_cleanup(
                         &self.config.auto_save.directory,
                         scope,
@@ -2002,6 +2004,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                                     true,
                                 );
                             }
+                        }
+                        if let Some((conflicts, saved)) = config_apply {
+                            sw.show_save_result(saved);
+                            sw.set_os_conflicts(conflicts);
                         }
                     }
                 }
