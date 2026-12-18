@@ -20,7 +20,9 @@ use thiserror::Error;
 
 pub use annotation::{
     AnnotationNode, ArrowStyle, ControlHandle, ControlHandleKind, FilterMode, FilterRegion, NodeId,
-    StrokeFillStyle, StrokePoint, TextStyle, ToolKind, filter_brush_radius,
+    STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, STROKE_WIDTH_STEPS, StrokeFillStyle, StrokePoint,
+    TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator, clamp_stroke_width,
+    filter_brush_radius, format_stroke_width, step_stroke_width,
 };
 pub use color::{ColorFormat, ColorRgba};
 pub use components::{

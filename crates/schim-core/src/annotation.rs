@@ -23,6 +23,231 @@ pub enum ToolKind {
     Text,
 }
 
+impl ToolKind {
+    /// Whether this tool has an adjustable stroke/brush thickness in `filter_mode`.
+    /// `Select` has no thickness concept, and `Mosaic`/`Blur` in `FilterMode::Rect`
+    /// draw a marquee box rather than a brush stroke.
+    pub const fn supports_stroke_width(self, filter_mode: FilterMode) -> bool {
+        match self {
+            Self::Select => false,
+            Self::Mosaic | Self::Blur => matches!(filter_mode, FilterMode::Brush),
+            Self::Rect
+            | Self::Ellipse
+            | Self::Arrow
+            | Self::Pen
+            | Self::Highlighter
+            | Self::StepCounter
+            | Self::Text => true,
+        }
+    }
+}
+
+pub const STROKE_WIDTH_MIN: f32 = 1.0;
+pub const STROKE_WIDTH_MAX: f32 = 24.0;
+/// Ordered thickness stops (logical px) used by wheel and +/- stepping.
+/// Includes Settings presets (1.5, 3.0, 5.0, 8.0) with finer stops for thin lines.
+pub const STROKE_WIDTH_STEPS: &[f32] = &[
+    1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0,
+    22.0, 24.0,
+];
+
+/// Clamps an annotation stroke width into `[STROKE_WIDTH_MIN, STROKE_WIDTH_MAX]`.
+pub fn clamp_stroke_width(width: f32) -> f32 {
+    if !width.is_finite() {
+        3.0
+    } else {
+        width.clamp(STROKE_WIDTH_MIN, STROKE_WIDTH_MAX)
+    }
+}
+
+/// Steps `current` along `STROKE_WIDTH_STEPS` by `steps` notches (`> 0` thicker, `< 0` thinner),
+/// clamped to `[STROKE_WIDTH_MIN, STROKE_WIDTH_MAX]`.
+pub fn step_stroke_width(current: f32, steps: i32) -> f32 {
+    const EPS: f32 = 1e-3;
+    let clamped = clamp_stroke_width(current);
+    if steps == 0 {
+        return clamped;
+    }
+    let last_idx = STROKE_WIDTH_STEPS.len() - 1;
+    let mut val = clamped;
+    if steps > 0 {
+        for _ in 0..steps {
+            match STROKE_WIDTH_STEPS.iter().position(|&s| s > val + EPS) {
+                Some(idx) => val = STROKE_WIDTH_STEPS[idx],
+                None => {
+                    val = STROKE_WIDTH_STEPS[last_idx];
+                    break;
+                }
+            }
+        }
+    } else {
+        for _ in 0..steps.unsigned_abs() {
+            match STROKE_WIDTH_STEPS.iter().rposition(|&s| s < val - EPS) {
+                Some(idx) => val = STROKE_WIDTH_STEPS[idx],
+                None => {
+                    val = STROKE_WIDTH_STEPS[0];
+                    break;
+                }
+            }
+        }
+    }
+    val
+}
+
+/// Compact display string for a stroke width (e.g. `"1.5"`, `"3"`, `"12"`).
+pub fn format_stroke_width(width: f32) -> String {
+    let w = clamp_stroke_width(width);
+    if (w.fract()).abs() < 0.05 {
+        format!("{}", w.round() as u32)
+    } else {
+        format!("{w:.1}")
+    }
+}
+
+/// Per-tool thickness state within an editing session.
+/// Each thickness-capable tool starts at `default_width` and retains its own
+/// adjustments independently across tool switches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolStrokeWidths {
+    default_width: f32,
+    rect: f32,
+    ellipse: f32,
+    arrow: f32,
+    pen: f32,
+    highlighter: f32,
+    step_counter: f32,
+    mosaic: f32,
+    blur: f32,
+    text: f32,
+}
+
+impl ToolStrokeWidths {
+    pub fn new(default_width: f32) -> Self {
+        let w = clamp_stroke_width(default_width);
+        Self {
+            default_width: w,
+            rect: w,
+            ellipse: w,
+            arrow: w,
+            pen: w,
+            highlighter: w,
+            step_counter: w,
+            mosaic: w,
+            blur: w,
+            text: w,
+        }
+    }
+
+    pub fn width_for(&self, tool: ToolKind) -> f32 {
+        match tool {
+            ToolKind::Select => self.default_width,
+            ToolKind::Rect => self.rect,
+            ToolKind::Ellipse => self.ellipse,
+            ToolKind::Arrow => self.arrow,
+            ToolKind::Pen => self.pen,
+            ToolKind::Highlighter => self.highlighter,
+            ToolKind::StepCounter => self.step_counter,
+            ToolKind::Mosaic => self.mosaic,
+            ToolKind::Blur => self.blur,
+            ToolKind::Text => self.text,
+        }
+    }
+
+    fn slot_mut(&mut self, tool: ToolKind) -> Option<&mut f32> {
+        match tool {
+            ToolKind::Select => None,
+            ToolKind::Rect => Some(&mut self.rect),
+            ToolKind::Ellipse => Some(&mut self.ellipse),
+            ToolKind::Arrow => Some(&mut self.arrow),
+            ToolKind::Pen => Some(&mut self.pen),
+            ToolKind::Highlighter => Some(&mut self.highlighter),
+            ToolKind::StepCounter => Some(&mut self.step_counter),
+            ToolKind::Mosaic => Some(&mut self.mosaic),
+            ToolKind::Blur => Some(&mut self.blur),
+            ToolKind::Text => Some(&mut self.text),
+        }
+    }
+
+    /// Sets the stroke width for `tool` if it supports thickness in `filter_mode`.
+    /// Returns `Some(new_width)` when the value actually changed.
+    pub fn set_for(&mut self, tool: ToolKind, filter_mode: FilterMode, width: f32) -> Option<f32> {
+        if !tool.supports_stroke_width(filter_mode) {
+            return None;
+        }
+        let next = clamp_stroke_width(width);
+        let slot = self.slot_mut(tool)?;
+        if (*slot - next).abs() < 1e-3 {
+            return None;
+        }
+        *slot = next;
+        Some(next)
+    }
+
+    /// Steps the stroke width for `tool` by `steps` notches if supported in `filter_mode`.
+    /// Returns `Some(new_width)` when the value actually changed.
+    pub fn step_for(&mut self, tool: ToolKind, filter_mode: FilterMode, steps: i32) -> Option<f32> {
+        if steps == 0 || !tool.supports_stroke_width(filter_mode) {
+            return None;
+        }
+        let current = self.width_for(tool);
+        let next = step_stroke_width(current, steps);
+        self.set_for(tool, filter_mode, next)
+    }
+
+    pub fn can_decrease(&self, tool: ToolKind, filter_mode: FilterMode) -> bool {
+        tool.supports_stroke_width(filter_mode) && self.width_for(tool) > STROKE_WIDTH_MIN + 1e-3
+    }
+
+    pub fn can_increase(&self, tool: ToolKind, filter_mode: FilterMode) -> bool {
+        tool.supports_stroke_width(filter_mode) && self.width_for(tool) < STROKE_WIDTH_MAX - 1e-3
+    }
+}
+
+/// Converts discrete mouse-wheel line deltas and smooth trackpad pixel deltas into
+/// integer step counts without over-scrolling on high-resolution trackpads.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WheelStepAccumulator {
+    pixel_accum: f32,
+}
+
+impl WheelStepAccumulator {
+    /// Logical scroll pixels required per discrete thickness step on smooth trackpads.
+    pub const PIXEL_STEP_THRESHOLD: f32 = 18.0;
+    /// Maximum steps emitted from a single wheel event to prevent instant jumps.
+    pub const MAX_STEPS_PER_EVENT: i32 = 4;
+
+    pub fn reset(&mut self) {
+        self.pixel_accum = 0.0;
+    }
+
+    /// Processes a discrete mouse-wheel line delta (`y > 0` increases thickness).
+    pub fn push_line_delta(&mut self, delta_y: f32) -> i32 {
+        self.pixel_accum = 0.0;
+        if !delta_y.is_finite() || delta_y.abs() < 0.01 {
+            return 0;
+        }
+        let mag = (delta_y.abs().round() as i32).clamp(1, Self::MAX_STEPS_PER_EVENT);
+        if delta_y > 0.0 { mag } else { -mag }
+    }
+
+    /// Processes a smooth trackpad pixel delta in physical pixels (`scale_factor` normalizes DPI).
+    pub fn push_pixel_delta(&mut self, phys_delta_y: f64, scale_factor: f32) -> i32 {
+        if !phys_delta_y.is_finite() || phys_delta_y.abs() < 0.01 {
+            return 0;
+        }
+        let logical_y = (phys_delta_y as f32) / scale_factor.max(0.1);
+        if self.pixel_accum * logical_y < 0.0 {
+            self.pixel_accum = 0.0;
+        }
+        self.pixel_accum += logical_y;
+        let raw = (self.pixel_accum / Self::PIXEL_STEP_THRESHOLD).trunc() as i32;
+        if raw != 0 {
+            self.pixel_accum -= raw as f32 * Self::PIXEL_STEP_THRESHOLD;
+        }
+        raw.clamp(-Self::MAX_STEPS_PER_EVENT, Self::MAX_STEPS_PER_EVENT)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct StrokeFillStyle {
     pub stroke_color: ColorRgba,
@@ -957,5 +1182,94 @@ mod tests {
             blur_rect.bounding_rect(),
             RectF::new(20.0, 20.0, 100.0, 60.0)
         );
+    }
+
+    #[test]
+    fn step_stroke_width_respects_bounds_and_stops() {
+        assert_eq!(step_stroke_width(3.0, 1), 3.5);
+        assert_eq!(step_stroke_width(3.5, -1), 3.0);
+        assert_eq!(step_stroke_width(3.0, 0), 3.0);
+        assert_eq!(step_stroke_width(1.0, -1), STROKE_WIDTH_MIN);
+        assert_eq!(step_stroke_width(0.1, -3), STROKE_WIDTH_MIN);
+        assert_eq!(step_stroke_width(24.0, 1), STROKE_WIDTH_MAX);
+        assert_eq!(step_stroke_width(99.0, 2), STROKE_WIDTH_MAX);
+        assert_eq!(step_stroke_width(f32::NAN, 0), 3.0);
+        // Intermediate value snaps cleanly to the next higher/lower stop.
+        assert_eq!(step_stroke_width(4.3, 1), 5.0);
+        assert_eq!(step_stroke_width(4.3, -1), 4.0);
+        assert_eq!(format_stroke_width(1.5), "1.5");
+        assert_eq!(format_stroke_width(3.0), "3");
+        assert_eq!(format_stroke_width(24.0), "24");
+    }
+
+    #[test]
+    fn tool_stroke_widths_isolate_tools_and_ignore_unsupported_modes() {
+        let mut widths = ToolStrokeWidths::new(3.0);
+        assert!(!ToolKind::Select.supports_stroke_width(FilterMode::Brush));
+        assert!(ToolKind::Pen.supports_stroke_width(FilterMode::Brush));
+        assert!(ToolKind::Mosaic.supports_stroke_width(FilterMode::Brush));
+        assert!(!ToolKind::Mosaic.supports_stroke_width(FilterMode::Rect));
+        assert!(ToolKind::Blur.supports_stroke_width(FilterMode::Brush));
+        assert!(!ToolKind::Blur.supports_stroke_width(FilterMode::Rect));
+
+        // Select and marquee filter mode reject changes.
+        assert_eq!(
+            widths.step_for(ToolKind::Select, FilterMode::Brush, 1),
+            None
+        );
+        assert_eq!(widths.step_for(ToolKind::Mosaic, FilterMode::Rect, 1), None);
+        assert_eq!(widths.step_for(ToolKind::Blur, FilterMode::Rect, -1), None);
+
+        // Adjusting Pen does not disturb Mosaic; switching back preserves each tool's width.
+        assert_eq!(
+            widths.step_for(ToolKind::Pen, FilterMode::Brush, 2),
+            Some(4.0)
+        );
+        assert_eq!(
+            widths.step_for(ToolKind::Mosaic, FilterMode::Brush, 4),
+            Some(6.0)
+        );
+        assert_eq!(widths.width_for(ToolKind::Pen), 4.0);
+        assert_eq!(widths.width_for(ToolKind::Mosaic), 6.0);
+        assert_eq!(widths.width_for(ToolKind::Arrow), 3.0);
+
+        // Bounds disable further stepping in that direction.
+        assert_eq!(
+            widths.set_for(ToolKind::Pen, FilterMode::Brush, STROKE_WIDTH_MIN),
+            Some(STROKE_WIDTH_MIN)
+        );
+        assert!(!widths.can_decrease(ToolKind::Pen, FilterMode::Brush));
+        assert!(widths.can_increase(ToolKind::Pen, FilterMode::Brush));
+        assert_eq!(widths.step_for(ToolKind::Pen, FilterMode::Brush, -1), None);
+
+        assert_eq!(
+            widths.set_for(ToolKind::Pen, FilterMode::Brush, STROKE_WIDTH_MAX),
+            Some(STROKE_WIDTH_MAX)
+        );
+        assert!(widths.can_decrease(ToolKind::Pen, FilterMode::Brush));
+        assert!(!widths.can_increase(ToolKind::Pen, FilterMode::Brush));
+        assert_eq!(widths.step_for(ToolKind::Pen, FilterMode::Brush, 1), None);
+    }
+
+    #[test]
+    fn wheel_step_accumulator_handles_discrete_and_smooth_scrolls() {
+        let mut acc = WheelStepAccumulator::default();
+        // Slow macOS mouse-wheel notch (0.1) still produces 1 step.
+        assert_eq!(acc.push_line_delta(0.1), 1);
+        assert_eq!(acc.push_line_delta(-1.0), -1);
+        assert_eq!(
+            acc.push_line_delta(10.0),
+            WheelStepAccumulator::MAX_STEPS_PER_EVENT
+        );
+        assert_eq!(acc.push_line_delta(0.0), 0);
+        assert_eq!(acc.push_line_delta(f32::NAN), 0);
+
+        // Trackpad smooth deltas accumulate across events and normalize by scale factor.
+        assert_eq!(acc.push_pixel_delta(18.0, 2.0), 0); // 9 logical px < 18
+        assert_eq!(acc.push_pixel_delta(20.0, 2.0), 1); // 19 logical px -> 1 step, 1 left
+        // Direction reversal clears opposite residual immediately.
+        assert_eq!(acc.push_pixel_delta(-36.0, 2.0), -1);
+        acc.reset();
+        assert_eq!(acc.push_pixel_delta(10.0, 1.0), 0);
     }
 }

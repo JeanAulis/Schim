@@ -322,6 +322,7 @@ pub fn run() {
                         ocr_mode: false,
                         ocr_selected_rects: &[],
                         show_tooltip: false,
+                        show_stroke_hud: false,
                         shortcuts: &ShortcutConfig::default(),
                     };
                     draw_capture_overlay(&mut s.scene, &view, &mut te);

@@ -1857,6 +1857,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     WindowEvent::CursorMoved { position, .. } => {
                         action = session.on_cursor_moved(position.x, position.y);
                     }
+                    WindowEvent::MouseWheel { delta, phase, .. } => {
+                        action = session.on_mouse_wheel(delta, phase);
+                    }
                     WindowEvent::MouseInput { state, button, .. } => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
                         action = session.on_mouse_input(state, button, &gpu, filters, te);

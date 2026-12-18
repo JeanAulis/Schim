@@ -4,13 +4,14 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
     AnnotationNode, ClickButton, ClickTracker, ColorFormat, ColorRgba, ControlHandleKind,
     DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId,
     PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig,
-    ShortcutKey, ShortcutSlot, TextStyle, ToolKind, WindowRectInfo,
+    ShortcutKey, ShortcutSlot, TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator,
+    WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
 };
 use schim_pal::RecordingFormat;
@@ -20,7 +21,7 @@ use schim_render::{
     ToolbarButtonKind, ToolbarLayout, WindowSurface, draw_capture_overlay, export_document_rgba,
     export_document_screenshot, peniko,
 };
-use winit::event::{ElementState, KeyEvent, MouseButton};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window};
 
@@ -28,6 +29,8 @@ use winit::window::{CursorIcon, Window};
 const SELECTION_EDGE_GRAB: f32 = 8.0;
 /// Grab distance (logical px) around a selection corner; corners win over edges.
 const SELECTION_CORNER_GRAB: f32 = 12.0;
+/// How long the floating thickness pill remains visible next to the cursor after wheel changes.
+const STROKE_HUD_DURATION: Duration = Duration::from_millis(900);
 
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
@@ -121,7 +124,9 @@ pub struct CaptureSession {
     active_tool: ToolKind,
     filter_mode: FilterMode,
     active_color: ColorRgba,
-    stroke_width: f32,
+    stroke_widths: ToolStrokeWidths,
+    wheel_accum: WheelStepAccumulator,
+    stroke_hud_until: Option<Instant>,
     color_format: ColorFormat,
     ocr_accurate: bool,
     cursor_logical: PointF,
@@ -213,7 +218,9 @@ impl CaptureSession {
             active_tool: ToolKind::Select,
             filter_mode: FilterMode::default(),
             active_color: default_color,
-            stroke_width,
+            stroke_widths: ToolStrokeWidths::new(stroke_width),
+            wheel_accum: WheelStepAccumulator::default(),
+            stroke_hud_until: None,
             color_format,
             ocr_accurate,
             cursor_logical: PointF::new(0.0, 0.0),
@@ -292,7 +299,7 @@ impl CaptureSession {
             active_tool: self.active_tool,
             filter_mode: self.filter_mode,
             active_color: self.active_color,
-            stroke_width: self.stroke_width,
+            stroke_width: self.active_stroke_width(),
             cursor_logical: self.cursor_logical,
             color_format: self.color_format,
             show_loupe,
@@ -300,6 +307,7 @@ impl CaptureSession {
             ocr_mode: self.ocr_mode,
             ocr_selected_rects: &self.ocr_selected_rects,
             show_tooltip: self.tooltip.is_visible(),
+            show_stroke_hud: self.stroke_hud_until.is_some_and(|t| Instant::now() < t),
             shortcuts: &self.shortcuts,
         };
 
@@ -347,9 +355,60 @@ impl CaptureSession {
         action
     }
 
-    /// Advances the toolbar tooltip's hover delay; see [`HoverTooltip::poll`].
+    /// Advances the toolbar tooltip's hover delay and the floating stroke-width HUD timeout.
     pub fn poll_tooltip(&mut self, now: Instant) -> TooltipPoll {
-        self.tooltip.poll(now)
+        let tip = self.tooltip.poll(now);
+        let hud = match self.stroke_hud_until {
+            Some(until) if now >= until => {
+                self.stroke_hud_until = None;
+                TooltipPoll::Show
+            }
+            Some(until) => TooltipPoll::At(until),
+            None => TooltipPoll::Idle,
+        };
+        match (tip, hud) {
+            (TooltipPoll::Show, _) | (_, TooltipPoll::Show) => TooltipPoll::Show,
+            (TooltipPoll::At(a), TooltipPoll::At(b)) => TooltipPoll::At(a.min(b)),
+            (TooltipPoll::At(a), TooltipPoll::Idle) | (TooltipPoll::Idle, TooltipPoll::At(a)) => {
+                TooltipPoll::At(a)
+            }
+            (TooltipPoll::Idle, TooltipPoll::Idle) => TooltipPoll::Idle,
+        }
+    }
+
+    fn active_stroke_width(&self) -> f32 {
+        self.stroke_widths.width_for(self.active_tool)
+    }
+
+    /// Adjusts the active tool's thickness via mouse wheel or trackpad scroll while editing.
+    /// Does nothing before selection confirmation, during drags/OCR/IME, or on tools without
+    /// a thickness concept (e.g. `Select` or `Mosaic`/`Blur` marquee mode).
+    pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) -> SessionAction {
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.wheel_accum.reset();
+        }
+        if !self.selection_confirmed
+            || self.ocr_mode
+            || self.ime_edit.is_some()
+            || !matches!(self.drag_mode, DragMode::None)
+            || !self.active_tool.supports_stroke_width(self.filter_mode)
+        {
+            return SessionAction::None;
+        }
+        let steps = match delta {
+            MouseScrollDelta::LineDelta(_, y) => self.wheel_accum.push_line_delta(y),
+            MouseScrollDelta::PixelDelta(pos) => self
+                .wheel_accum
+                .push_pixel_delta(pos.y, self.monitor.scale_factor),
+        };
+        if steps == 0 {
+            return SessionAction::None;
+        }
+        let _ = self
+            .stroke_widths
+            .step_for(self.active_tool, self.filter_mode, steps);
+        self.stroke_hud_until = Some(Instant::now() + STROKE_HUD_DURATION);
+        SessionAction::Redraw
     }
 
     fn handle_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
@@ -658,8 +717,9 @@ impl CaptureSession {
                             self.open_ime_at(Some(hit_id), origin, &content, font);
                             return SessionAction::Redraw;
                         }
+                        let stroke_w = self.active_stroke_width();
                         let style = TextStyle {
-                            font_size: (self.stroke_width * 4.0 + 8.0).clamp(14.0, 48.0),
+                            font_size: (stroke_w * 4.0 + 8.0).clamp(14.0, 48.0),
                             color: self.active_color,
                             ..Default::default()
                         };
@@ -667,7 +727,7 @@ impl CaptureSession {
                         SessionAction::Redraw
                     }
                     ToolKind::StepCounter => {
-                        let radius = (self.stroke_width * 3.0 + 6.0).clamp(11.0, 24.0);
+                        let radius = (self.active_stroke_width() * 3.0 + 6.0).clamp(11.0, 24.0);
                         self.doc.add_node(AnnotationNode::StepCounter {
                             id: 0,
                             center: pt,
@@ -682,7 +742,7 @@ impl CaptureSession {
                             tool,
                             pt,
                             self.active_color,
-                            self.stroke_width,
+                            self.active_stroke_width(),
                             self.filter_mode,
                         );
                         let id = self.doc.add_node(node);
@@ -982,6 +1042,8 @@ impl CaptureSession {
                     SessionAction::Redraw
                 } else if self.active_tool != ToolKind::Select {
                     self.active_tool = ToolKind::Select;
+                    self.wheel_accum.reset();
+                    self.stroke_hud_until = None;
                     SessionAction::Redraw
                 } else {
                     SessionAction::CloseAll
@@ -1028,16 +1090,43 @@ impl CaptureSession {
             ToolbarButtonKind::Tool(t) => {
                 self.exit_ocr_mode();
                 self.active_tool = t;
+                self.wheel_accum.reset();
+                self.stroke_hud_until = None;
                 SessionAction::Redraw
             }
             ToolbarButtonKind::FilterMode(mode) => {
                 self.filter_mode = mode;
+                self.wheel_accum.reset();
+                self.stroke_hud_until = None;
                 SessionAction::Redraw
             }
             ToolbarButtonKind::ColorSwatch(c) => {
                 self.active_color = c;
                 self.doc.set_selected_color(c);
                 SessionAction::Redraw
+            }
+            ToolbarButtonKind::StrokeDecrease => {
+                if self
+                    .stroke_widths
+                    .step_for(self.active_tool, self.filter_mode, -1)
+                    .is_some()
+                {
+                    SessionAction::Redraw
+                } else {
+                    SessionAction::None
+                }
+            }
+            ToolbarButtonKind::StrokeIndicator => SessionAction::None,
+            ToolbarButtonKind::StrokeIncrease => {
+                if self
+                    .stroke_widths
+                    .step_for(self.active_tool, self.filter_mode, 1)
+                    .is_some()
+                {
+                    SessionAction::Redraw
+                } else {
+                    SessionAction::None
+                }
             }
             ToolbarButtonKind::Undo => {
                 self.doc.undo();

@@ -3,13 +3,15 @@
 use schim_core::i18n;
 use schim_core::{
     ColorRgba, FilterMode, NodeId, OcrDocument, PointF, RectF, SchimDocument, ShortcutConfig,
-    ToolKind, filter_brush_radius,
+    ToolKind,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
 
-use crate::canvas::{draw_annotations, draw_brush_cursor_ring, to_kurbo_rect};
+use crate::canvas::{
+    active_brush_preview_radius, draw_annotations, draw_brush_cursor_ring, to_kurbo_rect,
+};
 use crate::filters::ResolvedFilters;
 use crate::text::TextEngine;
 use crate::toolbar::{
@@ -200,17 +202,12 @@ pub fn draw_pin_window(
 
     if view.is_editing
         && !view.ocr_mode
-        && matches!(view.active_tool, ToolKind::Mosaic | ToolKind::Blur)
-        && view.filter_mode == FilterMode::Brush
+        && let Some(radius) =
+            active_brush_preview_radius(view.active_tool, view.filter_mode, view.stroke_width)
         && let Some(pt) = view.hover_point
         && RectF::new(0.0, 0.0, img_w, img_h).contains(pt)
     {
-        draw_brush_cursor_ring(
-            scene,
-            pt,
-            filter_brush_radius(view.stroke_width) * view.zoom.max(0.1),
-            ui_to_phys,
-        );
+        draw_brush_cursor_ring(scene, pt, radius * view.zoom.max(0.1), ui_to_phys);
     }
 
     let mut layout = PinOverlayLayout::default();
@@ -225,6 +222,7 @@ pub fn draw_pin_window(
             view.active_tool,
             view.filter_mode,
             view.active_color,
+            view.stroke_width,
             view.ocr_mode,
             view.hover_point,
         );
@@ -233,6 +231,7 @@ pub fn draw_pin_window(
             PointF::new(0.0, img_h + 6.0),
             view.viewport_logical.0,
             &state,
+            text_engine,
             ui_to_phys,
         );
     }
