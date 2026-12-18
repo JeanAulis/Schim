@@ -563,7 +563,11 @@ impl Default for ShortcutConfig {
                 ShortcutKey::Char('U'),
             ),
             global_toggle_cursor: HotkeyBinding::new(
-                ShortcutModifiers::CMD_SHIFT,
+                ShortcutModifiers {
+                    alt: true,
+                    shift: true,
+                    ..ShortcutModifiers::NONE
+                },
                 ShortcutKey::Char('M'),
             ),
             local_pin: HotkeyBinding::key_only(ShortcutKey::Char('T')),
@@ -920,7 +924,7 @@ capture_copy = "DoubleClickLeft"
     #[test]
     fn default_shortcuts_have_no_conflicts_and_toggle_cursor_migrates() {
         let mut cfg = ShortcutConfig::default();
-        assert_eq!(cfg.global_toggle_cursor, "Cmd+Shift+M".parse().unwrap());
+        assert_eq!(cfg.global_toggle_cursor, "Option+Shift+M".parse().unwrap());
         assert!(cfg.global_toggle_cursor.is_valid_global());
 
         // Every default global shortcut is distinct and valid.
@@ -968,12 +972,21 @@ capture_copy = "DoubleClickLeft"
                 existing: ShortcutSlot::GlobalCapture
             })
         );
-        let alt_m: HotkeyBinding = "Alt+Shift+M".parse().unwrap();
-        assert_eq!(cfg.try_set(ShortcutSlot::GlobalToggleCursor, alt_m), Ok(()));
-        assert_eq!(cfg.global_toggle_cursor, alt_m);
+        let custom_m: HotkeyBinding = "Cmd+Shift+M".parse().unwrap();
+        assert_eq!(
+            cfg.try_set(ShortcutSlot::GlobalToggleCursor, custom_m),
+            Ok(())
+        );
+        assert_eq!(cfg.global_toggle_cursor, custom_m);
+        let saved: ShortcutConfig =
+            toml::from_str(r#"global_toggle_cursor = "Cmd+Shift+M""#).unwrap();
+        assert_eq!(saved.global_toggle_cursor, custom_m);
 
-        // Legacy TOML missing global_toggle_cursor fills in the default Cmd+Shift+M.
+        // Legacy TOML missing global_toggle_cursor fills in the default Option+Shift+M.
         let legacy: ShortcutConfig = toml::from_str("global_capture = \"F2\"").unwrap();
-        assert_eq!(legacy.global_toggle_cursor, "Cmd+Shift+M".parse().unwrap());
+        assert_eq!(
+            legacy.global_toggle_cursor,
+            "Option+Shift+M".parse().unwrap()
+        );
     }
 }

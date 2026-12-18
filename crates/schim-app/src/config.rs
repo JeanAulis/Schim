@@ -564,7 +564,7 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.shortcuts.local_ocr, "O".parse().unwrap());
         assert_eq!(
             parsed.shortcuts.global_toggle_cursor,
-            "Cmd+Shift+M".parse().unwrap()
+            "Option+Shift+M".parse().unwrap()
         );
     }
 
