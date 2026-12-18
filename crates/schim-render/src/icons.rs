@@ -39,6 +39,7 @@ pub(crate) enum Icon {
     Gif,
     ScrollCapture,
     Save,
+    SaveAs,
     Clipboard,
     Check,
     Close,
@@ -262,6 +263,18 @@ impl Icon {
                     )]
                 }
             }
+            Self::SaveAs => {
+                const {
+                    &[
+                        ghost_line(
+                            "M3.8 7.2 A1.8 1.8 0 0 1 5.6 5.4 H9.8 L11.8 7.6 H18.4 \
+                             A1.8 1.8 0 0 1 20.2 9.4 V17.6 A1.8 1.8 0 0 1 18.4 19.4 H5.6 \
+                             A1.8 1.8 0 0 1 3.8 17.6 Z",
+                        ),
+                        line("M12 10.4 V16.4 M9.4 13.8 L12 16.4 L14.6 13.8"),
+                    ]
+                }
+            }
             Self::Clipboard => {
                 const {
                     &[
@@ -388,7 +401,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 33] = [
+    const ALL: [Icon; 34] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -409,6 +422,7 @@ mod tests {
         Icon::Gif,
         Icon::ScrollCapture,
         Icon::Save,
+        Icon::SaveAs,
         Icon::Clipboard,
         Icon::Check,
         Icon::Close,

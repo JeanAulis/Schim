@@ -202,6 +202,29 @@ pub fn encode_jpeg_rgb_to_writer<W: Write>(
     rgb: &[u8],
     quality: u8,
 ) -> Result<(), RenderError> {
+    let clamped = quality.clamp(1, 100);
+    encode_jpeg_rgb_to_writer_ex(
+        writer,
+        width,
+        height,
+        scale_factor,
+        rgb,
+        clamped,
+        clamped >= 90,
+    )
+}
+
+/// Encodes tightly packed RGB8 pixels into `writer` as a JFIF JPEG with explicit chroma
+/// subsampling control (`chroma_444 = true` keeps 4:4:4 chroma for crisp colored UI text).
+pub fn encode_jpeg_rgb_to_writer_ex<W: Write>(
+    writer: W,
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    rgb: &[u8],
+    quality: u8,
+    chroma_444: bool,
+) -> Result<(), RenderError> {
     let (w, h) = jpeg_dimensions(width, height)?;
     let expected = usize::from(w) * usize::from(h) * 3;
     if rgb.len() != expected {
@@ -210,7 +233,7 @@ pub fn encode_jpeg_rgb_to_writer<W: Write>(
             rgb.len()
         )));
     }
-    let encoder = new_jpeg_encoder(writer, scale_factor, quality);
+    let encoder = new_jpeg_encoder(writer, scale_factor, quality, chroma_444);
     encoder
         .encode(rgb, w, h, jpeg_encoder::ColorType::Rgb)
         .map_err(|e| RenderError::Export(e.to_string()))
@@ -233,7 +256,8 @@ fn encode_jpeg_rgba_to_writer<W: Write>(
             rgba.len()
         )));
     }
-    let encoder = new_jpeg_encoder(writer, scale_factor, quality);
+    let clamped_q = quality.clamp(1, 100);
+    let encoder = new_jpeg_encoder(writer, scale_factor, clamped_q, clamped_q >= 90);
     let has_transparency = rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 255);
     if !has_transparency {
         encoder
@@ -271,8 +295,12 @@ fn new_jpeg_encoder<W: Write>(
     writer: W,
     scale_factor: f32,
     quality: u8,
+    chroma_444: bool,
 ) -> jpeg_encoder::Encoder<W> {
     let mut encoder = jpeg_encoder::Encoder::new(writer, quality.clamp(1, 100));
+    if chroma_444 {
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+    }
     let dpi = (72.0 * scale_factor.max(0.1))
         .round()
         .clamp(1.0, f32::from(u16::MAX)) as u16;

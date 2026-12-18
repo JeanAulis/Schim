@@ -182,6 +182,22 @@ pub fn choose_directory_dialog(_initial_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+pub fn choose_save_file_dialog(
+    _initial_dir: Option<&Path>,
+    _default_name: &str,
+    _allowed_extensions: &[&str],
+) -> Option<PathBuf> {
+    None
+}
+
+pub struct StubStatusToast;
+
+impl StubStatusToast {
+    pub fn show(_message: &str, _is_error: bool) -> Result<Self, PalError> {
+        Ok(Self)
+    }
+}
+
 pub fn has_screen_capture_permission() -> bool {
     true
 }

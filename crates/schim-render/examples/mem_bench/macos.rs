@@ -70,6 +70,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         ocr_accuracy: OcrAccuracy::default(),
         scroll_capture_rate_mode: schim_core::ScrollCaptureRateMode::default(),
         scroll_capture_speed: schim_core::ScrollCaptureSpeed::default(),
+        scroll_capture_quality: schim_core::ScrollCaptureQuality::default(),
         screenshot_format: schim_core::ScreenshotFormat::default(),
         jpeg_quality: schim_core::DEFAULT_JPEG_QUALITY,
         save_dir_display: "~/Pictures/Schim",

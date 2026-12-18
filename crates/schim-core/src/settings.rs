@@ -1,5 +1,8 @@
 //! Platform-independent settings categories, enum preferences, preset tables, and log entries.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::color::{ColorFormat, ColorRgba};
@@ -136,6 +139,120 @@ impl ScrollCaptureSpeed {
     }
 }
 
+/// Output quality tier for scrolling ("long") screenshots.
+///
+/// Balances output clarity against file size and RAM:
+/// - [`Self::Original`] (default): 100% native physical Retina resolution (no downsampling),
+///   highest sharpness, larger files, 128 MiB compressed stitch buffer cap.
+/// - [`Self::Balanced`]: 75% linear resolution (~56% pixels) with area-box downsampling,
+///   ~40–50% smaller files, 96 MiB compressed stitch buffer cap.
+/// - [`Self::Compact`]: 50% linear resolution (25% pixels; 1× logical on 2× Retina),
+///   smallest files, 64 MiB compressed stitch buffer cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum ScrollCaptureQuality {
+    #[default]
+    #[serde(rename = "original")]
+    Original,
+    #[serde(rename = "balanced")]
+    Balanced,
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ScrollCaptureQuality {
+    pub const ALL: [Self; 3] = [Self::Original, Self::Balanced, Self::Compact];
+
+    /// Resolves any unrecognized config value back to the crisp default (`Original`).
+    pub const fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::Original,
+            other => other,
+        }
+    }
+
+    /// Exact integer `(numerator, denominator)` linear scaling ratio applied on export.
+    pub const fn scale_ratio(self) -> (u32, u32) {
+        match self.normalized() {
+            Self::Original | Self::Unknown => (1, 1),
+            Self::Balanced => (3, 4),
+            Self::Compact => (1, 2),
+        }
+    }
+
+    /// Computes target output `(width, height)` for a stitched native pixel size.
+    pub const fn scaled_dimensions(self, width: u32, height: u32) -> (u32, u32) {
+        if width == 0 || height == 0 {
+            return (0, 0);
+        }
+        let (num, den) = self.scale_ratio();
+        if num == den {
+            return (width, height);
+        }
+        let scaled_w = ((width as u64 * num as u64 + (den as u64 / 2)) / den as u64) as u32;
+        let scaled_h = ((height as u64 * num as u64 + (den as u64 / 2)) / den as u64) as u32;
+        let out_w = if scaled_w == 0 { 1 } else { scaled_w };
+        let out_h = if scaled_h == 0 { 1 } else { scaled_h };
+        (out_w, out_h)
+    }
+
+    /// Output DPI scale factor matching the downscaled pixel density so Retina viewers
+    /// display all tiers at the same logical reading size.
+    pub fn effective_scale_factor(self, native_scale: f32) -> f32 {
+        let (num, den) = self.scale_ratio();
+        (native_scale.max(0.1) * (num as f32 / den as f32)).max(0.1)
+    }
+
+    /// Coordinates long-screenshot quality with the user's configured JPEG quality (`1..=100`).
+    pub const fn effective_jpeg_quality(self, base_quality: u8) -> u8 {
+        let base = if base_quality < 1 {
+            1
+        } else if base_quality > 100 {
+            100
+        } else {
+            base_quality
+        };
+        match self.normalized() {
+            Self::Original | Self::Unknown => base,
+            Self::Balanced => {
+                let scaled = ((base as u16 * 90 + 50) / 100) as u8;
+                if base >= 55 && scaled < 55 {
+                    55
+                } else if scaled < 1 {
+                    1
+                } else {
+                    scaled
+                }
+            }
+            Self::Compact => {
+                let scaled = ((base as u16 * 80 + 50) / 100) as u8;
+                if base >= 45 && scaled < 45 {
+                    45
+                } else if scaled < 1 {
+                    1
+                } else {
+                    scaled
+                }
+            }
+        }
+    }
+
+    /// Whether JPEG export should disable chroma subsampling (4:4:4) for crisp UI text.
+    pub const fn use_jpeg_444(self, effective_jpeg_quality: u8) -> bool {
+        matches!(self.normalized(), Self::Original) && effective_jpeg_quality >= 85
+    }
+
+    /// Maximum heap bytes allowed for compressed strips and buffers during scrolling capture.
+    pub const fn max_stitch_memory_bytes(self) -> usize {
+        match self.normalized() {
+            Self::Original | Self::Unknown => 128 * 1024 * 1024,
+            Self::Balanced => 96 * 1024 * 1024,
+            Self::Compact => 64 * 1024 * 1024,
+        }
+    }
+}
+
 /// File export format for saved screenshots (clipboard copy always stays lossless PNG).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub enum ScreenshotFormat {
@@ -156,6 +273,58 @@ impl ScreenshotFormat {
             Self::Jpeg => "jpg",
         }
     }
+
+    /// File extensions accepted by native Save As panels for this format.
+    pub const fn allowed_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Png => &["png"],
+            Self::Jpeg => &["jpg", "jpeg"],
+        }
+    }
+}
+
+/// Capture workflow kind used to build consistent default screenshot filenames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotSaveKind {
+    Standard,
+    Long,
+    Pin,
+}
+
+/// Builds the default screenshot filename following Schim's naming convention.
+pub fn default_screenshot_filename(
+    kind: ScreenshotSaveKind,
+    timestamp: u128,
+    format: ScreenshotFormat,
+) -> String {
+    let ext = format.extension();
+    match kind {
+        ScreenshotSaveKind::Standard => format!("Schim_{timestamp}.{ext}"),
+        ScreenshotSaveKind::Long => format!("Schim_long_{timestamp}.{ext}"),
+        ScreenshotSaveKind::Pin => format!("Schim_Pin_{timestamp}.{ext}"),
+    }
+}
+
+/// Ensures a Save As destination path carries a file extension, appending `format.extension()`
+/// when the user omitted one while preserving explicit extensions chosen in the save panel.
+pub fn ensure_screenshot_extension(path: &Path, format: ScreenshotFormat) -> PathBuf {
+    if path.extension().is_some_and(|e| !e.is_empty()) {
+        return path.to_path_buf();
+    }
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".");
+    os.push(format.extension());
+    PathBuf::from(os)
+}
+
+/// Writes encoded screenshot bytes to `path`, creating missing parent directories if needed.
+pub fn write_screenshot_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes)
 }
 
 /// Default JPEG quality (1–100) for saved screenshots.
@@ -288,3 +457,87 @@ pub const GIF_FPS_PRESETS: [u32; 3] = [10, 15, 20];
 
 pub const LOG_RETENTION_DAYS: [u32; 5] = [1, 3, 7, 14, 30];
 pub const LOG_MAX_KB_PRESETS: [u32; 4] = [256, 512, 1024, 2048];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_screenshot_filenames_follow_existing_naming_rules() {
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Standard,
+                1_700_000_000,
+                ScreenshotFormat::Png,
+            ),
+            "Schim_1700000000.png"
+        );
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Standard,
+                1_700_000_000,
+                ScreenshotFormat::Jpeg,
+            ),
+            "Schim_1700000000.jpg"
+        );
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Long,
+                1_700_000_000_123_456_789,
+                ScreenshotFormat::Png,
+            ),
+            "Schim_long_1700000000123456789.png"
+        );
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Pin,
+                1_700_000_000,
+                ScreenshotFormat::Jpeg,
+            ),
+            "Schim_Pin_1700000000.jpg"
+        );
+    }
+
+    #[test]
+    fn ensure_screenshot_extension_appends_only_when_missing() {
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/v1.0/my_shot"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/v1.0/my_shot.png")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/my_shot.jpg")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot.JPG"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/my_shot.JPG")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot.jpeg"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/my_shot.jpeg")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot.png"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/my_shot.png")
+        );
+    }
+
+    #[test]
+    fn write_screenshot_bytes_creates_parents_and_overwrites_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "schim_save_as_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("shot.png");
+        write_screenshot_bytes(&path, b"first").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        write_screenshot_bytes(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        // Writing onto a directory path fails cleanly instead of panicking.
+        assert!(write_screenshot_bytes(&dir, b"fail").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

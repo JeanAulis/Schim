@@ -26,6 +26,7 @@ pub enum ToolbarButtonKind {
     RecordGif,
     ScrollCapture,
     Save,
+    SaveAs,
     Copy,
     Cancel,
 }
@@ -143,7 +144,9 @@ fn editing_groups(active_tool: ToolKind) -> Vec<Group> {
 }
 
 fn capture_groups(active_tool: ToolKind) -> Vec<Group> {
-    use ToolbarButtonKind::{Cancel, Copy, Ocr, Pin, RecordGif, RecordMp4, Save, ScrollCapture};
+    use ToolbarButtonKind::{
+        Cancel, Copy, Ocr, Pin, RecordGif, RecordMp4, Save, SaveAs, ScrollCapture,
+    };
     let mut groups = editing_groups(active_tool);
     groups.push(icons([
         (Pin, Icon::Pin),
@@ -155,6 +158,7 @@ fn capture_groups(active_tool: ToolKind) -> Vec<Group> {
     // Confirming a capture copies it and closes the overlay, hence the check mark.
     groups.push(icons([
         (Save, Icon::Save),
+        (SaveAs, Icon::SaveAs),
         (Copy, Icon::Check),
         (Cancel, Icon::Close),
     ]));
