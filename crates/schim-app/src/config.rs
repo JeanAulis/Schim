@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use schim_core::i18n::{self, fill};
 use schim_core::settings::MenuBarClick;
 use schim_core::{
-    ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY, GpuPowerPreference, Language, LogLevel,
-    OcrAccuracy, RecordingFormatPref, ScreenshotExportOptions, ScreenshotFormat,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ThemeMode,
+    AutoSaveCleanupMode, AutoSaveRetention, ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY,
+    GpuPowerPreference, Language, LogLevel, OcrAccuracy, RecordingFormatPref,
+    ScreenshotExportOptions, ScreenshotFormat, ScrollCaptureRateMode, ScrollCaptureSpeed,
+    SettingsCategory, ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
-    config_file_path, default_log_dir, default_recording_dir, default_save_dir,
+    config_file_path, default_auto_save_dir, default_log_dir, default_recording_dir,
+    default_save_dir,
 };
 use schim_pal::platform::preferred_languages;
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,27 @@ impl Default for LogConfig {
             retention_days: 7,
             max_file_size_kb: 512,
             directory: default_log_dir(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoSaveConfig {
+    pub enabled: bool,
+    #[serde(default = "default_auto_save_dir")]
+    pub directory: PathBuf,
+    pub retention: AutoSaveRetention,
+    pub cleanup_mode: AutoSaveCleanupMode,
+}
+
+impl Default for AutoSaveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            directory: default_auto_save_dir(),
+            retention: AutoSaveRetention::SevenDays,
+            cleanup_mode: AutoSaveCleanupMode::Auto,
         }
     }
 }
@@ -96,6 +119,8 @@ pub struct AppConfig {
     pub capture_system_audio: bool,
     pub capture_microphone: bool,
     #[serde(default)]
+    pub auto_save: AutoSaveConfig,
+    #[serde(default)]
     pub shortcuts: ShortcutConfig,
     #[serde(default)]
     pub logging: LogConfig,
@@ -129,6 +154,7 @@ impl Default for AppConfig {
             gif_fps: 10,
             capture_system_audio: true,
             capture_microphone: false,
+            auto_save: AutoSaveConfig::default(),
             shortcuts: ShortcutConfig::default(),
             logging: LogConfig::default(),
         }
@@ -170,6 +196,7 @@ impl AppConfig {
                 self.scroll_capture_speed = source.scroll_capture_speed;
                 self.screenshot_format = source.screenshot_format;
                 self.jpeg_quality = source.jpeg_quality;
+                self.auto_save = source.auto_save;
             }
             SettingsCategory::Recording => {
                 self.save_directory = source.save_directory;
@@ -233,6 +260,11 @@ impl AppConfig {
             self.logging.retention_days = LogConfig::default().retention_days;
         }
         self.logging.max_file_size_kb = self.logging.max_file_size_kb.clamp(64, 16384);
+        self.auto_save.retention = self.auto_save.retention.sanitized();
+        self.auto_save.cleanup_mode = self.auto_save.cleanup_mode.sanitized();
+        if self.auto_save.directory.as_os_str().is_empty() {
+            self.auto_save.directory = default_auto_save_dir();
+        }
         for slot in self.shortcuts.sanitize() {
             tracing::warn!(
                 ?slot,
@@ -548,5 +580,52 @@ local_ocr = "DoubleClickRight"
         let mut high: AppConfig = toml::from_str("jpeg_quality = 250").unwrap();
         high.sanitize();
         assert_eq!(high.jpeg_quality, 100);
+    }
+
+    #[test]
+    fn auto_save_config_defaults_migration_roundtrip_and_reset_undo() {
+        // Legacy config without [auto_save] populates safe defaults.
+        let mut legacy: AppConfig = toml::from_str("language = \"en\"\n").unwrap();
+        legacy.sanitize();
+        assert!(!legacy.auto_save.enabled);
+        assert_eq!(legacy.auto_save.directory, default_auto_save_dir());
+        assert_eq!(legacy.auto_save.retention, AutoSaveRetention::SevenDays);
+        assert_eq!(legacy.auto_save.cleanup_mode, AutoSaveCleanupMode::Auto);
+
+        // Unknown future enum variants and empty directory sanitize safely.
+        let future = r#"
+[auto_save]
+enabled = true
+directory = ""
+retention = "ten-years"
+cleanup_mode = "ai-magic"
+"#;
+        let mut parsed: AppConfig = toml::from_str(future).unwrap();
+        parsed.sanitize();
+        assert!(parsed.auto_save.enabled);
+        assert_eq!(parsed.auto_save.directory, default_auto_save_dir());
+        assert_eq!(parsed.auto_save.retention, AutoSaveRetention::SevenDays);
+        assert_eq!(parsed.auto_save.cleanup_mode, AutoSaveCleanupMode::Auto);
+
+        // Full roundtrip with custom settings.
+        let mut custom = AppConfig::default();
+        custom.auto_save.enabled = true;
+        custom.auto_save.directory = PathBuf::from("/tmp/schim-custom-autosave");
+        custom.auto_save.retention = AutoSaveRetention::ThirtyDays;
+        custom.auto_save.cleanup_mode = AutoSaveCleanupMode::ManualOnly;
+        let toml_str = toml::to_string_pretty(&custom).unwrap();
+        let reloaded: AppConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(reloaded.auto_save, custom.auto_save);
+
+        // Reset Capture page resets auto_save; other pages leave it untouched; Undo restores it.
+        let before = custom.clone();
+        let mut other_page = custom.clone();
+        other_page.reset_page(SettingsCategory::Recording);
+        assert_eq!(other_page.auto_save, custom.auto_save);
+
+        custom.reset_page(SettingsCategory::Capture);
+        assert_eq!(custom.auto_save, AutoSaveConfig::default());
+        custom.restore_page(SettingsCategory::Capture, before.clone());
+        assert_eq!(custom.auto_save, before.auto_save);
     }
 }

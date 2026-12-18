@@ -7,9 +7,9 @@ use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    AnnotationNode, ColorRgba, ControlHandleKind, FilterMode, LogicalRect, MonitorInfo, NodeId,
-    PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig, TextStyle,
-    ToolKind,
+    AnnotationNode, AutoSaveCaptureKind, ColorRgba, ControlHandleKind, FilterMode, LogicalRect,
+    MonitorInfo, NodeId, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions,
+    ShortcutConfig, TextStyle, ToolKind,
 };
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
@@ -24,6 +24,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
 
+use crate::auto_save::{AutoSaveJob, AutoSavePayload};
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
@@ -95,6 +96,8 @@ pub struct PinWindow {
     last_click: Option<(Instant, PointF)>,
     save_dir: PathBuf,
     screenshot_export: ScreenshotExportOptions,
+    auto_save_enabled: bool,
+    auto_save_job: Option<AutoSaveJob>,
     shortcuts: ShortcutConfig,
     scene: Scene,
     /// Tooltip of the hovered button in either the action bar or the editing toolbar.
@@ -113,6 +116,7 @@ impl PinWindow {
         ocr_accurate: bool,
         save_dir: PathBuf,
         screenshot_export: ScreenshotExportOptions,
+        auto_save_enabled: bool,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
         let started = Instant::now();
@@ -191,6 +195,8 @@ impl PinWindow {
             last_click: None,
             save_dir,
             screenshot_export,
+            auto_save_enabled,
+            auto_save_job: None,
             shortcuts,
             scene: Scene::new(),
             tooltip: HoverTooltip::default(),
@@ -215,12 +221,18 @@ impl PinWindow {
         ocr_accurate: bool,
         save_dir: PathBuf,
         screenshot_export: ScreenshotExportOptions,
+        auto_save_enabled: bool,
         shortcuts: ShortcutConfig,
     ) {
         self.ocr_accurate = ocr_accurate;
         self.save_dir = save_dir;
         self.screenshot_export = screenshot_export;
+        self.auto_save_enabled = auto_save_enabled;
         self.shortcuts = shortcuts;
+    }
+
+    pub fn take_auto_save_job(&mut self) -> Option<AutoSaveJob> {
+        self.auto_save_job.take()
     }
 
     pub fn set_mouse_passthrough(&mut self, enabled: bool) {
@@ -1024,6 +1036,14 @@ impl PinWindow {
                 format = ?self.screenshot_export.format,
                 "saved Pin screenshot"
             );
+            if self.auto_save_enabled {
+                self.auto_save_job = Some(AutoSaveJob {
+                    kind: AutoSaveCaptureKind::Pin,
+                    payload: AutoSavePayload::EncodedBytes(bytes),
+                    manual_save_dir: Some(self.save_dir.clone()),
+                    export: self.screenshot_export,
+                });
+            }
         }
     }
 }

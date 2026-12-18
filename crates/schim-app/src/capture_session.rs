@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    AnnotationNode, ClickButton, ClickTracker, ColorFormat, ColorRgba, ControlHandleKind,
-    DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId,
-    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig,
-    ShortcutKey, ShortcutSlot, TextStyle, ToolKind, WindowRectInfo,
+    AnnotationNode, AutoSaveCaptureKind, ClickButton, ClickTracker, ColorFormat, ColorRgba,
+    ControlHandleKind, DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo,
+    MouseGesture, NodeId, PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument,
+    ScreenshotExportOptions, ShortcutConfig, ShortcutKey, ShortcutSlot, TextStyle, ToolKind,
+    WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
 };
 use schim_pal::RecordingFormat;
@@ -29,6 +30,7 @@ const SELECTION_EDGE_GRAB: f32 = 8.0;
 /// Grab distance (logical px) around a selection corner; corners win over edges.
 const SELECTION_CORNER_GRAB: f32 = 12.0;
 
+use crate::auto_save::{AutoSaveJob, AutoSavePayload};
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
@@ -142,6 +144,8 @@ pub struct CaptureSession {
     right_click_restore: Option<SelectionSnapshot>,
     save_dir: PathBuf,
     screenshot_export: ScreenshotExportOptions,
+    auto_save_enabled: bool,
+    auto_save_job: Option<AutoSaveJob>,
     shortcuts: ShortcutConfig,
     scene: Scene,
     /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
@@ -167,6 +171,7 @@ impl CaptureSession {
         ocr_accurate: bool,
         save_dir: PathBuf,
         screenshot_export: ScreenshotExportOptions,
+        auto_save_enabled: bool,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
         let phys = window.inner_size();
@@ -229,6 +234,8 @@ impl CaptureSession {
             right_click_restore: None,
             save_dir,
             screenshot_export,
+            auto_save_enabled,
+            auto_save_job: None,
             shortcuts,
             scene: Scene::new(),
             cursor_icon: CursorIcon::Default,
@@ -243,13 +250,19 @@ impl CaptureSession {
         ocr_accurate: bool,
         save_dir: PathBuf,
         screenshot_export: ScreenshotExportOptions,
+        auto_save_enabled: bool,
         shortcuts: ShortcutConfig,
     ) {
         self.color_format = color_format;
         self.ocr_accurate = ocr_accurate;
         self.save_dir = save_dir;
         self.screenshot_export = screenshot_export;
+        self.auto_save_enabled = auto_save_enabled;
         self.shortcuts = shortcuts;
+    }
+
+    pub fn take_auto_save_job(&mut self) -> Option<AutoSaveJob> {
+        self.auto_save_job.take()
     }
 
     pub fn resize(&mut self, gpu: &GpuContext, phys_w: u32, phys_h: u32) {
@@ -899,7 +912,7 @@ impl CaptureSession {
                 self.save_selection_to_disk(gpu, filters, text_engine);
                 SessionAction::CloseAll
             }
-            ShortcutSlot::LocalPin => self.build_pin_handoff(),
+            ShortcutSlot::LocalPin => self.build_pin_handoff(gpu, filters, text_engine),
             ShortcutSlot::LocalOcr => {
                 self.toggle_ocr_mode();
                 SessionAction::Redraw
@@ -1049,7 +1062,7 @@ impl CaptureSession {
                 self.sync_selection_from_doc();
                 SessionAction::Redraw
             }
-            ToolbarButtonKind::Pin => self.build_pin_handoff(),
+            ToolbarButtonKind::Pin => self.build_pin_handoff(gpu, filters, text_engine),
             ToolbarButtonKind::Ocr => {
                 self.toggle_ocr_mode();
                 SessionAction::Redraw
@@ -1069,9 +1082,44 @@ impl CaptureSession {
         }
     }
 
-    fn build_pin_handoff(&mut self) -> SessionAction {
+    fn build_pin_handoff(
+        &mut self,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
+        }
+        if self.auto_save_enabled {
+            let payload = if self.doc.annotations.is_empty() {
+                Some(AutoSavePayload::FrameCrop {
+                    frame: Arc::clone(&self.base_frame),
+                    crop: self.doc.crop_rect,
+                })
+            } else {
+                match export_document_rgba(
+                    gpu,
+                    filters,
+                    text_engine,
+                    &mut self.doc,
+                    Some(&self.base_layer),
+                ) {
+                    Ok(frame) => Some(AutoSavePayload::Frame(frame)),
+                    Err(e) => {
+                        tracing::error!(error = %e, "offscreen GPU export for pin auto-save failed");
+                        None
+                    }
+                }
+            };
+            if let Some(payload) = payload {
+                self.auto_save_job = Some(AutoSaveJob {
+                    kind: AutoSaveCaptureKind::Capture,
+                    payload,
+                    manual_save_dir: None,
+                    export: self.screenshot_export,
+                });
+            }
         }
         SessionAction::PinDocument {
             monitor: self.monitor.clone(),
@@ -1237,6 +1285,14 @@ impl CaptureSession {
                         "copied 1:1 Retina screenshot to clipboard"
                     );
                 }
+                if self.auto_save_enabled {
+                    self.auto_save_job = Some(AutoSaveJob {
+                        kind: AutoSaveCaptureKind::Capture,
+                        payload: AutoSavePayload::Frame(frame),
+                        manual_save_dir: None,
+                        export: self.screenshot_export,
+                    });
+                }
             }
             Err(e) => tracing::error!(error = %e, "offscreen GPU export failed"),
         }
@@ -1279,6 +1335,14 @@ impl CaptureSession {
                         bytes = bytes.len(),
                         "saved screenshot"
                     );
+                }
+                if self.auto_save_enabled {
+                    self.auto_save_job = Some(AutoSaveJob {
+                        kind: AutoSaveCaptureKind::Capture,
+                        payload: AutoSavePayload::EncodedBytes(bytes),
+                        manual_save_dir: Some(self.save_dir.clone()),
+                        export: self.screenshot_export,
+                    });
                 }
             }
             Err(e) => tracing::error!(error = %e, "offscreen screenshot export failed"),
