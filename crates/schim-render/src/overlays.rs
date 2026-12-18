@@ -1,6 +1,7 @@
 //! Renderers for Live-Text OCR overlay, vector-sharp Pin windows, and Recording HUD.
 
 use schim_core::i18n;
+use schim_core::recording::RecordingClipboardState;
 use schim_core::{
     ColorRgba, FilterMode, NodeId, OcrDocument, PointF, RectF, SchimDocument, ShortcutConfig,
     ToolKind, filter_brush_radius,
@@ -405,6 +406,155 @@ pub fn draw_recording_hud(
     HudLayout { buttons }
 }
 
+pub const RECORDING_DONE_HUD_WIDTH: f32 = 340.0;
+pub const RECORDING_DONE_HUD_HEIGHT: f32 = 40.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingDoneButtonKind {
+    Copy,
+    Open,
+    Dismiss,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RecordingDoneHudLayout {
+    pub buttons: Vec<(RecordingDoneButtonKind, RectF)>,
+}
+
+impl RecordingDoneHudLayout {
+    pub fn hit_test(&self, pt: PointF) -> Option<RecordingDoneButtonKind> {
+        self.buttons
+            .iter()
+            .find(|(_, r)| r.contains(pt))
+            .map(|(k, _)| *k)
+    }
+}
+
+pub struct RecordingDoneHudView<'a> {
+    pub viewport_logical: (f32, f32),
+    pub scale_factor: f32,
+    pub format_label: &'a str,
+    pub state: RecordingClipboardState,
+    pub hovered_button: Option<RecordingDoneButtonKind>,
+}
+
+/// Renders the compact post-recording completion pill with Copy / Open / Dismiss actions.
+pub fn draw_recording_done_hud(
+    scene: &mut Scene,
+    view: &RecordingDoneHudView<'_>,
+    text_engine: &mut TextEngine,
+) -> RecordingDoneHudLayout {
+    scene.reset();
+    let (vw, vh) = view.viewport_logical;
+    let ui_to_phys = Affine::scale(f64::from(view.scale_factor.max(0.1)));
+
+    let bg = RoundedRect::new(1.0, 1.0, f64::from(vw - 1.0), f64::from(vh - 1.0), 10.0);
+    scene.fill(
+        Fill::NonZero,
+        ui_to_phys,
+        Color::from_rgba8(24, 24, 27, 242),
+        None,
+        &bg,
+    );
+    scene.stroke(
+        &Stroke::new(1.2),
+        ui_to_phys,
+        Color::from_rgba8(255, 255, 255, 48),
+        None,
+        &bg,
+    );
+
+    let dot_color = match view.state {
+        RecordingClipboardState::SavedAndCopied | RecordingClipboardState::Copied => {
+            Color::from_rgba8(34, 197, 94, 255)
+        }
+        RecordingClipboardState::Saved => Color::from_rgba8(56, 189, 248, 255),
+        RecordingClipboardState::CopyFailed => Color::from_rgba8(245, 158, 11, 255),
+    };
+    let dot = Circle::new((16.0, f64::from(vh * 0.5)), 4.5);
+    scene.fill(Fill::NonZero, ui_to_phys, dot_color, None, &dot);
+
+    let t = i18n::t();
+    let status_template = match view.state {
+        RecordingClipboardState::Saved => t.hud_rec_saved,
+        RecordingClipboardState::SavedAndCopied => t.hud_rec_saved_copied,
+        RecordingClipboardState::Copied => t.hud_rec_copied,
+        RecordingClipboardState::CopyFailed => t.hud_rec_copy_failed,
+    };
+    let status_label = i18n::fill(status_template, &[&view.format_label]);
+
+    let pad_r = 8.0;
+    let gap = 6.0;
+    let btn_h = vh - 12.0;
+    let btn_y = 6.0;
+    let dismiss_w = 24.0;
+    let open_w = 50.0;
+    let copy_w = 50.0;
+
+    let dismiss_rect = RectF::new(vw - pad_r - dismiss_w, btn_y, dismiss_w, btn_h);
+    let open_rect = RectF::new(dismiss_rect.x - gap - open_w, btn_y, open_w, btn_h);
+    let copy_rect = RectF::new(open_rect.x - gap - copy_w, btn_y, copy_w, btn_h);
+
+    let label_max_w = (copy_rect.x - 36.0).max(60.0);
+    text_engine.draw_text(
+        scene,
+        &status_label,
+        PointF::new(28.0, vh * 0.5 - 7.5),
+        11.5,
+        ColorRgba::WHITE,
+        Some(label_max_w),
+        ui_to_phys,
+    );
+
+    let mut buttons = Vec::with_capacity(3);
+    let specs = [
+        (
+            RecordingDoneButtonKind::Copy,
+            copy_rect,
+            t.hud_rec_copy,
+            Color::from_rgba8(37, 99, 235, 240),
+            Color::from_rgba8(59, 130, 246, 250),
+        ),
+        (
+            RecordingDoneButtonKind::Open,
+            open_rect,
+            t.hud_rec_open,
+            Color::from_rgba8(63, 63, 70, 235),
+            Color::from_rgba8(82, 82, 91, 245),
+        ),
+        (
+            RecordingDoneButtonKind::Dismiss,
+            dismiss_rect,
+            "×",
+            Color::from_rgba8(63, 63, 70, 175),
+            Color::from_rgba8(82, 82, 91, 235),
+        ),
+    ];
+
+    for (kind, rect, label, fill, hover_fill) in specs {
+        let color = if view.hovered_button == Some(kind) {
+            hover_fill
+        } else {
+            fill
+        };
+        let rr = RoundedRect::from_rect(to_kurbo_rect(rect), 6.0);
+        scene.fill(Fill::NonZero, ui_to_phys, color, None, &rr);
+        let (tw, _) = text_engine.measure_text(label, 11.0, None);
+        text_engine.draw_text(
+            scene,
+            label,
+            PointF::new(rect.x + (rect.width - tw) * 0.5, rect.y + 6.0),
+            11.0,
+            ColorRgba::WHITE,
+            None,
+            ui_to_phys,
+        );
+        buttons.push((kind, rect));
+    }
+
+    RecordingDoneHudLayout { buttons }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollHudButtonKind {
     Save,
@@ -604,5 +754,40 @@ pub fn draw_scroll_capture_hud(
     ScrollHudLayout {
         buttons,
         preview_rect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_done_hud_lays_out_distinct_buttons_for_all_states() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let states = [
+            RecordingClipboardState::Saved,
+            RecordingClipboardState::SavedAndCopied,
+            RecordingClipboardState::Copied,
+            RecordingClipboardState::CopyFailed,
+        ];
+        for state in states {
+            let layout = draw_recording_done_hud(
+                &mut scene,
+                &RecordingDoneHudView {
+                    viewport_logical: (RECORDING_DONE_HUD_WIDTH, RECORDING_DONE_HUD_HEIGHT),
+                    scale_factor: 2.0,
+                    format_label: "MP4",
+                    state,
+                    hovered_button: Some(RecordingDoneButtonKind::Copy),
+                },
+                &mut text_engine,
+            );
+            assert_eq!(layout.buttons.len(), 3);
+            for (kind, rect) in &layout.buttons {
+                let center = PointF::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5);
+                assert_eq!(layout.hit_test(center), Some(*kind));
+            }
+        }
     }
 }

@@ -25,8 +25,10 @@ pub use export::{
 };
 pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{
-    HudButtonKind, HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
-    ScrollHudButtonKind, ScrollHudLayout, ScrollHudView, draw_ocr_overlay, draw_pin_window,
+    HudButtonKind, HudLayout, PinActionKind, PinOverlayLayout, PinWindowView,
+    RECORDING_DONE_HUD_HEIGHT, RECORDING_DONE_HUD_WIDTH, RecordingDoneButtonKind,
+    RecordingDoneHudLayout, RecordingDoneHudView, RecordingHudView, ScrollHudButtonKind,
+    ScrollHudLayout, ScrollHudView, draw_ocr_overlay, draw_pin_window, draw_recording_done_hud,
     draw_recording_hud, draw_scroll_capture_hud, pin_base_dest_phys,
 };
 pub use scratch::ScratchStats;

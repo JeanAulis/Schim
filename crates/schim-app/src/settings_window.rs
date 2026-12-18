@@ -450,6 +450,7 @@ impl SettingsWindow {
                 gif_fps: self.config.gif_fps,
                 capture_system_audio: self.config.capture_system_audio,
                 capture_microphone: self.config.capture_microphone,
+                copy_recording_to_clipboard: self.config.copy_recording_to_clipboard,
                 shortcuts: &self.config.shortcuts,
                 log_bytes: self.log_bytes,
                 undo,
@@ -1033,6 +1034,13 @@ impl SettingsWindow {
             DropdownId::Microphone => {
                 if let Some(&val) = [true, false].get(idx) {
                     self.config.capture_microphone = val;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::CopyRecordingToClipboard => {
+                if let Some(&val) = [true, false].get(idx) {
+                    self.config.copy_recording_to_clipboard = val;
                 } else {
                     changed = false;
                 }
