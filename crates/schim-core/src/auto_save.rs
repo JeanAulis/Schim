@@ -354,7 +354,11 @@ fn normalize_path_best_effort(path: &Path) -> PathBuf {
     if let Ok(canon) = fs::canonicalize(path) {
         return canon;
     }
-    let mut existing = path.to_path_buf();
+    let normalized = lexical_normalize(path);
+    if let Ok(canon) = fs::canonicalize(&normalized) {
+        return canon;
+    }
+    let mut existing = normalized;
     let mut tail = Vec::new();
     while !existing.as_os_str().is_empty() && !existing.exists() {
         if let Some(name) = existing.file_name() {
