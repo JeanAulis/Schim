@@ -18,12 +18,12 @@ mod imp {
         MacStatusBar as PlatformStatusBar, MacStatusToast as PlatformStatusToast,
         MacVisionOcr as PlatformOcr, NativeImeSession as PlatformImeSession, RecordingFrame,
         choose_directory_dialog, choose_save_file_dialog, configure_capture_overlay_window,
-        current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-        fetch_text_url, focus_regular_window, has_screen_capture_permission,
-        install_dmg_into_app_bundle, install_optional_component, is_update_target_writable,
-        open_file_in_default_app, open_screen_recording_settings, open_url_in_browser,
-        place_and_configure_pin_window, probe_optional_component, schedule_relaunch_app,
-        show_optional_component_prompt, show_warning_alert,
+        configure_recording_done_hud, current_app_bundle_path, current_bundle_short_version,
+        download_file_with_progress, fetch_text_url, focus_regular_window,
+        has_screen_capture_permission, install_dmg_into_app_bundle, install_optional_component,
+        is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
+        open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
+        schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
     };
 }
 
@@ -36,12 +36,13 @@ mod imp {
         StubPlatform as PlatformRecorder, StubRegionCapturer as PlatformRegionCapturer,
         StubScrollFrameOverlay as PlatformScrollFrameOverlay, StubStatusBar as PlatformStatusBar,
         StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
-        configure_capture_overlay_window, current_app_bundle_path, current_bundle_short_version,
-        download_file_with_progress, fetch_text_url, focus_regular_window,
-        has_screen_capture_permission, install_dmg_into_app_bundle, install_optional_component,
-        is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
-        open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
-        schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
+        configure_capture_overlay_window, configure_recording_done_hud, current_app_bundle_path,
+        current_bundle_short_version, download_file_with_progress, fetch_text_url,
+        focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
+        install_optional_component, is_update_target_writable, open_file_in_default_app,
+        open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
+        probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
+        show_warning_alert,
     };
 }
 
@@ -49,12 +50,13 @@ pub use imp::{
     PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
     PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,
     PlatformStatusToast, RecordingFrame, choose_directory_dialog, choose_save_file_dialog,
-    configure_capture_overlay_window, current_app_bundle_path, current_bundle_short_version,
-    download_file_with_progress, fetch_text_url, focus_regular_window,
-    has_screen_capture_permission, install_dmg_into_app_bundle, install_optional_component,
-    is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
-    open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
-    schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
+    configure_capture_overlay_window, configure_recording_done_hud, current_app_bundle_path,
+    current_bundle_short_version, download_file_with_progress, fetch_text_url,
+    focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
+    install_optional_component, is_update_target_writable, open_file_in_default_app,
+    open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
+    probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
+    show_warning_alert,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX

@@ -171,6 +171,13 @@ pub fn configure_capture_overlay_window(
     Ok(())
 }
 
+pub fn configure_recording_done_hud(
+    _window: &impl HasWindowHandle,
+    _rect: LogicalRect,
+) -> Result<(), PalError> {
+    Ok(())
+}
+
 pub fn place_and_configure_pin_window(
     _window: &impl HasWindowHandle,
     _initial_rect: Option<LogicalRect>,

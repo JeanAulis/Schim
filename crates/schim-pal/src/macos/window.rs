@@ -97,6 +97,15 @@ pub fn configure_pin_window(
     Ok(())
 }
 
+pub fn configure_recording_done_hud(
+    window: &impl HasWindowHandle,
+    rect: LogicalRect,
+) -> Result<(), PalError> {
+    let (_view, ns_win) = appkit_view_and_window(window)?;
+    ns_win.setSharingType(NSWindowSharingType::None);
+    place_and_configure_pin_window(window, Some(rect), true, false, 1.0)
+}
+
 /// Positions a floating Pin window (when `initial_rect` is supplied) and applies its AppKit flags.
 pub fn place_and_configure_pin_window(
     window: &impl HasWindowHandle,

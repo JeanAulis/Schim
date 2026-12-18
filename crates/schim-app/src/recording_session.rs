@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use schim_core::recording::{RecordingClipboardState, recording_done_hud_origin};
 use schim_core::{DisplayId, LogicalRect, MonitorInfo, PointF};
 use schim_pal::platform::{
-    RecordingFrame, configure_capture_overlay_window, default_clipboard, default_recorder,
-    open_file_in_default_app, place_and_configure_pin_window,
+    RecordingFrame, configure_capture_overlay_window, configure_recording_done_hud,
+    default_clipboard, default_recorder, open_file_in_default_app,
 };
 use schim_pal::{MediaRecorder, RecordingConfig, RecordingFormat};
 use schim_render::{
@@ -337,7 +337,7 @@ impl RecordingDoneHud {
             .with_transparent(true)
             .with_resizable(false)
             .with_active(false)
-            .with_visible(true)
+            .with_visible(false)
             .with_inner_size(LogicalSize::new(hud_w, hud_h))
             .with_position(LogicalPosition::new(hud_x, hud_y));
 
@@ -347,7 +347,9 @@ impl RecordingDoneHud {
                 .map_err(|e| format!("failed to create recording completion HUD: {e}"))?,
         );
         let hud_rect = LogicalRect::new(hud_x, hud_y, hud_w, hud_h);
-        let _ = place_and_configure_pin_window(&*window, Some(hud_rect), true, false, 1.0);
+        configure_recording_done_hud(&*window, hud_rect)
+            .map_err(|e| format!("failed to configure recording completion HUD: {e}"))?;
+        window.set_visible(true);
 
         let phys = window.inner_size();
         let win_surface = gpu
