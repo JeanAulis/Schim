@@ -7,8 +7,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSColor, NSFont, NSModalResponseOK,
     NSOpenPanel, NSSavePanel, NSTextView, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowSharingType,
-    NSWindowStyleMask, NSWorkspace,
+    NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};

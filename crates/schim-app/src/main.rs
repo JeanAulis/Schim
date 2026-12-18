@@ -883,6 +883,21 @@ impl SchimApp {
         due
     }
 
+    fn make_scroll_auto_save(&mut self) -> Option<ScrollAutoSave> {
+        if !self.config.auto_save.enabled {
+            return None;
+        }
+        let run_cleanup = self.should_run_auto_save_cleanup();
+        let proxy = self.proxy.clone();
+        Some(ScrollAutoSave {
+            config: self.config.auto_save.clone(),
+            run_cleanup,
+            on_event: Box::new(move |ev| {
+                let _ = proxy.send_event(AppUserEvent::AutoSaveFinished(Box::new(ev)));
+            }),
+        })
+    }
+
     fn dispatch_auto_save_job(&mut self, job: auto_save::AutoSaveJob) {
         if !self.config.auto_save.enabled {
             return;
@@ -1879,20 +1894,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 ScrollHudOutcome::None => {}
                 ScrollHudOutcome::FinishSave | ScrollHudOutcome::FinishCopy => {
                     if let Some(sc) = self.scroll_capture.take() {
-                        let auto_save = if self.config.auto_save.enabled {
-                            let run_cleanup = self.should_run_auto_save_cleanup();
-                            let proxy = self.proxy.clone();
-                            Some(ScrollAutoSave {
-                                config: self.config.auto_save.clone(),
-                                run_cleanup,
-                                on_event: Box::new(move |ev| {
-                                    let _ = proxy
-                                        .send_event(AppUserEvent::AutoSaveFinished(Box::new(ev)));
-                                }),
-                            })
-                        } else {
-                            None
-                        };
+                        let auto_save = self.make_scroll_auto_save();
                         self.spawn_output(
                             sc.finish(outcome == ScrollHudOutcome::FinishSave, auto_save),
                         );
@@ -1908,7 +1910,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                             pending.default_name(),
                             pending.format().allowed_extensions(),
                         ) {
-                            self.spawn_output_with_notify(pending.finish_to_path(chosen), true);
+                            let auto_save = self.make_scroll_auto_save();
+                            self.spawn_output_with_notify(
+                                pending.finish_to_path(chosen, auto_save),
+                                true,
+                            );
                         }
                     } else {
                         self.release_gpu_memory_if_idle();
@@ -2456,6 +2462,16 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         let final_path = ensure_screenshot_extension(&chosen, format);
                         match write_screenshot_bytes(&final_path, &bytes) {
                             Ok(()) => {
+                                if self.config.auto_save.enabled {
+                                    self.dispatch_auto_save_job(auto_save::AutoSaveJob {
+                                        kind: schim_core::AutoSaveCaptureKind::Capture,
+                                        payload: auto_save::AutoSavePayload::EncodedBytes(bytes),
+                                        manual_save_dir: final_path
+                                            .parent()
+                                            .map(|p| p.to_path_buf()),
+                                        export: self.config.screenshot_export_options(),
+                                    });
+                                }
                                 let msg = i18n::fill(
                                     i18n::t().capture_status_saved,
                                     &[&pretty_display_path(&final_path)],

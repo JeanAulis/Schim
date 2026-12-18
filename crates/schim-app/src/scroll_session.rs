@@ -599,6 +599,7 @@ impl PendingScrollSaveAs {
     pub fn finish_to_path(
         self,
         chosen_path: PathBuf,
+        auto_save: Option<ScrollAutoSave>,
     ) -> impl FnOnce() -> Result<crate::CaptureOutput, String> {
         let worker = self.worker;
         let scroll_quality = self.scroll_quality;
@@ -612,6 +613,20 @@ impl PendingScrollSaveAs {
             }
             let path = ensure_screenshot_extension(&chosen_path, screenshot_export.format);
             write_stitcher_to_file(&stitcher, scroll_quality, screenshot_export, &path, false)?;
+            if let Some(auto) = auto_save {
+                let fallback = default_auto_save_dir();
+                let job = AutoSaveJob {
+                    kind: AutoSaveCaptureKind::Long,
+                    payload: AutoSavePayload::CopyExistingFile(path.clone()),
+                    manual_save_dir: path.parent().map(|p| p.to_path_buf()),
+                    export: screenshot_export,
+                };
+                if let Some(ev) =
+                    write_auto_save_sync(&auto.config, &fallback, job, auto.run_cleanup)
+                {
+                    (auto.on_event)(ev);
+                }
+            }
             Ok(crate::CaptureOutput::SavedAs(path))
         }
     }
