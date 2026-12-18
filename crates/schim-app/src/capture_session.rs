@@ -10,8 +10,8 @@ use schim_core::{
     AnnotationNode, AutoSaveCaptureKind, ClickButton, ClickTracker, ColorFormat, ColorRgba,
     ControlHandleKind, DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo,
     MouseGesture, NodeId, PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument,
-    ScreenshotExportOptions, ScreenshotFormat, ScreenshotSaveKind, ShortcutConfig, ShortcutKey,
-    ShortcutSlot, TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator, WindowRectInfo,
+    ScreenshotExportOptions, ScreenshotSaveKind, ShortcutConfig, ShortcutKey, ShortcutSlot,
+    TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator, WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
     default_screenshot_filename,
 };
@@ -68,7 +68,7 @@ pub enum SessionAction {
     SaveAs {
         bytes: Vec<u8>,
         default_name: String,
-        format: ScreenshotFormat,
+        export: ScreenshotExportOptions,
     },
     SaveAsFailed(String),
 }
@@ -1483,7 +1483,7 @@ impl CaptureSession {
                 SessionAction::SaveAs {
                     bytes,
                     default_name,
-                    format: self.screenshot_export.format,
+                    export: self.screenshot_export,
                 }
             }
             Err(e) => {

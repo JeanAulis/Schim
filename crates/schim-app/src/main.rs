@@ -502,6 +502,16 @@ impl SchimApp {
         self.capture_sessions.clear();
     }
 
+    fn set_capture_overlays_visible(&self, visible: bool) {
+        for session in self.capture_sessions.values() {
+            session.window.set_visible(visible);
+            if visible {
+                let _ = configure_capture_overlay_window(&*session.window, None);
+                session.window.request_redraw();
+            }
+        }
+    }
+
     fn update_pin_menu(&self) {
         if let Some(tray) = &self.tray {
             tray.set_has_pins(!self.pins.is_empty());
@@ -1612,6 +1622,14 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                             }
                         }
                         if notify_save_status && let Some(path) = saved_as_path {
+                            if self
+                                .scroll_capture
+                                .as_ref()
+                                .is_some_and(ScrollCaptureSession::is_frozen)
+                            {
+                                self.scroll_capture = None;
+                                self.release_gpu_memory_if_idle();
+                            }
                             let msg = i18n::fill(
                                 i18n::t().capture_status_saved,
                                 &[&pretty_display_path(&path)],
@@ -1622,6 +1640,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     Err(e) => {
                         tracing::error!(error = %e, "could not finish capture");
                         if notify_save_status {
+                            if let Some(sc) = self.scroll_capture.as_ref()
+                                && sc.is_frozen()
+                            {
+                                sc.restore_after_save_as();
+                            }
                             let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&e]);
                             self.show_save_status(msg, true);
                         }
@@ -1906,22 +1929,33 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     self.release_gpu_memory_if_idle();
                 }
                 ScrollHudOutcome::FinishSaveAs => {
-                    if let Some(sc) = self.scroll_capture.take() {
-                        let pending = sc.into_save_as_pending();
-                        self.release_gpu_memory_if_idle();
-                        if let Some(chosen) = choose_save_file_dialog(
-                            Some(&self.config.save_directory),
-                            pending.default_name(),
-                            pending.format().allowed_extensions(),
-                        ) {
-                            let auto_save = self.make_scroll_auto_save();
-                            self.spawn_output_with_notify(
-                                pending.finish_to_path(chosen, auto_save),
-                                true,
-                            );
+                    let prepared = self
+                        .scroll_capture
+                        .as_mut()
+                        .map(ScrollCaptureSession::prepare_save_as);
+                    match prepared {
+                        Some(Ok(pending)) => {
+                            if let Some(chosen) = choose_save_file_dialog(
+                                Some(&self.config.save_directory),
+                                pending.default_name(),
+                                pending.format().allowed_extensions(),
+                            ) {
+                                let auto_save = self.make_scroll_auto_save();
+                                self.spawn_output_with_notify(
+                                    pending.finish_to_path(chosen, auto_save),
+                                    true,
+                                );
+                            } else if let Some(sc) = self.scroll_capture.as_ref() {
+                                // User cancelled Save As: restore frozen HUD so stitched content
+                                // is preserved for Save, Copy, or another Save As attempt.
+                                sc.restore_after_save_as();
+                            }
                         }
-                    } else {
-                        self.release_gpu_memory_if_idle();
+                        Some(Err(err)) => {
+                            let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&err]);
+                            self.show_save_status(msg, true);
+                        }
+                        None => self.release_gpu_memory_if_idle(),
                     }
                 }
                 ScrollHudOutcome::Cancel => self.cancel_scroll_capture_session(),
@@ -2454,18 +2488,21 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 SessionAction::SaveAs {
                     bytes,
                     default_name,
-                    format,
+                    export,
                 } => {
-                    self.close_all_capture_sessions();
-                    self.release_gpu_memory_if_idle();
+                    // Temporarily hide capture overlays while NSSavePanel runs; restore them if
+                    // the user cancels or writing fails so annotations are never lost.
+                    self.set_capture_overlays_visible(false);
                     if let Some(chosen) = choose_save_file_dialog(
                         Some(&self.config.save_directory),
                         &default_name,
-                        format.allowed_extensions(),
+                        export.format.allowed_extensions(),
                     ) {
-                        let final_path = ensure_screenshot_extension(&chosen, format);
+                        let final_path = ensure_screenshot_extension(&chosen, export.format);
                         match write_screenshot_bytes(&final_path, &bytes) {
                             Ok(()) => {
+                                self.close_all_capture_sessions();
+                                self.release_gpu_memory_if_idle();
                                 if self.config.auto_save.enabled {
                                     self.dispatch_auto_save_job(auto_save::AutoSaveJob {
                                         kind: schim_core::AutoSaveCaptureKind::Capture,
@@ -2473,7 +2510,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                                         manual_save_dir: final_path
                                             .parent()
                                             .map(|p| p.to_path_buf()),
-                                        export: self.config.screenshot_export_options(),
+                                        export,
                                     });
                                 }
                                 let msg = i18n::fill(
@@ -2483,15 +2520,16 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                                 self.show_save_status(msg, false);
                             }
                             Err(e) => {
+                                self.set_capture_overlays_visible(true);
                                 let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&e]);
                                 self.show_save_status(msg, true);
                             }
                         }
+                    } else {
+                        self.set_capture_overlays_visible(true);
                     }
                 }
                 SessionAction::SaveAsFailed(err) => {
-                    self.close_all_capture_sessions();
-                    self.release_gpu_memory_if_idle();
                     let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&err]);
                     self.show_save_status(msg, true);
                 }

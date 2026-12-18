@@ -159,6 +159,48 @@ impl std::fmt::Display for StreamPngError {
     }
 }
 
+/// Backing stitcher ownership for a scrolling capture session.
+///
+/// While capturing, a worker thread owns the `ScrollStitcher`. Once the user opens Save As
+/// (or finishes), the worker is stopped and joined cleanly into an `Arc<ScrollStitcher>` so
+/// cancelling or retrying Save As never discards stitched rows or detaches the capture thread.
+enum ScrollCaptureSource {
+    Running(JoinHandle<ScrollStitcher>),
+    Frozen(Arc<ScrollStitcher>),
+}
+
+impl ScrollCaptureSource {
+    fn freeze(&mut self, stop_flag: &AtomicBool) -> Result<Arc<ScrollStitcher>, String> {
+        match self {
+            Self::Frozen(stitcher) => Ok(Arc::clone(stitcher)),
+            Self::Running(_) => {
+                stop_flag.store(true, Ordering::Release);
+                // Temporarily replace with an empty frozen placeholder only while taking ownership.
+                let prev = std::mem::replace(
+                    self,
+                    Self::Frozen(Arc::new(
+                        ScrollStitcher::new(1, 1.0).expect("1px placeholder stitcher"),
+                    )),
+                );
+                let Self::Running(worker) = prev else {
+                    unreachable!();
+                };
+                worker.thread().unpark();
+                let stitcher = worker
+                    .join()
+                    .map_err(|_| "scroll capture worker panicked".to_string())?;
+                let arc = Arc::new(stitcher);
+                *self = Self::Frozen(Arc::clone(&arc));
+                Ok(arc)
+            }
+        }
+    }
+
+    fn is_frozen(&self) -> bool {
+        matches!(self, Self::Frozen(_))
+    }
+}
+
 /// Active scrolling screenshot session: click-through native border around the capture area
 /// plus a floating side panel showing live stitched preview and Save/Copy/Cancel controls.
 pub struct ScrollCaptureSession {
@@ -182,7 +224,7 @@ pub struct ScrollCaptureSession {
     preview_layer: Option<BaseLayer>,
     pending_preview: Arc<Mutex<Option<schim_core::RgbaFrame>>>,
     stop_flag: Arc<AtomicBool>,
-    worker: Option<JoinHandle<ScrollStitcher>>,
+    source: Option<ScrollCaptureSource>,
 }
 
 impl ScrollCaptureSession {
@@ -338,7 +380,7 @@ impl ScrollCaptureSession {
             preview_layer: None,
             pending_preview,
             stop_flag,
-            worker: Some(worker),
+            source: Some(ScrollCaptureSource::Running(worker)),
         })
     }
 
@@ -465,9 +507,15 @@ impl ScrollCaptureSession {
 
     fn signal_stop(&self) {
         self.stop_flag.store(true, Ordering::Release);
-        if let Some(worker) = &self.worker {
+        if let Some(ScrollCaptureSource::Running(worker)) = &self.source {
             worker.thread().unpark();
         }
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(ScrollCaptureSource::is_frozen)
     }
 
     /// Release native windows on the UI thread. The returned task owns only CPU state.
@@ -477,14 +525,19 @@ impl ScrollCaptureSession {
         auto_save: Option<ScrollAutoSave>,
     ) -> impl FnOnce() -> Result<crate::CaptureOutput, String> {
         self.signal_stop();
-        let worker = self.worker.take().expect("active scroll worker");
+        let source = self.source.take().expect("active scroll source");
         let save_dir = self.save_dir.clone();
         let scroll_quality = self.scroll_quality;
         let screenshot_export = self.screenshot_export;
         move || {
-            let stitcher = worker
-                .join()
-                .map_err(|_| "scroll capture worker panicked")?;
+            let stitcher: Arc<ScrollStitcher> = match source {
+                ScrollCaptureSource::Running(worker) => Arc::new(
+                    worker
+                        .join()
+                        .map_err(|_| "scroll capture worker panicked")?,
+                ),
+                ScrollCaptureSource::Frozen(s) => s,
+            };
             if stitcher.total_height() == 0 {
                 return Err("scroll capture finished with no rows".into());
             }
@@ -556,11 +609,20 @@ impl ScrollCaptureSession {
         }
     }
 
-    /// Stops capture and releases all native overlay windows immediately so a modal Save As
-    /// panel can be shown cleanly; the returned handle owns only CPU worker state.
-    pub fn into_save_as_pending(mut self) -> PendingScrollSaveAs {
-        self.signal_stop();
-        let worker = self.worker.take().expect("active scroll worker");
+    /// Stops capture (joining the worker once), hides the HUD and border overlay so the modal
+    /// `NSSavePanel` appears cleanly, and keeps the frozen `ScrollStitcher` alive on `self` so
+    /// cancelling or failing Save As can restore the HUD without losing any stitched content.
+    pub fn prepare_save_as(&mut self) -> Result<PendingScrollSaveAs, String> {
+        let source = self
+            .source
+            .as_mut()
+            .ok_or_else(|| "scroll capture already finished".to_string())?;
+        let stitcher = source.freeze(&self.stop_flag)?;
+        if stitcher.total_height() == 0 {
+            return Err("scroll capture finished with no rows".into());
+        }
+        self.frame_overlay = None;
+        self.window.set_visible(false);
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -570,18 +632,26 @@ impl ScrollCaptureSession {
             ts,
             self.screenshot_export.format,
         );
-        PendingScrollSaveAs {
-            worker,
+        Ok(PendingScrollSaveAs {
+            stitcher,
             scroll_quality: self.scroll_quality,
             screenshot_export: self.screenshot_export,
             default_name,
-        }
+        })
+    }
+
+    /// Restores the frozen scroll HUD after Save As is cancelled or fails so the user can retry
+    /// Save, Save As, or Copy without losing the stitched image.
+    pub fn restore_after_save_as(&self) {
+        self.window.set_visible(true);
+        let _ = configure_capture_overlay_window(&*self.window, None);
+        self.window.request_redraw();
     }
 }
 
-/// CPU-only handle to a stopped scroll capture awaiting a Save As destination from the user.
+/// CPU-only handle to a frozen scroll capture awaiting a Save As destination from the user.
 pub struct PendingScrollSaveAs {
-    worker: JoinHandle<ScrollStitcher>,
+    stitcher: Arc<ScrollStitcher>,
     scroll_quality: ScrollCaptureQuality,
     screenshot_export: ScreenshotExportOptions,
     default_name: String,
@@ -601,13 +671,10 @@ impl PendingScrollSaveAs {
         chosen_path: PathBuf,
         auto_save: Option<ScrollAutoSave>,
     ) -> impl FnOnce() -> Result<crate::CaptureOutput, String> {
-        let worker = self.worker;
+        let stitcher = self.stitcher;
         let scroll_quality = self.scroll_quality;
         let screenshot_export = self.screenshot_export;
         move || {
-            let stitcher = worker
-                .join()
-                .map_err(|_| "scroll capture worker panicked")?;
             if stitcher.total_height() == 0 {
                 return Err("scroll capture finished with no rows".into());
             }
@@ -770,6 +837,9 @@ fn write_stitcher_to_file_with_jpeg_limit(
 impl Drop for ScrollCaptureSession {
     fn drop(&mut self) {
         self.signal_stop();
+        if let Some(ScrollCaptureSource::Running(worker)) = self.source.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -1103,6 +1173,73 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["precious.jpg"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scroll_capture_source_freeze_reaps_worker_and_preserves_stitcher_across_save_as_retries() {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_c = Arc::clone(&stop_flag);
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_c = Arc::clone(&exited);
+
+        let worker = thread::spawn(move || {
+            let mut stitcher = ScrollStitcher::new(16, 2.0).unwrap();
+            let pixels: Vec<u8> = (0..16 * 32 * 4).map(|i| (i % 251) as u8).collect();
+            stitcher
+                .push_frame(schim_core::RgbaFrame::new(16, 32, 2.0, pixels).unwrap())
+                .unwrap();
+            while !stop_c.load(Ordering::Acquire) {
+                thread::park_timeout(Duration::from_millis(50));
+            }
+            exited_c.store(true, Ordering::Release);
+            stitcher
+        });
+
+        let mut source = ScrollCaptureSource::Running(worker);
+        assert!(!source.is_frozen());
+
+        // First freeze (e.g. opening Save As) stops & joins the worker cleanly.
+        let first = source.freeze(&stop_flag).unwrap();
+        assert!(source.is_frozen());
+        assert!(exited.load(Ordering::Acquire));
+        assert_eq!(first.total_height(), 32);
+
+        // Simulated Save As cancel & retry reuses the same stitched buffer with zero data loss.
+        let second = source.freeze(&stop_flag).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(second.total_height(), 32);
+
+        // PendingScrollSaveAs fails cleanly on a directory target without losing the stitcher,
+        // and a subsequent retry to a valid file succeeds.
+        let dir = std::env::temp_dir().join(format!(
+            "schim_scroll_retry_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let blocked_dir = dir.join("blocked.png");
+        fs::create_dir_all(&blocked_dir).unwrap();
+        let pending_fail = PendingScrollSaveAs {
+            stitcher: Arc::clone(&second),
+            scroll_quality: ScrollCaptureQuality::Original,
+            screenshot_export: ScreenshotExportOptions::new(ScreenshotFormat::Png, 90),
+            default_name: "long.png".into(),
+        };
+        assert!(pending_fail.finish_to_path(blocked_dir, None)().is_err());
+
+        let pending_ok = PendingScrollSaveAs {
+            stitcher: Arc::clone(&second),
+            scroll_quality: ScrollCaptureQuality::Original,
+            screenshot_export: ScreenshotExportOptions::new(ScreenshotFormat::Png, 90),
+            default_name: "long.png".into(),
+        };
+        let target = dir.join("saved.png");
+        let output = pending_ok.finish_to_path(target.clone(), None)().unwrap();
+        assert!(matches!(output, crate::CaptureOutput::SavedAs(p) if p == target));
+        assert!(fs::read(&target).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let _ = fs::remove_dir_all(&dir);
     }
