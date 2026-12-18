@@ -23,7 +23,7 @@ mod imp {
         install_dmg_into_app_bundle, install_optional_component, is_update_target_writable,
         open_file_in_default_app, open_screen_recording_settings, open_url_in_browser,
         place_and_configure_pin_window, probe_optional_component, schedule_relaunch_app,
-        show_optional_component_prompt,
+        show_optional_component_prompt, show_warning_alert,
     };
 }
 
@@ -41,7 +41,7 @@ mod imp {
         has_screen_capture_permission, install_dmg_into_app_bundle, install_optional_component,
         is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
         open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
-        schedule_relaunch_app, show_optional_component_prompt,
+        schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
     };
 }
 
@@ -54,7 +54,7 @@ pub use imp::{
     has_screen_capture_permission, install_dmg_into_app_bundle, install_optional_component,
     is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
     open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
-    schedule_relaunch_app, show_optional_component_prompt,
+    schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX

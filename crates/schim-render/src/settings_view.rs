@@ -2,13 +2,13 @@
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
-    ComponentStatus, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
-    JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS,
-    OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS, ScreenshotFormat,
-    ScrollCaptureQuality, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
-    ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
-    format_bytes,
+    AutoSaveCleanupMode, AutoSaveDirSummary, AutoSaveRetention, COLOR_FORMAT_PRESETS,
+    COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView, ComponentStatus,
+    DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS,
+    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, PointF,
+    RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureQuality,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
+    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus, format_bytes,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -330,6 +330,9 @@ pub enum DropdownId {
     ScreenshotFormat,
     JpegQuality,
     ShowCaptureCursor,
+    AutoSaveEnabled,
+    AutoSaveRetention,
+    AutoSaveCleanupMode,
     DefaultRecordingFormat,
     Mp4Resolution,
     Mp4Quality,
@@ -350,6 +353,7 @@ pub enum DirectoryTarget {
     SaveScreenshot,
     SaveRecording,
     LogDir,
+    AutoSaveDir,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,6 +385,9 @@ pub enum SettingsButtonKind {
     CopyLogs,
     ClearLogs,
     RefreshLogs,
+    CleanExpiredAutoSaves,
+    CleanAllAutoSaves,
+    ConfirmShortenAutoSaveRetention,
     RestartApp,
     Close,
 }
@@ -433,6 +440,11 @@ pub struct SettingsValuesView<'a> {
     pub screenshot_format: ScreenshotFormat,
     pub jpeg_quality: u8,
     pub show_capture_cursor: bool,
+    pub auto_save_enabled: bool,
+    pub auto_save_dir_display: &'a str,
+    pub auto_save_retention: AutoSaveRetention,
+    pub auto_save_cleanup_mode: AutoSaveCleanupMode,
+    pub auto_save_summary: Option<AutoSaveDirSummary>,
     pub save_dir_display: &'a str,
     pub recording_dir_display: &'a str,
     pub default_recording_format: RecordingFormatPref,
@@ -447,6 +459,7 @@ pub struct SettingsValuesView<'a> {
     pub log_bytes: u64,
     pub undo: Option<(Option<SettingsCategory>, bool)>,
     pub pending_confirmation: Option<SettingsButtonKind>,
+    pub pending_confirmation_detail: Option<&'a str>,
     pub retention_days: u32,
     pub log_level: LogLevel,
     pub log_file_enabled: bool,
@@ -682,10 +695,35 @@ pub fn draw_settings_panel(
     if let Some(action) = view.values.pending_confirmation {
         use SettingsButtonKind::*;
         let t = i18n::t();
-        let (title, detail) = match action {
-            ResetPageDefaults => (t.settings_confirm_page, t.reset_page_detail),
-            ResetAllDefaults => (t.settings_confirm_all, t.reset_all_detail),
-            ClearLogs => (t.btn_clear_logs, t.clear_logs_detail),
+        let (title, detail, confirm_label) = match action {
+            ResetPageDefaults => (
+                t.settings_confirm_page,
+                t.reset_page_detail,
+                t.confirm_action,
+            ),
+            ResetAllDefaults => (t.settings_confirm_all, t.reset_all_detail, t.confirm_action),
+            ClearLogs => (t.btn_clear_logs, t.clear_logs_detail, t.confirm_action),
+            CleanExpiredAutoSaves => (
+                t.auto_save_confirm_expired_title,
+                view.values
+                    .pending_confirmation_detail
+                    .unwrap_or(t.auto_save_status_no_expired),
+                t.btn_confirm_delete,
+            ),
+            CleanAllAutoSaves => (
+                t.auto_save_confirm_all_title,
+                view.values
+                    .pending_confirmation_detail
+                    .unwrap_or(t.auto_save_status_no_files),
+                t.btn_confirm_delete,
+            ),
+            ConfirmShortenAutoSaveRetention => (
+                t.auto_save_confirm_shorten_title,
+                view.values
+                    .pending_confirmation_detail
+                    .unwrap_or(t.auto_save_status_no_expired),
+                t.btn_confirm_delete,
+            ),
             _ => return layout,
         };
         layout.buttons.clear();
@@ -697,7 +735,7 @@ pub fn draw_settings_panel(
             None,
             &bg,
         );
-        let w = (vw - 48.).min(420.);
+        let w = (vw - 48.).min(440.);
         let style = TextStyle::new(14., WEIGHT_REGULAR, pal.text_primary);
         let h = 124.
             + text_engine
@@ -735,9 +773,22 @@ pub fn draw_settings_panel(
             accent_fill_hover: Color::from_rgba8(175, 30, 39, 255),
             ..pal
         };
-        for (kind, label, offset) in [
-            (CancelModal, t.btn_cancel_update, 212.),
-            (ConfirmModal, t.confirm_action, 112.),
+        let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_on_accent);
+        let confirm_w = (text_engine
+            .measure_styled_text(confirm_label, btn_style, None)
+            .0
+            + 24.)
+            .max(88.);
+        let cancel_w = (text_engine
+            .measure_styled_text(t.btn_cancel_update, btn_style, None)
+            .0
+            + 24.)
+            .max(88.);
+        let confirm_x = x + w - 24. - confirm_w;
+        let cancel_x = confirm_x - 12. - cancel_w;
+        for (kind, label, bx, bw) in [
+            (CancelModal, t.btn_cancel_update, cancel_x, cancel_w),
+            (ConfirmModal, confirm_label, confirm_x, confirm_w),
         ] {
             draw_compact_button(
                 scene,
@@ -745,7 +796,7 @@ pub fn draw_settings_panel(
                 &danger,
                 &mut layout,
                 ui_to_phys,
-                RectF::new(x + w - offset, y + h - 52., 88., CONTROL_H),
+                RectF::new(bx, y + h - 52., bw, CONTROL_H),
                 kind,
                 label,
                 kind == ConfirmModal,
@@ -2510,7 +2561,260 @@ fn draw_capture_tab(
         None,
     );
 
-    card4_y + r7_h + r8_h + r9_h
+    y = card4_y + r7_h + r8_h + r9_h + SECTION_GAP;
+
+    draw_auto_save_card(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        x,
+        y,
+        width,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_auto_save_card(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    triggers: &mut Vec<(DropdownId, RectF)>,
+    ui_to_phys: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+) -> f32 {
+    let t = i18n::t();
+    let v = &view.values;
+    let card_dd_w = card_dropdown_width(
+        text_engine,
+        &[
+            DropdownId::AutoSaveEnabled,
+            DropdownId::AutoSaveRetention,
+            DropdownId::AutoSaveCleanupMode,
+        ],
+        v,
+    );
+    let r1_h = measure_dropdown_row_h(text_engine, t.pref_auto_save_enabled_desc, width, 54.0);
+    let r2_h = measure_directory_row_h(text_engine, v.auto_save_dir_display, width, t.btn_open);
+    let r3_h = measure_dropdown_row_h(
+        text_engine,
+        t.pref_auto_save_retention_desc,
+        width,
+        card_dd_w,
+    );
+    let r4_h = measure_dropdown_row_h(
+        text_engine,
+        t.pref_auto_save_cleanup_mode_desc,
+        width,
+        card_dd_w,
+    );
+
+    let cleanup_desc = match &v.auto_save_summary {
+        None => t.auto_save_summary_error.to_string(),
+        Some(summary) if summary.total_files == 0 => t.auto_save_summary_empty.to_string(),
+        Some(summary) if summary.expired_files > 0 => {
+            let size = format_bytes(summary.total_bytes);
+            i18n::fill(
+                t.auto_save_summary_with_expired,
+                &[&summary.total_files, &size, &summary.expired_files],
+            )
+        }
+        Some(summary) => {
+            let size = format_bytes(summary.total_bytes);
+            i18n::fill(t.auto_save_summary_clean, &[&summary.total_files, &size])
+        }
+    };
+    let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_control);
+    let (ew, _) = text_engine.measure_styled_text(t.btn_clean_expired, btn_style, None);
+    let (aw, _) = text_engine.measure_styled_text(t.btn_clean_all, btn_style, None);
+    let exp_btn_w = (ew + 18.0).max(68.0);
+    let all_btn_w = (aw + 18.0).max(68.0);
+    let cleanup_desc_max_w = (width - CARD_PAD_X * 2.0 - exp_btn_w - all_btn_w - 22.0).max(96.0);
+    let r5_h = measure_row_text_h(text_engine, &cleanup_desc, cleanup_desc_max_w);
+
+    let card_h = r1_h + r2_h + r3_h + r4_h + r5_h;
+    let card_y = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.sec_auto_save,
+        card_h,
+    );
+
+    let mut ry = card_y;
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, r1_h),
+        54.0,
+        RowText {
+            title: t.pref_auto_save_enabled,
+            desc: t.pref_auto_save_enabled_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::AutoSaveEnabled,
+        bool_enabled_label(v.auto_save_enabled),
+        None,
+    );
+    ry += r1_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+
+    draw_directory_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        ui_to_phys,
+        RectF::new(x, ry, width, r2_h),
+        t.pref_auto_save_dir,
+        v.auto_save_dir_display,
+        DirectoryTarget::AutoSaveDir,
+        t.btn_open,
+    );
+    ry += r2_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, r3_h),
+        card_dd_w,
+        RowText {
+            title: t.pref_auto_save_retention,
+            desc: t.pref_auto_save_retention_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::AutoSaveRetention,
+        auto_save_retention_label(v.auto_save_retention),
+        None,
+    );
+    ry += r3_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+
+    let cleanup_mode_enabled = v.auto_save_retention.sanitized() != AutoSaveRetention::Forever;
+    draw_dropdown_row_with_enabled(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, r4_h),
+        card_dd_w,
+        RowText {
+            title: t.pref_auto_save_cleanup_mode,
+            desc: t.pref_auto_save_cleanup_mode_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::AutoSaveCleanupMode,
+        auto_save_cleanup_mode_label(v.auto_save_cleanup_mode),
+        None,
+        cleanup_mode_enabled,
+    );
+    ry += r4_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+
+    // Row 5: summary & manual cleanup actions ("Clean Expired" + "Clear All").
+    let row5_rect = RectF::new(x, ry, width, r5_h);
+    let mut row5_pal = *pal;
+    if v.auto_save_summary.is_none() {
+        row5_pal.text_muted = pal.text_status_err;
+    }
+    draw_row_text_block(
+        scene,
+        text_engine,
+        &row5_pal,
+        ui_to_phys,
+        row5_rect,
+        RowText {
+            title: t.pref_auto_save_cleanup_actions,
+            desc: &cleanup_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        cleanup_desc_max_w,
+    );
+    let btn_y = row5_rect.y + (row5_rect.height - CONTROL_H) * 0.5;
+    let all_rect = RectF::new(
+        row5_rect.right() - CARD_PAD_X - all_btn_w,
+        btn_y,
+        all_btn_w,
+        CONTROL_H,
+    );
+    let exp_rect = RectF::new(all_rect.x - exp_btn_w - 6.0, btn_y, exp_btn_w, CONTROL_H);
+
+    if cleanup_mode_enabled {
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            exp_rect,
+            SettingsButtonKind::CleanExpiredAutoSaves,
+            t.btn_clean_expired,
+            false,
+            view.hovered_button,
+            Some(layout.body_rect),
+        );
+    } else {
+        let rr = RoundedRect::from_rect(to_kurbo_rect(exp_rect), RADIUS_CONTROL);
+        scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &rr);
+        let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted);
+        let (ltw, lth) = text_engine.measure_styled_text(t.btn_clean_expired, style, None);
+        text_engine.draw_styled_text(
+            scene,
+            t.btn_clean_expired,
+            PointF::new(
+                exp_rect.x + (exp_rect.width - ltw) * 0.5,
+                exp_rect.y + (exp_rect.height - lth) * 0.5,
+            ),
+            style,
+            None,
+            ui_to_phys,
+        );
+    }
+    draw_compact_button(
+        scene,
+        text_engine,
+        pal,
+        layout,
+        ui_to_phys,
+        all_rect,
+        SettingsButtonKind::CleanAllAutoSaves,
+        t.btn_clean_all,
+        false,
+        view.hovered_button,
+        Some(layout.body_rect),
+    );
+
+    card_y + card_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3326,8 +3630,13 @@ fn card_dropdown_width(
                 | DropdownId::DefaultRecordingFormat
                 | DropdownId::Mp4Codec
                 | DropdownId::ScreenshotFormat
+                | DropdownId::AutoSaveCleanupMode
         ) {
             widest = widest.max(184.);
+            continue;
+        }
+        if id == DropdownId::AutoSaveRetention {
+            widest = widest.max(DROPDOWN_MAX_W);
             continue;
         }
         for opt in build_dropdown_options(id, values) {
@@ -3536,6 +3845,7 @@ fn draw_dropdown_row_with_enabled(
         Microphone => Some((v.capture_microphone, 0)),
         CopyRecordingToClipboard => Some((v.copy_recording_to_clipboard, 0)),
         LogToFile => Some((v.log_file_enabled, 0)),
+        AutoSaveEnabled => Some((v.auto_save_enabled, 0)),
         _ => None,
     };
     if let Some((on, true_index)) = toggle {
@@ -3584,91 +3894,108 @@ fn draw_dropdown_row_with_enabled(
         return;
     }
     let t = i18n::t();
-    if dd_id == ScrollCaptureQuality {
-        let labels = [
-            t.opt_scroll_quality_original,
-            t.opt_scroll_quality_balanced,
-            t.opt_scroll_quality_compact,
-        ];
-        let active_idx = match v.scroll_capture_quality.normalized() {
-            schim_core::ScrollCaptureQuality::Original
-            | schim_core::ScrollCaptureQuality::Unknown => 0,
-            schim_core::ScrollCaptureQuality::Balanced => 1,
-            schim_core::ScrollCaptureQuality::Compact => 2,
-        };
-        let w = (trig_w - 4.0) / 3.0;
-        for (idx, label) in labels.into_iter().enumerate() {
-            let rect = RectF::new(
-                trig_rect.x + idx as f32 * (w + 2.0),
-                trig_rect.y,
-                w,
-                CONTROL_H,
-            );
-            draw_compact_button(
-                scene,
-                text_engine,
-                pal,
-                layout,
-                ui_to_phys,
-                rect,
-                SettingsButtonKind::DropdownOption(dd_id, idx),
-                label,
-                idx == active_idx,
-                view.hovered_button,
-                Some(layout.body_rect),
-            );
-        }
-        return;
-    }
-    let segments = match dd_id {
+    let segments: Option<(&[&str], usize)> = match dd_id {
+        ScrollCaptureQuality => Some((
+            &[
+                t.opt_scroll_quality_original,
+                t.opt_scroll_quality_balanced,
+                t.opt_scroll_quality_compact,
+            ],
+            match v.scroll_capture_quality.normalized() {
+                schim_core::ScrollCaptureQuality::Original
+                | schim_core::ScrollCaptureQuality::Unknown => 0,
+                schim_core::ScrollCaptureQuality::Balanced => 1,
+                schim_core::ScrollCaptureQuality::Compact => 2,
+            },
+        )),
         GpuPower => Some((
-            [t.opt_gpu_high, t.opt_gpu_low],
-            v.gpu_power_preference == GpuPowerPreference::ALL[1],
+            &[t.opt_gpu_high, t.opt_gpu_low],
+            usize::from(v.gpu_power_preference == GpuPowerPreference::ALL[1]),
         )),
         OcrAccuracy => Some((
-            [t.opt_ocr_accurate, t.opt_ocr_fast],
-            v.ocr_accuracy == schim_core::settings::OcrAccuracy::ALL[1],
+            &[t.opt_ocr_accurate, t.opt_ocr_fast],
+            usize::from(v.ocr_accuracy == schim_core::settings::OcrAccuracy::ALL[1]),
         )),
         ScrollCaptureRateMode => Some((
-            [t.opt_scroll_mode_auto, t.opt_scroll_mode_manual],
-            v.scroll_capture_rate_mode == schim_core::settings::ScrollCaptureRateMode::ALL[1],
+            &[t.opt_scroll_mode_auto, t.opt_scroll_mode_manual],
+            usize::from(
+                v.scroll_capture_rate_mode == schim_core::settings::ScrollCaptureRateMode::ALL[1],
+            ),
         )),
         ScreenshotFormat => Some((
-            [t.opt_screenshot_png, t.opt_screenshot_jpeg],
-            v.screenshot_format == schim_core::ScreenshotFormat::Jpeg,
+            &[t.opt_screenshot_png, t.opt_screenshot_jpeg],
+            usize::from(v.screenshot_format == schim_core::ScreenshotFormat::Jpeg),
+        )),
+        AutoSaveRetention => Some((
+            &[
+                t.opt_retention_1d,
+                t.opt_retention_7d,
+                t.opt_retention_30d,
+                t.opt_retention_forever,
+            ],
+            schim_core::AutoSaveRetention::ALL
+                .iter()
+                .position(|r| *r == v.auto_save_retention.sanitized())
+                .unwrap_or(1),
+        )),
+        AutoSaveCleanupMode => Some((
+            &[t.opt_cleanup_auto, t.opt_cleanup_manual],
+            usize::from(
+                v.auto_save_cleanup_mode.sanitized() == schim_core::AutoSaveCleanupMode::ManualOnly,
+            ),
         )),
         DefaultRecordingFormat => Some((
-            ["MP4", "GIF"],
-            v.default_recording_format == RecordingFormatPref::Gif,
+            &["MP4", "GIF"],
+            usize::from(v.default_recording_format == RecordingFormatPref::Gif),
         )),
         Mp4Codec => Some((
-            ["H.264", "HEVC"],
-            v.mp4.codec == schim_core::recording::Codec::ALL[1],
+            &["H.264", "HEVC"],
+            usize::from(v.mp4.codec == schim_core::recording::Codec::ALL[1]),
         )),
         _ => None,
     };
-    if let Some((labels, second)) = segments {
-        let w = (trig_w - 2.) * 0.5;
-        for (idx, label) in labels.into_iter().enumerate() {
+    if let Some((labels, active_idx)) = segments {
+        let count = labels.len().max(1) as f32;
+        let gap = 2.0f32;
+        let w = (trig_w - gap * (count - 1.0)) / count;
+        for (idx, &label) in labels.iter().enumerate() {
             let rect = RectF::new(
-                trig_rect.x + idx as f32 * (w + 2.),
+                trig_rect.x + idx as f32 * (w + gap),
                 trig_rect.y,
                 w,
                 CONTROL_H,
             );
-            draw_compact_button(
-                scene,
-                text_engine,
-                pal,
-                layout,
-                ui_to_phys,
-                rect,
-                SettingsButtonKind::DropdownOption(dd_id, idx),
-                label,
-                idx == usize::from(second),
-                view.hovered_button,
-                Some(layout.body_rect),
-            );
+            if enabled {
+                draw_compact_button(
+                    scene,
+                    text_engine,
+                    pal,
+                    layout,
+                    ui_to_phys,
+                    rect,
+                    SettingsButtonKind::DropdownOption(dd_id, idx),
+                    label,
+                    idx == active_idx,
+                    view.hovered_button,
+                    Some(layout.body_rect),
+                );
+            } else {
+                let rr = RoundedRect::from_rect(to_kurbo_rect(rect), RADIUS_CONTROL);
+                scene.fill(Fill::NonZero, ui_to_phys, pal.bg_control, None, &rr);
+                let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted);
+                let (ltw, lth) = text_engine.measure_styled_text(label, style, None);
+                text_engine.draw_styled_text(
+                    scene,
+                    label,
+                    PointF::new(
+                        rect.x + (rect.width - ltw) * 0.5,
+                        rect.y + (rect.height - lth) * 0.5,
+                    ),
+                    style,
+                    None,
+                    ui_to_phys,
+                );
+            }
         }
         return;
     }
@@ -4522,6 +4849,30 @@ fn build_dropdown_options(
                 selected: values.show_capture_cursor == enabled,
             })
             .collect(),
+        DropdownId::AutoSaveEnabled => [true, false]
+            .into_iter()
+            .map(|enabled| DropdownOption {
+                label: bool_enabled_label(enabled).to_string(),
+                swatch: None,
+                selected: values.auto_save_enabled == enabled,
+            })
+            .collect(),
+        DropdownId::AutoSaveRetention => AutoSaveRetention::ALL
+            .into_iter()
+            .map(|ret| DropdownOption {
+                label: auto_save_retention_label(ret).to_string(),
+                swatch: None,
+                selected: values.auto_save_retention.sanitized() == ret,
+            })
+            .collect(),
+        DropdownId::AutoSaveCleanupMode => AutoSaveCleanupMode::ALL
+            .into_iter()
+            .map(|mode| DropdownOption {
+                label: auto_save_cleanup_mode_label(mode).to_string(),
+                swatch: None,
+                selected: values.auto_save_cleanup_mode.sanitized() == mode,
+            })
+            .collect(),
         DropdownId::DefaultRecordingFormat => RecordingFormatPref::ALL
             .into_iter()
             .map(|fmt| DropdownOption {
@@ -4761,6 +5112,26 @@ fn screenshot_format_label(fmt: ScreenshotFormat) -> &'static str {
     }
 }
 
+fn auto_save_retention_label(retention: AutoSaveRetention) -> &'static str {
+    let t = i18n::t();
+    match retention.sanitized() {
+        AutoSaveRetention::OneDay => t.opt_retention_1d,
+        AutoSaveRetention::SevenDays => t.opt_retention_7d,
+        AutoSaveRetention::ThirtyDays => t.opt_retention_30d,
+        AutoSaveRetention::Forever => t.opt_retention_forever,
+        AutoSaveRetention::Unknown => unreachable!(),
+    }
+}
+
+fn auto_save_cleanup_mode_label(mode: AutoSaveCleanupMode) -> &'static str {
+    let t = i18n::t();
+    match mode.sanitized() {
+        AutoSaveCleanupMode::Auto => t.opt_cleanup_auto,
+        AutoSaveCleanupMode::ManualOnly => t.opt_cleanup_manual,
+        AutoSaveCleanupMode::Unknown => unreachable!(),
+    }
+}
+
 fn jpeg_quality_label(quality: u8) -> String {
     let q = quality.clamp(1, 100);
     if q == DEFAULT_JPEG_QUALITY {
@@ -4856,6 +5227,11 @@ mod tests {
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             show_capture_cursor: false,
+            auto_save_enabled: false,
+            auto_save_dir_display: "~/Pictures/Schim/AutoSave",
+            auto_save_retention: AutoSaveRetention::SevenDays,
+            auto_save_cleanup_mode: AutoSaveCleanupMode::Auto,
+            auto_save_summary: Some(AutoSaveDirSummary::default()),
             save_dir_display: "~/Pictures/Schim",
             recording_dir_display: "~/Movies/Schim",
             default_recording_format: RecordingFormatPref::Mp4,
@@ -4870,6 +5246,7 @@ mod tests {
             log_bytes: 0,
             undo: None,
             pending_confirmation: None,
+            pending_confirmation_detail: None,
             retention_days: 7,
             log_level: LogLevel::Info,
             log_file_enabled: true,
@@ -5428,7 +5805,7 @@ mod tests {
             let mut values = sample_values(&shortcuts);
             values.show_capture_cursor = enabled;
             let view = SettingsPanelView {
-                viewport_logical: (SETTINGS_WINDOW_WIDTH, 900.0),
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 1100.0),
                 scale_factor: 2.0,
                 dark: true,
                 active_category: SettingsCategory::Capture,
@@ -5462,6 +5839,94 @@ mod tests {
                 .find(|(k, _)| *k == expected)
                 .expect("missing ShowCaptureCursor toggle");
             assert_eq!(layout.hit_test(rect.center()), Some(expected));
+        }
+    }
+
+    #[test]
+    fn auto_save_card_and_danger_cleanup_modal_hit_test_cleanly() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        // Capture tab with Forever disables cleanup mode segments & CleanExpired button.
+        let mut values = sample_values(&shortcuts);
+        values.auto_save_enabled = true;
+        values.auto_save_retention = AutoSaveRetention::Forever;
+        values.auto_save_summary = Some(AutoSaveDirSummary {
+            total_files: 3,
+            total_bytes: 12_345,
+            expired_files: 0,
+            expired_bytes: 0,
+        });
+        let view = SettingsPanelView {
+            viewport_logical: (SETTINGS_WINDOW_WIDTH, 1400.0),
+            scale_factor: 2.0,
+            dark: true,
+            active_category: SettingsCategory::Capture,
+            values,
+            app_version: "0.5.3",
+            update_status: &UpdateStatus::Idle,
+            update_notes_range: None,
+            optional_components: &[],
+            restart_needed: false,
+            dock_restart_pending: false,
+            gpu_restart_pending: false,
+            open_dropdown: None,
+            recording_slot: None,
+            hovered_button: None,
+            os_conflict_slots: &[],
+            logs: &[],
+            body_scroll_y: 0.0,
+            log_scroll_y: 0.0,
+            status_message: "",
+            status_saved: false,
+            status_is_error: false,
+        };
+        let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+        assert!(layout.buttons.iter().any(|(k, _)| {
+            *k == SettingsButtonKind::ChooseDirectory(DirectoryTarget::AutoSaveDir)
+        }));
+        assert!(
+            layout
+                .buttons
+                .iter()
+                .any(|(k, _)| *k == SettingsButtonKind::CleanAllAutoSaves)
+        );
+        assert!(
+            !layout
+                .buttons
+                .iter()
+                .any(|(k, _)| *k == SettingsButtonKind::CleanExpiredAutoSaves),
+            "CleanExpired should be disabled when retention is Forever"
+        );
+        for idx in 0..AutoSaveRetention::ALL.len() {
+            let kind = SettingsButtonKind::DropdownOption(DropdownId::AutoSaveRetention, idx);
+            let (_, rect) = layout
+                .buttons
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .expect("missing retention segment");
+            assert_eq!(layout.hit_test(rect.center()), Some(kind));
+        }
+
+        // Danger confirmation modal for retention shortening exposes Cancel & Confirm buttons.
+        let mut modal_values = sample_values(&shortcuts);
+        modal_values.pending_confirmation =
+            Some(SettingsButtonKind::ConfirmShortenAutoSaveRetention);
+        modal_values.pending_confirmation_detail =
+            Some("Found 2 expired files:\n• Schim_auto_capture_20261201_100000.png");
+        let modal_view = SettingsPanelView {
+            values: modal_values,
+            ..view
+        };
+        let modal = draw_settings_panel(&mut scene, &modal_view, &mut text_engine);
+        assert_eq!(modal.buttons.len(), 3);
+        for kind in [
+            SettingsButtonKind::CancelModal,
+            SettingsButtonKind::ConfirmModal,
+        ] {
+            let (_, rect) = modal.buttons.iter().find(|(k, _)| *k == kind).unwrap();
+            assert_eq!(modal.hit_test(rect.center()), Some(kind));
         }
     }
 }

@@ -16,11 +16,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    CoreError, DisplayId, LogicalRect, MonitorInfo, PointF, RectF, ScreenshotExportOptions,
-    ScreenshotFormat, ScreenshotSaveKind, ScrollCaptureQuality, ScrollCaptureRateMode,
-    ScrollCaptureSpeed, ScrollStitcher, StitchOutcome, default_screenshot_filename,
-    ensure_screenshot_extension,
+    AutoSaveCaptureKind, CoreError, DisplayId, LogicalRect, MonitorInfo, PointF, RectF,
+    ScreenshotExportOptions, ScreenshotFormat, ScreenshotSaveKind, ScrollCaptureQuality,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, ScrollStitcher, StitchOutcome,
+    default_screenshot_filename, ensure_screenshot_extension,
 };
+use schim_pal::paths::default_auto_save_dir;
 use schim_pal::platform::{
     PlatformScrollFrameOverlay, configure_capture_overlay_window, open_region_capturer,
 };
@@ -33,6 +34,19 @@ use winit::event::{ElementState, KeyEvent, MouseButton};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::Window;
+
+use crate::auto_save::{
+    AutoSaveEvent, AutoSaveJob, AutoSavePayload, stream_auto_save_with_fallback,
+    write_auto_save_sync,
+};
+use crate::config::AutoSaveConfig;
+
+/// Auto-save parameters passed into [`ScrollCaptureSession::finish`].
+pub struct ScrollAutoSave {
+    pub config: AutoSaveConfig,
+    pub run_cleanup: bool,
+    pub on_event: Box<dyn FnOnce(AutoSaveEvent) + Send>,
+}
 
 /// Polling cadence bounds for [`ScrollCaptureRateMode::Auto`].
 const AUTO_MIN_MS: u64 = 70;
@@ -457,7 +471,11 @@ impl ScrollCaptureSession {
     }
 
     /// Release native windows on the UI thread. The returned task owns only CPU state.
-    pub fn finish(mut self, save: bool) -> impl FnOnce() -> Result<crate::CaptureOutput, String> {
+    pub fn finish(
+        mut self,
+        save: bool,
+        auto_save: Option<ScrollAutoSave>,
+    ) -> impl FnOnce() -> Result<crate::CaptureOutput, String> {
         self.signal_stop();
         let worker = self.worker.take().expect("active scroll worker");
         let save_dir = self.save_dir.clone();
@@ -482,12 +500,57 @@ impl ScrollCaptureSession {
                 );
                 let path = save_dir.join(filename);
                 write_stitcher_to_file(&stitcher, scroll_quality, screenshot_export, &path, true)?;
+                if let Some(auto) = auto_save {
+                    let fallback = default_auto_save_dir();
+                    let job = AutoSaveJob {
+                        kind: AutoSaveCaptureKind::Long,
+                        payload: AutoSavePayload::CopyExistingFile(path.clone()),
+                        manual_save_dir: Some(save_dir),
+                        export: screenshot_export,
+                    };
+                    if let Some(ev) =
+                        write_auto_save_sync(&auto.config, &fallback, job, auto.run_cleanup)
+                    {
+                        (auto.on_event)(ev);
+                    }
+                }
                 Ok(crate::CaptureOutput::File(path))
             } else {
                 // Clipboard copy stays lossless PNG while honoring the configured scroll quality.
                 let mut png = Vec::new();
                 stream_stitcher_to_png(&stitcher, scroll_quality, &mut png)
                     .map_err(|e| e.to_string())?;
+                if let Some(auto) = auto_save {
+                    let fallback = default_auto_save_dir();
+                    let ev = match screenshot_export.format {
+                        ScreenshotFormat::Png => stream_auto_save_with_fallback(
+                            &auto.config,
+                            &fallback,
+                            AutoSaveCaptureKind::Long,
+                            screenshot_export,
+                            auto.run_cleanup,
+                            |writer| writer.write_all(&png).map_err(|e| e.to_string()),
+                        ),
+                        ScreenshotFormat::Jpeg => stream_auto_save_with_fallback(
+                            &auto.config,
+                            &fallback,
+                            AutoSaveCaptureKind::Long,
+                            screenshot_export,
+                            auto.run_cleanup,
+                            |writer| {
+                                write_stitcher_to_jpeg(
+                                    &stitcher,
+                                    scroll_quality,
+                                    writer,
+                                    screenshot_export.jpeg_quality,
+                                )
+                            },
+                        ),
+                    };
+                    if let Some(ev) = ev {
+                        (auto.on_event)(ev);
+                    }
+                }
                 Ok(crate::CaptureOutput::Png(png))
             }
         }

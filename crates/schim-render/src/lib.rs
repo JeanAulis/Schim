@@ -21,8 +21,8 @@ pub use canvas::{CaptureOverlayView, draw_annotations, draw_capture_overlay};
 pub use context::{BaseDraw, BaseLayer, GpuContext, WindowSurface, set_preferred_gpu_power};
 pub use export::{
     encode_jpeg, encode_jpeg_rgb_to_writer, encode_jpeg_rgb_to_writer_ex, encode_png,
-    encode_screenshot, export_document_png, export_document_rgba, export_document_screenshot,
-    readback_rgba_texture,
+    encode_png_to_writer, encode_screenshot, encode_screenshot_to_writer, export_document_png,
+    export_document_rgba, export_document_screenshot, readback_rgba_texture,
 };
 pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{

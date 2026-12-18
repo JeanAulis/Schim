@@ -1,16 +1,18 @@
 //! GPU-rendered macOS Settings window controller, dropdown state, and PhysicalKey recorder.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use schim_core::i18n;
 use schim_core::{
-    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, ComponentStateView,
-    DOUBLE_CLICK_SLOP, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS,
-    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy,
-    PointF, RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureQuality,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutKey, ShortcutModifiers,
-    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
+    AutoSaveCleanupMode, AutoSaveCleanupScope, AutoSaveDirSummary, AutoSaveEntry,
+    AutoSaveRetention, COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker,
+    ComponentStateView, DOUBLE_CLICK_SLOP, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
+    JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS,
+    MouseGesture, OcrAccuracy, PointF, RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat,
+    ScrollCaptureQuality, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutKey,
+    ShortcutModifiers, ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
+    find_cleanup_candidates, format_bytes, summarize_auto_save_dir,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -134,6 +136,7 @@ pub enum SettingsOutcome {
     UndoRequested,
     BackupRequested,
     ClearLogsRequested,
+    CleanAutoSavesRequested(AutoSaveCleanupScope, Option<AppConfig>),
     ReloadRequested,
     OpenConfigRequested,
     CheckForUpdatesRequested,
@@ -146,6 +149,14 @@ pub enum SettingsOutcome {
     CancelComponentRequested(usize),
     RestartAppRequested,
     CloseWindow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingAutoSaveCleanup {
+    scope: AutoSaveCleanupScope,
+    /// Present when this modal was triggered by shortening `auto_save.retention`:
+    /// `(previous_retention, new_retention)`. Applied only on Confirm; reverted on Cancel.
+    shorten_retention: Option<(AutoSaveRetention, AutoSaveRetention)>,
 }
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
@@ -169,7 +180,10 @@ pub struct SettingsWindow {
     cached_logs: Vec<LogEntry>,
     cached_log_gen: u64,
     log_bytes: u64,
+    auto_save_summary: Option<AutoSaveDirSummary>,
     pending_confirmation: Option<SettingsButtonKind>,
+    pending_confirmation_detail: Option<String>,
+    pending_auto_save_cleanup: Option<PendingAutoSaveCleanup>,
     saved_until: Option<Instant>,
     status_message: String,
     status_is_error: bool,
@@ -233,6 +247,13 @@ impl SettingsWindow {
 
         window.request_redraw();
 
+        let auto_save_summary = summarize_auto_save_dir(
+            &config.auto_save.directory,
+            config.auto_save.retention,
+            SystemTime::now(),
+        )
+        .ok();
+
         Ok(Self {
             window,
             win_surface,
@@ -252,7 +273,10 @@ impl SettingsWindow {
             cached_logs: Vec::new(),
             cached_log_gen: 0,
             log_bytes: 0,
+            auto_save_summary,
             pending_confirmation: None,
+            pending_confirmation_detail: None,
+            pending_auto_save_cleanup: None,
             saved_until: None,
             status_message,
             status_is_error,
@@ -280,6 +304,10 @@ impl SettingsWindow {
     }
 
     pub fn refresh_logs_if_needed(&mut self) {
+        if self.active_category == SettingsCategory::Capture {
+            self.refresh_auto_save_summary();
+            self.window.request_redraw();
+        }
         if self.active_category == SettingsCategory::Logs {
             let log_gen = logging::generation();
             if log_gen != self.cached_log_gen {
@@ -293,6 +321,17 @@ impl SettingsWindow {
     pub fn refresh_usage(&mut self) {
         self.log_bytes = logging::disk_usage(&self.config.logging.directory);
         self.pending_confirmation = None;
+        self.pending_confirmation_detail = None;
+        self.pending_auto_save_cleanup = None;
+    }
+
+    pub fn refresh_auto_save_summary(&mut self) {
+        self.auto_save_summary = summarize_auto_save_dir(
+            &self.config.auto_save.directory,
+            self.config.auto_save.retention,
+            SystemTime::now(),
+        )
+        .ok();
     }
 
     pub fn current_logs(&self) -> &[LogEntry] {
@@ -302,6 +341,9 @@ impl SettingsWindow {
     pub fn show_save_result(&mut self, result: std::io::Result<()>) {
         if let Err(err) = result {
             self.set_status(i18n::fill(i18n::t().settings_save_failed, &[&err]), true);
+            return;
+        }
+        if self.status_is_error {
             return;
         }
         let stamp = schim_pal::platform::local_timestamp_now();
@@ -343,7 +385,10 @@ impl SettingsWindow {
         status_is_error: bool,
     ) {
         self.pending_confirmation = None;
+        self.pending_confirmation_detail = None;
+        self.pending_auto_save_cleanup = None;
         self.config = config;
+        self.refresh_auto_save_summary();
         self.window.set_theme(winit_theme(self.config.theme));
         self.os_conflict_slots = os_conflict_slots;
         self.recording_slot = None;
@@ -418,6 +463,7 @@ impl SettingsWindow {
         let dark = self.is_dark();
 
         let save_dir_display = pretty_display_path(&self.config.save_directory);
+        let auto_save_dir_display = pretty_display_path(&self.config.auto_save.directory);
         let recording_dir_display = pretty_display_path(&self.config.recording_directory);
         let log_dir_display = pretty_display_path(&self.config.logging.directory);
 
@@ -444,6 +490,11 @@ impl SettingsWindow {
                 screenshot_format: self.config.screenshot_format,
                 jpeg_quality: self.config.jpeg_quality,
                 show_capture_cursor: self.config.show_capture_cursor,
+                auto_save_enabled: self.config.auto_save.enabled,
+                auto_save_dir_display: &auto_save_dir_display,
+                auto_save_retention: self.config.auto_save.retention,
+                auto_save_cleanup_mode: self.config.auto_save.cleanup_mode,
+                auto_save_summary: self.auto_save_summary.clone(),
                 save_dir_display: &save_dir_display,
                 recording_dir_display: &recording_dir_display,
                 default_recording_format: self.config.default_recording_format,
@@ -465,6 +516,7 @@ impl SettingsWindow {
                 log_bytes: self.log_bytes,
                 undo,
                 pending_confirmation: self.pending_confirmation,
+                pending_confirmation_detail: self.pending_confirmation_detail.as_deref(),
                 retention_days: self.config.logging.retention_days,
                 log_level: self.config.logging.level,
                 log_file_enabled: self.config.logging.file_enabled,
@@ -572,7 +624,7 @@ impl SettingsWindow {
                 Some(SettingsButtonKind::ConfirmModal) => {}
                 Some(SettingsButtonKind::ModalPanel) => return SettingsOutcome::None,
                 _ => {
-                    self.pending_confirmation = None;
+                    self.dismiss_confirmation();
                     return SettingsOutcome::Redraw;
                 }
             }
@@ -662,8 +714,29 @@ impl SettingsWindow {
             | SettingsButtonKind::ClearLogs => {
                 self.recording_slot = None;
                 self.pending_confirmation = Some(btn);
+                self.pending_confirmation_detail = None;
+                self.pending_auto_save_cleanup = None;
                 SettingsOutcome::Redraw
             }
+            SettingsButtonKind::CleanExpiredAutoSaves => {
+                self.recording_slot = None;
+                let retention = self.config.auto_save.retention.sanitized();
+                if retention == AutoSaveRetention::Forever {
+                    return SettingsOutcome::None;
+                }
+                self.prepare_manual_auto_save_cleanup(
+                    SettingsButtonKind::CleanExpiredAutoSaves,
+                    AutoSaveCleanupScope::Expired(retention),
+                )
+            }
+            SettingsButtonKind::CleanAllAutoSaves => {
+                self.recording_slot = None;
+                self.prepare_manual_auto_save_cleanup(
+                    SettingsButtonKind::CleanAllAutoSaves,
+                    AutoSaveCleanupScope::All,
+                )
+            }
+            SettingsButtonKind::ConfirmShortenAutoSaveRetention => SettingsOutcome::None,
             SettingsButtonKind::ModalPanel | SettingsButtonKind::CancelModal => {
                 SettingsOutcome::None
             }
@@ -671,8 +744,28 @@ impl SettingsWindow {
                 let Some(btn) = self.pending_confirmation.take() else {
                     return SettingsOutcome::None;
                 };
+                self.pending_confirmation_detail = None;
+                let cleanup_plan = self.pending_auto_save_cleanup.take();
                 if btn == SettingsButtonKind::ClearLogs {
                     return SettingsOutcome::ClearLogsRequested;
+                }
+                if matches!(
+                    btn,
+                    SettingsButtonKind::CleanExpiredAutoSaves
+                        | SettingsButtonKind::CleanAllAutoSaves
+                        | SettingsButtonKind::ConfirmShortenAutoSaveRetention
+                ) {
+                    return match cleanup_plan {
+                        Some(plan) => {
+                            let updated_cfg =
+                                confirm_pending_auto_save_cleanup(&mut self.config, plan);
+                            if updated_cfg.is_some() {
+                                self.refresh_auto_save_summary();
+                            }
+                            SettingsOutcome::CleanAutoSavesRequested(plan.scope, updated_cfg)
+                        }
+                        None => SettingsOutcome::Redraw,
+                    };
                 }
                 let change = if btn == SettingsButtonKind::ResetAllDefaults {
                     self.config = AppConfig {
@@ -684,6 +777,7 @@ impl SettingsWindow {
                     self.config.reset_page(self.active_category);
                     ConfigChange::ResetPage(self.active_category)
                 };
+                self.refresh_auto_save_summary();
                 self.window.set_theme(winit_theme(self.config.theme));
                 SettingsOutcome::ConfigUpdated(self.config.clone(), change)
             }
@@ -749,8 +843,9 @@ impl SettingsWindow {
         }
 
         if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape))
-            && self.pending_confirmation.take().is_some()
+            && self.pending_confirmation.is_some()
         {
+            self.dismiss_confirmation();
             return SettingsOutcome::Redraw;
         }
         if let Some(slot) = self.recording_slot {
@@ -863,6 +958,8 @@ impl SettingsWindow {
 
     fn switch_category(&mut self, cat: SettingsCategory) {
         self.pending_confirmation = None;
+        self.pending_confirmation_detail = None;
+        self.pending_auto_save_cleanup = None;
         if self.active_category != cat {
             self.active_category = cat;
             self.body_scroll_y = 0.0;
@@ -870,10 +967,79 @@ impl SettingsWindow {
         }
         self.recording_slot = None;
         self.open_dropdown = None;
+        if cat == SettingsCategory::Capture {
+            self.refresh_auto_save_summary();
+        }
         if cat == SettingsCategory::Logs {
             self.refresh_usage();
             self.cached_logs = logging::snapshot_entries();
             self.cached_log_gen = logging::generation();
+        }
+    }
+
+    fn dismiss_confirmation(&mut self) {
+        self.pending_confirmation = None;
+        self.pending_confirmation_detail = None;
+        if let Some(plan) = self.pending_auto_save_cleanup.take()
+            && let Some(msg) = cancel_pending_auto_save_cleanup(&mut self.config, plan)
+        {
+            self.saved_until = None;
+            self.status_message = msg;
+            self.status_is_error = false;
+            self.refresh_auto_save_summary();
+        }
+    }
+
+    fn prepare_manual_auto_save_cleanup(
+        &mut self,
+        button: SettingsButtonKind,
+        scope: AutoSaveCleanupScope,
+    ) -> SettingsOutcome {
+        let t = i18n::t();
+        match find_cleanup_candidates(&self.config.auto_save.directory, scope, SystemTime::now()) {
+            Ok(candidates) if candidates.is_empty() => {
+                self.refresh_auto_save_summary();
+                let msg = match scope {
+                    AutoSaveCleanupScope::Expired(_) => t.auto_save_status_no_expired,
+                    AutoSaveCleanupScope::All => t.auto_save_status_no_files,
+                };
+                self.set_status(msg.to_string(), false);
+                SettingsOutcome::Redraw
+            }
+            Ok(candidates) => {
+                let total_bytes: u64 = candidates
+                    .iter()
+                    .fold(0u64, |acc, e| acc.saturating_add(e.size_bytes));
+                let size_str = format_bytes(total_bytes);
+                let file_list = format_candidate_preview(&candidates);
+                let detail = match scope {
+                    AutoSaveCleanupScope::Expired(ret) => i18n::fill(
+                        t.auto_save_confirm_expired_detail,
+                        &[
+                            &candidates.len(),
+                            &retention_display_label(ret),
+                            &size_str,
+                            &file_list,
+                        ],
+                    ),
+                    AutoSaveCleanupScope::All => i18n::fill(
+                        t.auto_save_confirm_all_detail,
+                        &[&candidates.len(), &size_str, &file_list],
+                    ),
+                };
+                self.pending_confirmation = Some(button);
+                self.pending_confirmation_detail = Some(detail);
+                self.pending_auto_save_cleanup = Some(PendingAutoSaveCleanup {
+                    scope,
+                    shorten_retention: None,
+                });
+                SettingsOutcome::Redraw
+            }
+            Err(err) => {
+                self.auto_save_summary = None;
+                self.set_status(i18n::fill(t.auto_save_status_scan_failed, &[&err]), true);
+                SettingsOutcome::Redraw
+            }
         }
     }
 
@@ -1006,6 +1172,52 @@ impl SettingsWindow {
                     changed = false;
                 }
             }
+            DropdownId::AutoSaveEnabled => {
+                if let Some(&enabled) = [true, false].get(idx) {
+                    self.config.auto_save.enabled = enabled;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::AutoSaveRetention => {
+                if let Some(&new_ret) = AutoSaveRetention::ALL.get(idx) {
+                    match select_auto_save_retention(&mut self.config, new_ret, SystemTime::now()) {
+                        RetentionSelectionOutcome::Unchanged => {
+                            changed = false;
+                        }
+                        RetentionSelectionOutcome::Applied => {
+                            self.refresh_auto_save_summary();
+                        }
+                        RetentionSelectionOutcome::NeedsConfirmation { detail, plan } => {
+                            self.pending_confirmation =
+                                Some(SettingsButtonKind::ConfirmShortenAutoSaveRetention);
+                            self.pending_confirmation_detail = Some(detail);
+                            self.pending_auto_save_cleanup = Some(plan);
+                            return SettingsOutcome::Redraw;
+                        }
+                        RetentionSelectionOutcome::ScanFailed(err) => {
+                            self.auto_save_summary = None;
+                            self.saved_until = None;
+                            self.status_message =
+                                i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err]);
+                            self.status_is_error = true;
+                            return SettingsOutcome::ConfigUpdated(
+                                self.config.clone(),
+                                ConfigChange::Edit,
+                            );
+                        }
+                    }
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::AutoSaveCleanupMode => {
+                if let Some(&mode) = AutoSaveCleanupMode::ALL.get(idx) {
+                    self.config.auto_save.cleanup_mode = mode;
+                } else {
+                    changed = false;
+                }
+            }
             DropdownId::DefaultRecordingFormat => {
                 if let Some(&fmt) = RecordingFormatPref::ALL.get(idx) {
                     self.config.default_recording_format = fmt;
@@ -1114,6 +1326,124 @@ impl SettingsWindow {
     }
 }
 
+enum RetentionSelectionOutcome {
+    Unchanged,
+    Applied,
+    NeedsConfirmation {
+        detail: String,
+        plan: PendingAutoSaveCleanup,
+    },
+    ScanFailed(std::io::Error),
+}
+
+/// Evaluates selecting `new_ret` for `config.auto_save.retention`.
+///
+/// When shortening retention and expired auto-saved files exist, leaves `config` unchanged and
+/// returns [`RetentionSelectionOutcome::NeedsConfirmation`] so cancelling restores the previous
+/// setting without modifying config or deleting files.
+fn select_auto_save_retention(
+    config: &mut AppConfig,
+    new_ret: AutoSaveRetention,
+    now: SystemTime,
+) -> RetentionSelectionOutcome {
+    let old_ret = config.auto_save.retention.sanitized();
+    let new_ret = new_ret.sanitized();
+    if new_ret == old_ret {
+        return RetentionSelectionOutcome::Unchanged;
+    }
+    if new_ret.is_shorter_than(old_ret) {
+        let scope = AutoSaveCleanupScope::Expired(new_ret);
+        match find_cleanup_candidates(&config.auto_save.directory, scope, now) {
+            Ok(candidates) if !candidates.is_empty() => {
+                let t = i18n::t();
+                let total_bytes: u64 = candidates
+                    .iter()
+                    .fold(0u64, |acc, e| acc.saturating_add(e.size_bytes));
+                let size_str = format_bytes(total_bytes);
+                let file_list = format_candidate_preview(&candidates);
+                let detail = i18n::fill(
+                    t.auto_save_confirm_shorten_detail,
+                    &[
+                        &retention_display_label(new_ret),
+                        &candidates.len(),
+                        &size_str,
+                        &file_list,
+                    ],
+                );
+                return RetentionSelectionOutcome::NeedsConfirmation {
+                    detail,
+                    plan: PendingAutoSaveCleanup {
+                        scope,
+                        shorten_retention: Some((old_ret, new_ret)),
+                    },
+                };
+            }
+            Ok(_) => {}
+            Err(err) => {
+                config.auto_save.retention = new_ret;
+                return RetentionSelectionOutcome::ScanFailed(err);
+            }
+        }
+    }
+    config.auto_save.retention = new_ret;
+    RetentionSelectionOutcome::Applied
+}
+
+/// Applies the pending shorter retention to `config` when the user confirms the red danger modal.
+fn confirm_pending_auto_save_cleanup(
+    config: &mut AppConfig,
+    plan: PendingAutoSaveCleanup,
+) -> Option<AppConfig> {
+    let (_, new_ret) = plan.shorten_retention?;
+    config.auto_save.retention = new_ret;
+    Some(config.clone())
+}
+
+/// Restores the previous retention (leaving config unchanged) and returns the status notice
+/// when the user cancels a retention-shortening confirmation modal.
+fn cancel_pending_auto_save_cleanup(
+    config: &mut AppConfig,
+    plan: PendingAutoSaveCleanup,
+) -> Option<String> {
+    let (old_ret, _) = plan.shorten_retention?;
+    config.auto_save.retention = old_ret;
+    Some(i18n::fill(
+        i18n::t().auto_save_status_kept_old,
+        &[&retention_display_label(old_ret)],
+    ))
+}
+
+fn retention_display_label(retention: AutoSaveRetention) -> &'static str {
+    let t = i18n::t();
+    match retention.sanitized() {
+        AutoSaveRetention::OneDay => t.opt_retention_1d,
+        AutoSaveRetention::SevenDays => t.opt_retention_7d,
+        AutoSaveRetention::ThirtyDays => t.opt_retention_30d,
+        AutoSaveRetention::Forever => t.opt_retention_forever,
+        AutoSaveRetention::Unknown => unreachable!(),
+    }
+}
+
+/// Formats up to 4 candidate filenames for the danger confirmation modal so it stays compact
+/// even at the minimum window height.
+fn format_candidate_preview(entries: &[AutoSaveEntry]) -> String {
+    const MAX_SHOWN: usize = 4;
+    let mut lines = String::new();
+    for entry in entries.iter().take(MAX_SHOWN) {
+        lines.push_str("• ");
+        lines.push_str(&entry.file_name);
+        lines.push('\n');
+    }
+    if entries.len() > MAX_SHOWN {
+        lines.push_str(&i18n::fill(
+            i18n::t().auto_save_confirm_more_files,
+            &[&(entries.len() - MAX_SHOWN)],
+        ));
+        lines.push('\n');
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1138,5 +1468,107 @@ mod tests {
         let enter =
             key_event_to_binding(PhysicalKey::Code(KeyCode::Enter), ModifiersState::empty());
         assert_eq!(enter, Some(ShortcutConfig::default().capture_copy));
+    }
+
+    #[test]
+    fn candidate_preview_truncates_beyond_four_files() {
+        let make = |n: usize| AutoSaveEntry {
+            path: std::path::PathBuf::from(format!(
+                "/tmp/Schim_auto_capture_20261201_10000{n}.png"
+            )),
+            file_name: format!("Schim_auto_capture_20261201_10000{n}.png"),
+            size_bytes: 128,
+            modified: None,
+        };
+        let short_entries: Vec<_> = (0..3).map(make).collect();
+        let short_text = format_candidate_preview(&short_entries);
+        assert_eq!(short_text.lines().count(), 3);
+
+        let long_entries: Vec<_> = (0..6).map(make).collect();
+        let long_text = format_candidate_preview(&long_entries);
+        assert_eq!(long_text.lines().count(), 5);
+        assert!(long_text.contains('2'));
+    }
+
+    #[test]
+    fn shorten_retention_cancel_reverts_config_and_confirm_applies_and_cleans() {
+        use std::fs::{self, File, FileTimes};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "schim-shorten-modal-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let now = SystemTime::now();
+        let old_time = now - Duration::from_secs(10 * 86_400);
+        let fresh_time = now - Duration::from_secs(2 * 86_400);
+        let expired_path = dir.join("Schim_auto_capture_20261201_100000.png");
+        let fresh_path = dir.join("Schim_auto_capture_20261216_100000.png");
+        let manual_path = dir.join("Schim_1734520000.png");
+
+        for (p, mtime) in [
+            (&expired_path, old_time),
+            (&fresh_path, fresh_time),
+            (&manual_path, old_time),
+        ] {
+            let f = File::create(p).unwrap();
+            fs::write(p, b"imgdata").unwrap();
+            f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
+        }
+
+        let mut cfg = AppConfig::default();
+        cfg.auto_save.directory = dir.clone();
+        cfg.auto_save.retention = AutoSaveRetention::ThirtyDays;
+
+        // 1. Shortening from 30d -> 7d with an expired auto-save asks for confirmation
+        //    without mutating cfg yet.
+        let plan = match select_auto_save_retention(&mut cfg, AutoSaveRetention::SevenDays, now) {
+            RetentionSelectionOutcome::NeedsConfirmation { detail, plan } => {
+                assert!(detail.contains("Schim_auto_capture_20261201_100000.png"));
+                plan
+            }
+            _ => panic!("expected NeedsConfirmation when expired auto-saves exist"),
+        };
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::ThirtyDays);
+
+        // 2. Cancelling restores/keeps 30d, emits status message, and deletes nothing.
+        let status = cancel_pending_auto_save_cleanup(&mut cfg, plan).expect("cancel status");
+        assert!(!status.is_empty());
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::ThirtyDays);
+        assert!(expired_path.exists());
+        assert!(fresh_path.exists());
+        assert!(manual_path.exists());
+
+        // 3. Re-triggering and confirming applies 7d and cleans only the expired auto-save file.
+        let plan2 = match select_auto_save_retention(&mut cfg, AutoSaveRetention::SevenDays, now) {
+            RetentionSelectionOutcome::NeedsConfirmation { plan, .. } => plan,
+            _ => panic!("expected NeedsConfirmation"),
+        };
+        let updated = confirm_pending_auto_save_cleanup(&mut cfg, plan2).expect("updated config");
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::SevenDays);
+        assert_eq!(updated.auto_save.retention, AutoSaveRetention::SevenDays);
+
+        let report = schim_core::execute_cleanup(&dir, plan2.scope, now).unwrap();
+        assert_eq!(report.deleted_files, 1);
+        assert!(!expired_path.exists());
+        assert!(fresh_path.exists());
+        assert!(manual_path.exists());
+
+        // 4. Shortening from 7d -> 1d when 0 files are older than 1d applies immediately?
+        //    fresh_path is 2d old so 7d -> 1d asks again; removing it first should apply immediately.
+        fs::remove_file(&fresh_path).unwrap();
+        assert!(matches!(
+            select_auto_save_retention(&mut cfg, AutoSaveRetention::OneDay, now),
+            RetentionSelectionOutcome::Applied
+        ));
+        assert_eq!(cfg.auto_save.retention, AutoSaveRetention::OneDay);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

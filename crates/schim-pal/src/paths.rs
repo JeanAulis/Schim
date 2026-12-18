@@ -64,6 +64,11 @@ pub fn default_save_dir() -> PathBuf {
     home_dir().join("Pictures").join("Schim")
 }
 
+/// Default directory for automatically saved screenshots (`<Home>/Pictures/Schim/AutoSave`).
+pub fn default_auto_save_dir() -> PathBuf {
+    default_save_dir().join("AutoSave")
+}
+
 /// Default screen recording output directory (`Movies/Schim` on macOS, `Videos/Schim` elsewhere).
 pub fn default_recording_dir() -> PathBuf {
     #[cfg(target_os = "macos")]

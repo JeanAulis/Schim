@@ -1,6 +1,7 @@
 //! Platform-independent core domain models, mixed-DPI geometry, and non-destructive document engine.
 
 pub mod annotation;
+pub mod auto_save;
 pub mod color;
 pub mod components;
 pub mod document;
@@ -23,6 +24,14 @@ pub use annotation::{
     STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, STROKE_WIDTH_STEPS, StrokeFillStyle, StrokePoint,
     TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator, clamp_stroke_width,
     filter_brush_radius, format_stroke_width, step_stroke_width,
+};
+pub use auto_save::{
+    AUTO_SAVE_PREFIX, AutoSaveCaptureKind, AutoSaveCleanupMode, AutoSaveCleanupReport,
+    AutoSaveCleanupScope, AutoSaveDirSummary, AutoSaveEntry, AutoSaveRetention,
+    allocate_unique_auto_save_file, compact_stamp_from_local, execute_cleanup,
+    find_cleanup_candidates, format_auto_save_filename, is_auto_save_filename, is_expired,
+    paths_refer_to_same_dir, retention_cutoff, scan_auto_save_dir, summarize_auto_save_dir,
+    validate_writable_directory,
 };
 pub use color::{ColorFormat, ColorRgba};
 pub use components::{

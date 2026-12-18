@@ -203,6 +203,8 @@ pub fn choose_save_file_dialog(
     None
 }
 
+pub fn show_warning_alert(_title: &str, _message: &str) {}
+
 pub struct StubStatusToast;
 
 impl StubStatusToast {
