@@ -57,7 +57,8 @@ pub use settings::{
     MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref, STROKE_WIDTH_PRESETS,
     ScreenshotExportOptions, ScreenshotFormat, ScreenshotSaveKind, ScrollCaptureQuality,
     ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ThemeMode,
-    default_screenshot_filename, ensure_screenshot_extension, write_screenshot_bytes,
+    create_unique_temp_file_in, default_screenshot_filename, ensure_screenshot_extension,
+    write_screenshot_bytes,
 };
 pub use shortcut::{
     HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,

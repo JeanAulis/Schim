@@ -19,7 +19,7 @@ use schim_core::{
     AutoSaveCaptureKind, CoreError, DisplayId, LogicalRect, MonitorInfo, PointF, RectF,
     ScreenshotExportOptions, ScreenshotFormat, ScreenshotSaveKind, ScrollCaptureQuality,
     ScrollCaptureRateMode, ScrollCaptureSpeed, ScrollStitcher, StitchOutcome,
-    default_screenshot_filename, ensure_screenshot_extension,
+    create_unique_temp_file_in, default_screenshot_filename, ensure_screenshot_extension,
 };
 use schim_pal::paths::default_auto_save_dir;
 use schim_pal::platform::{
@@ -632,6 +632,31 @@ impl PendingScrollSaveAs {
     }
 }
 
+fn validate_jpeg_export_limits(
+    width: u32,
+    height: u32,
+    max_rgb_bytes: usize,
+) -> Result<usize, String> {
+    if width == 0 || height == 0 {
+        return Err(format!("invalid JPEG dimensions: {width}x{height}"));
+    }
+    if width > u32::from(u16::MAX) || height > u32::from(u16::MAX) {
+        return Err(format!(
+            "long screenshot ({width}x{height}) exceeds JPEG 65535px dimension limit; use PNG or lower quality"
+        ));
+    }
+    let rgb_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| format!("JPEG dimensions overflow buffer size: {width}x{height}"))?;
+    if rgb_len > max_rgb_bytes {
+        return Err(format!(
+            "long screenshot ({width}x{height}) exceeds JPEG memory limit; use PNG or lower quality"
+        ));
+    }
+    Ok(rgb_len)
+}
+
 fn write_stitcher_to_file(
     stitcher: &ScrollStitcher,
     quality: ScrollCaptureQuality,
@@ -639,31 +664,105 @@ fn write_stitcher_to_file(
     path: &Path,
     create_new: bool,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
+    write_stitcher_to_file_with_jpeg_limit(
+        stitcher,
+        quality,
+        export,
+        path,
+        create_new,
+        MAX_JPEG_RGB_BYTES,
+    )
+}
+
+fn write_stitcher_to_file_with_jpeg_limit(
+    stitcher: &ScrollStitcher,
+    quality: ScrollCaptureQuality,
+    export: ScreenshotExportOptions,
+    path: &Path,
+    create_new: bool,
+    max_jpeg_rgb_bytes: usize,
+) -> Result<(), String> {
+    // Validate dimensions and encoder limits BEFORE touching disk or creating/truncating any file.
+    if stitcher.total_height() == 0 {
+        return Err("scroll capture finished with no rows".into());
+    }
+    let (out_w, out_h) = quality.scaled_dimensions(stitcher.width(), stitcher.total_height());
+    if export.format == ScreenshotFormat::Jpeg {
+        validate_jpeg_export_limits(out_w, out_h, max_jpeg_rgb_bytes)?;
+    }
+    if path.is_dir() {
+        return Err("destination path is a directory".into());
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if parent != Path::new(".") {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let file = if create_new {
-        File::create_new(path)
-    } else {
-        File::create(path)
+
+    if create_new {
+        let file = File::create_new(path).map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::new(file);
+        let result: Result<(), String> = match export.format {
+            ScreenshotFormat::Png => stream_stitcher_to_png(stitcher, quality, &mut writer)
+                .and_then(|()| writer.flush().map_err(StreamPngError::Io))
+                .map_err(|e| e.to_string()),
+            ScreenshotFormat::Jpeg => write_stitcher_to_jpeg_with_limit(
+                stitcher,
+                quality,
+                &mut writer,
+                export.jpeg_quality,
+                max_jpeg_rgb_bytes,
+            )
+            .and_then(|()| writer.flush().map_err(|e| e.to_string())),
+        };
+        let sync_res = result.and_then(|()| {
+            writer
+                .into_inner()
+                .map_err(|e| e.into_error().to_string())
+                .and_then(|f| f.sync_all().map_err(|e| e.to_string()))
+        });
+        if let Err(e) = sync_res {
+            let _ = fs::remove_file(path);
+            return Err(e);
+        }
+        return Ok(());
     }
-    .map_err(|e| e.to_string())?;
-    let mut writer = BufWriter::new(file);
-    let result: Result<(), String> = match export.format {
+
+    // Overwrite mode (Save As): stage into a unique temporary file in the same directory,
+    // sync to disk, and atomically rename over `path`. On any failure, remove ONLY the temp
+    // file so an existing user file at `path` is never truncated or deleted.
+    let (tmp_path, tmp_file) =
+        create_unique_temp_file_in(parent, ".schim_scroll").map_err(|e| e.to_string())?;
+    let mut writer = BufWriter::new(tmp_file);
+    let encode_res: Result<(), String> = match export.format {
         ScreenshotFormat::Png => stream_stitcher_to_png(stitcher, quality, &mut writer)
             .and_then(|()| writer.flush().map_err(StreamPngError::Io))
             .map_err(|e| e.to_string()),
-        ScreenshotFormat::Jpeg => {
-            write_stitcher_to_jpeg(stitcher, quality, &mut writer, export.jpeg_quality)
-                .and_then(|()| writer.flush().map_err(|e| e.to_string()))
-        }
+        ScreenshotFormat::Jpeg => write_stitcher_to_jpeg_with_limit(
+            stitcher,
+            quality,
+            &mut writer,
+            export.jpeg_quality,
+            max_jpeg_rgb_bytes,
+        )
+        .and_then(|()| writer.flush().map_err(|e| e.to_string())),
     };
-    if let Err(e) = result {
-        drop(writer);
-        let _ = fs::remove_file(path);
+    let sync_res = encode_res.and_then(|()| {
+        writer
+            .into_inner()
+            .map_err(|e| e.into_error().to_string())
+            .and_then(|f| f.sync_all().map_err(|e| e.to_string()))
+    });
+    if let Err(e) = sync_res {
+        let _ = fs::remove_file(&tmp_path);
         return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.to_string());
     }
     Ok(())
 }
@@ -714,16 +813,24 @@ fn write_stitcher_to_jpeg<W: Write>(
     writer: &mut W,
     base_jpeg_quality: u8,
 ) -> Result<(), String> {
+    write_stitcher_to_jpeg_with_limit(
+        stitcher,
+        quality,
+        writer,
+        base_jpeg_quality,
+        MAX_JPEG_RGB_BYTES,
+    )
+}
+
+fn write_stitcher_to_jpeg_with_limit<W: Write>(
+    stitcher: &ScrollStitcher,
+    quality: ScrollCaptureQuality,
+    writer: &mut W,
+    base_jpeg_quality: u8,
+    max_rgb_bytes: usize,
+) -> Result<(), String> {
     let (width, height) = quality.scaled_dimensions(stitcher.width(), stitcher.total_height());
-    let rgb_len = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|px| px.checked_mul(3))
-        .ok_or_else(|| format!("JPEG dimensions overflow buffer size: {width}x{height}"))?;
-    if rgb_len > MAX_JPEG_RGB_BYTES {
-        return Err(format!(
-            "long screenshot ({width}x{height}) exceeds JPEG memory limit; use PNG or lower quality"
-        ));
-    }
+    let rgb_len = validate_jpeg_export_limits(width, height, max_rgb_bytes)?;
     let mut rgb = Vec::new();
     rgb.try_reserve_exact(rgb_len)
         .map_err(|_| format!("insufficient memory for {width}x{height} JPEG export"))?;
@@ -952,6 +1059,50 @@ mod tests {
         let second = fs::read(&save_as_path).unwrap();
         assert!(second.starts_with(&[0xFF, 0xD8]));
         assert!(second.len() > first.len());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_stitcher_overwrite_failure_preserves_existing_file_and_leaves_no_temp() {
+        let mut stitcher = ScrollStitcher::new(32, 2.0).unwrap();
+        let pixels: Vec<u8> = (0..32 * 64 * 4).map(|i| (i % 251) as u8).collect();
+        stitcher
+            .push_frame(schim_core::RgbaFrame::new(32, 64, 2.0, pixels).unwrap())
+            .unwrap();
+
+        let dir = std::env::temp_dir().join(format!(
+            "schim_scroll_atomic_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("precious.jpg");
+        fs::write(&existing, b"original-user-bytes").unwrap();
+
+        // Trigger JPEG memory-limit failure while overwriting `existing` (create_new = false).
+        let opts_jpg = ScreenshotExportOptions::new(ScreenshotFormat::Jpeg, 90);
+        let err = write_stitcher_to_file_with_jpeg_limit(
+            &stitcher,
+            ScrollCaptureQuality::Original,
+            opts_jpg,
+            &existing,
+            false,
+            1024, // smaller than 32 * 64 * 3 = 6144 bytes
+        )
+        .expect_err("expected JPEG limit failure");
+        assert!(err.contains("memory limit"));
+        // Existing file MUST remain intact (neither truncated nor deleted).
+        assert_eq!(fs::read(&existing).unwrap(), b"original-user-bytes");
+        // No leftover temp files in directory.
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["precious.jpg"]);
 
         let _ = fs::remove_dir_all(&dir);
     }

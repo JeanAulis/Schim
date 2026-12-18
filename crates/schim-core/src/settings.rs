@@ -1,7 +1,10 @@
 //! Platform-independent settings categories, enum preferences, preset tables, and log entries.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -305,11 +308,31 @@ pub fn default_screenshot_filename(
     }
 }
 
-/// Ensures a Save As destination path carries a file extension, appending `format.extension()`
-/// when the user omitted one while preserving explicit extensions chosen in the save panel.
+/// Ensures a Save As destination path carries a file extension matching `format`:
+/// - keeps an existing extension when it matches `format.allowed_extensions()` (case-insensitively),
+/// - replaces a mismatched known screenshot extension (e.g. `.png` when exporting JPEG) with
+///   `format.extension()`,
+/// - appends `.{format.extension()}` when the extension is missing or non-image (e.g. `v1.0`,
+///   `demo.tick`).
 pub fn ensure_screenshot_extension(path: &Path, format: ScreenshotFormat) -> PathBuf {
-    if path.extension().is_some_and(|e| !e.is_empty()) {
-        return path.to_path_buf();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if format
+            .allowed_extensions()
+            .iter()
+            .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        {
+            return path.to_path_buf();
+        }
+        let is_other_screenshot_ext = ScreenshotFormat::ALL.iter().any(|other| {
+            *other != format
+                && other
+                    .allowed_extensions()
+                    .iter()
+                    .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        });
+        if is_other_screenshot_ext {
+            return path.with_extension(format.extension());
+        }
     }
     let mut os = path.as_os_str().to_os_string();
     os.push(".");
@@ -317,14 +340,68 @@ pub fn ensure_screenshot_extension(path: &Path, format: ScreenshotFormat) -> Pat
     PathBuf::from(os)
 }
 
-/// Writes encoded screenshot bytes to `path`, creating missing parent directories if needed.
-pub fn write_screenshot_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
+/// Creates a unique temporary file inside `dir` using `File::create_new` so callers can stage
+/// writes atomically and rename into place without truncating or deleting an existing target.
+pub fn create_unique_temp_file_in(dir: &Path, prefix: &str) -> io::Result<(PathBuf, File)> {
+    static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let base_dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    for _ in 0..64 {
+        let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_path = base_dir.join(format!("{prefix}_{pid}_{seq}_{nanos}.tmp"));
+        match File::create_new(&tmp_path) {
+            Ok(file) => return Ok((tmp_path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "failed to allocate unique temporary file",
+    ))
+}
+
+/// Atomically writes encoded screenshot bytes to `path` via a same-directory temporary file,
+/// syncing to disk before renaming so a failed write never truncates or deletes an existing file.
+pub fn write_screenshot_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if path.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "destination path is a directory",
+        ));
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if parent != Path::new(".") {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, bytes)
+    let (tmp_path, mut file) = create_unique_temp_file_in(parent, ".schim_shot")?;
+    let write_res = (|| -> io::Result<()> {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Default JPEG quality (1–100) for saved screenshots.
@@ -499,7 +576,8 @@ mod tests {
     }
 
     #[test]
-    fn ensure_screenshot_extension_appends_only_when_missing() {
+    fn ensure_screenshot_extension_validates_and_normalizes_extensions() {
+        // Missing extension appends the format's canonical extension.
         assert_eq!(
             ensure_screenshot_extension(Path::new("/tmp/v1.0/my_shot"), ScreenshotFormat::Png),
             PathBuf::from("/tmp/v1.0/my_shot.png")
@@ -508,6 +586,7 @@ mod tests {
             ensure_screenshot_extension(Path::new("/tmp/my_shot"), ScreenshotFormat::Jpeg),
             PathBuf::from("/tmp/my_shot.jpg")
         );
+        // Matching extensions (case-insensitive) are preserved verbatim.
         assert_eq!(
             ensure_screenshot_extension(Path::new("/tmp/my_shot.JPG"), ScreenshotFormat::Jpeg),
             PathBuf::from("/tmp/my_shot.JPG")
@@ -517,13 +596,39 @@ mod tests {
             PathBuf::from("/tmp/my_shot.jpeg")
         );
         assert_eq!(
-            ensure_screenshot_extension(Path::new("/tmp/my_shot.png"), ScreenshotFormat::Png),
-            PathBuf::from("/tmp/my_shot.png")
+            ensure_screenshot_extension(Path::new("/tmp/my_shot.PNG"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/my_shot.PNG")
+        );
+        // Mismatched screenshot extensions are replaced to match the actual encoded format.
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/demo.png"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/demo.jpg")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/demo.jpg"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/demo.png")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/demo.JPEG"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/demo.png")
+        );
+        // Unknown/arbitrary dotted suffixes append the matching extension instead of writing a mismatched file.
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/release.2026"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/release.2026.png")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/demo.tick"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/demo.tick.png")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/demo.tick"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/demo.tick.jpg")
         );
     }
 
     #[test]
-    fn write_screenshot_bytes_creates_parents_and_overwrites_target() {
+    fn write_screenshot_bytes_creates_parents_overwrites_atomically_and_preserves_on_failure() {
         let dir = std::env::temp_dir().join(format!(
             "schim_save_as_test_{}",
             std::time::SystemTime::now()
@@ -536,8 +641,16 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"first");
         write_screenshot_bytes(&path, b"second").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"second");
-        // Writing onto a directory path fails cleanly instead of panicking.
+        // No leftover temporary files remain in the target directory.
+        let entries: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        // Writing onto a directory path fails cleanly without removing the directory.
         assert!(write_screenshot_bytes(&dir, b"fail").is_err());
+        assert!(dir.is_dir());
+        assert_eq!(fs::read(&path).unwrap(), b"second");
         let _ = fs::remove_dir_all(&dir);
     }
 }
