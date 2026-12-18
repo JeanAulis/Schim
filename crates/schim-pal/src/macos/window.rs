@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
+    NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSColor, NSFont, NSModalResponseOK,
+    NSOpenPanel, NSSavePanel, NSTextView, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{MainThreadMarker, NSString, NSURL};
+use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use schim_core::LogicalRect;
 
@@ -94,6 +95,15 @@ pub fn configure_pin_window(
     ns_win.setIgnoresMouseEvents(mouse_passthrough);
     ns_win.setAlphaValue(opacity.clamp(0.1, 1.0));
     Ok(())
+}
+
+pub fn configure_recording_done_hud(
+    window: &impl HasWindowHandle,
+    rect: LogicalRect,
+) -> Result<(), PalError> {
+    let (_view, ns_win) = appkit_view_and_window(window)?;
+    ns_win.setSharingType(NSWindowSharingType::None);
+    place_and_configure_pin_window(window, Some(rect), true, false, 1.0)
 }
 
 /// Positions a floating Pin window (when `initial_rect` is supplied) and applies its AppKit flags.
@@ -192,6 +202,249 @@ pub fn choose_directory_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+/// Displays a native macOS Save panel (`NSSavePanel`) pre-filled with `default_name` and
+/// optional `initial_dir` / `allowed_extensions`, returning the chosen destination path.
+pub fn choose_save_file_dialog(
+    initial_dir: Option<&Path>,
+    default_name: &str,
+    allowed_extensions: &[&str],
+) -> Option<PathBuf> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setCanCreateDirectories(true);
+    panel.setExtensionHidden(false);
+    panel.setCanSelectHiddenExtension(true);
+    panel.setNameFieldStringValue(&NSString::from_str(default_name));
+    // Above NSFloatingWindowLevel (3) used by the Settings window.
+    panel.setLevel(8);
+    if !allowed_extensions.is_empty() {
+        let exts: Vec<Retained<NSString>> = allowed_extensions
+            .iter()
+            .map(|ext| NSString::from_str(ext))
+            .collect();
+        let arr = NSArray::from_retained_slice(&exts);
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&arr));
+    }
+    if let Some(dir) = initial_dir
+        && dir.exists()
+    {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+        panel.setDirectoryURL(Some(&url));
+    }
+
+    if panel.runModal() == NSModalResponseOK {
+        panel
+            .URL()
+            .and_then(|url| url.path().map(|p| PathBuf::from(p.to_string())))
+    } else {
+        None
+    }
+}
+
+/// Shows a native macOS warning alert on the main thread when a background operation fails
+/// and no Settings window is open to display the status banner.
+pub fn show_warning_alert(title: &str, message: &str) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    let _ = alert.runModal();
+}
+
+/// Lightweight, zero-GPU-swapchain native status pill matching Schim's green (success) and
+/// red (error) status feedback palette. Click-through and excluded from screen capture.
+pub struct MacStatusToast {
+    window: Retained<NSWindow>,
+}
+
+/// Computes wrapped pill dimensions and bounded display text for `MacStatusToast` so long paths
+/// or error messages expand cleanly up to 3 lines (with ellipsis beyond) instead of clipping.
+fn toast_layout_for_message(message: &str) -> (String, f64, f64) {
+    const MIN_WIDTH: f64 = 200.0;
+    const MAX_WIDTH: f64 = 560.0;
+    const HORIZ_CHROME: f64 = 48.0;
+    const MAX_TEXT_W: f64 = MAX_WIDTH - HORIZ_CHROME;
+    const MAX_LINES: usize = 3;
+    const LINE_H: f64 = 18.0;
+    const VERT_PAD: f64 = 18.0;
+
+    let char_w = |c: char| -> f64 { if c.is_ascii() { 7.8 } else { 13.8 } };
+    let est_w: f64 = message.chars().map(char_w).sum();
+    let max_budget = MAX_TEXT_W * (MAX_LINES as f64) * 0.92;
+    let display = if est_w <= max_budget {
+        message.to_string()
+    } else {
+        let mut out = String::new();
+        let mut used = 0.0;
+        let cap = (max_budget - 14.0).max(40.0);
+        for c in message.chars() {
+            let cw = char_w(c);
+            if used + cw > cap {
+                break;
+            }
+            out.push(c);
+            used += cw;
+        }
+        out.push('…');
+        out
+    };
+
+    let display_w: f64 = display.chars().map(char_w).sum();
+    let width = (display_w + HORIZ_CHROME).clamp(MIN_WIDTH, MAX_WIDTH);
+    let inner_w = (width - HORIZ_CHROME).max(80.0);
+    let explicit_lines = display.lines().count().max(1);
+    let wrapped_lines = display
+        .lines()
+        .map(|line| {
+            let lw: f64 = line.chars().map(char_w).sum();
+            ((lw / inner_w).ceil() as usize).max(1)
+        })
+        .sum::<usize>()
+        .max(explicit_lines)
+        .min(MAX_LINES);
+    let height = (VERT_PAD + LINE_H * (wrapped_lines as f64)).clamp(36.0, 72.0);
+    (display, width, height)
+}
+
+impl MacStatusToast {
+    pub fn show(message: &str, is_error: bool) -> Result<Self, PalError> {
+        use objc2_app_kit::{NSEvent, NSScreen};
+        use objc2_quartz_core::CALayer;
+
+        let mtm = MainThreadMarker::new().ok_or_else(|| {
+            PalError::WindowFailed("status toast must be created on main thread".into())
+        })?;
+
+        let (display_msg, width, height) = toast_layout_for_message(message);
+
+        let mouse = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let target_screen = (0..screens.count())
+            .map(|i| screens.objectAtIndex(i))
+            .find(|s| {
+                let f = s.frame();
+                mouse.x >= f.origin.x
+                    && mouse.x <= f.origin.x + f.size.width
+                    && mouse.y >= f.origin.y
+                    && mouse.y <= f.origin.y + f.size.height
+            })
+            .or_else(|| NSScreen::mainScreen(mtm))
+            .or_else(|| screens.firstObject());
+
+        let (x, ns_y) = target_screen
+            .map(|s| {
+                let vf = s.visibleFrame();
+                (
+                    vf.origin.x + (vf.size.width - width) * 0.5,
+                    vf.origin.y + 48.0,
+                )
+            })
+            .unwrap_or((120.0, 64.0));
+
+        let frame = CGRect::new(CGPoint::new(x, ns_y), CGSize::new(width, height));
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe {
+            window.setReleasedWhenClosed(false);
+        }
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(true);
+        window.setIgnoresMouseEvents(true);
+        // One level above capture overlay (1000) so non-blocking error toasts remain visible
+        // even during an active capture session without blocking input or appearing in captures.
+        window.setLevel(1001);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary,
+        );
+        window.setSharingType(NSWindowSharingType::None);
+
+        let (accent_r, accent_g, accent_b) = if is_error {
+            (224.0 / 255.0, 108.0 / 255.0, 108.0 / 255.0)
+        } else {
+            (83.0 / 255.0, 208.0 / 255.0, 133.0 / 255.0)
+        };
+
+        if let Some(view) = window.contentView() {
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                layer.setCornerRadius(10.0);
+                layer.setMasksToBounds(true);
+                let bg = NSColor::colorWithSRGBRed_green_blue_alpha(
+                    24.0 / 255.0,
+                    24.0 / 255.0,
+                    27.0 / 255.0,
+                    0.94,
+                );
+                layer.setBackgroundColor(Some(&bg.CGColor()));
+                layer.setBorderWidth(1.0);
+                let border =
+                    NSColor::colorWithSRGBRed_green_blue_alpha(accent_r, accent_g, accent_b, 0.55);
+                layer.setBorderColor(Some(&border.CGColor()));
+
+                let dot = CALayer::layer();
+                dot.setFrame(CGRect::new(
+                    CGPoint::new(14.0, (height - 8.0) * 0.5),
+                    CGSize::new(8.0, 8.0),
+                ));
+                dot.setCornerRadius(4.0);
+                let dot_color =
+                    NSColor::colorWithSRGBRed_green_blue_alpha(accent_r, accent_g, accent_b, 1.0);
+                dot.setBackgroundColor(Some(&dot_color.CGColor()));
+                layer.addSublayer(&dot);
+            }
+
+            let text_rect = CGRect::new(
+                CGPoint::new(28.0, 6.0),
+                CGSize::new((width - 38.0).max(80.0), height - 12.0),
+            );
+            let tv = NSTextView::initWithFrame(NSTextView::alloc(mtm), text_rect);
+            tv.setEditable(false);
+            tv.setSelectable(false);
+            tv.setDrawsBackground(false);
+            tv.setBackgroundColor(&NSColor::clearColor());
+            tv.setRichText(false);
+            let fg = NSColor::colorWithSRGBRed_green_blue_alpha(accent_r, accent_g, accent_b, 1.0);
+            tv.setTextColor(Some(&fg));
+            let font = NSFont::systemFontOfSize(12.5);
+            tv.setFont(Some(&font));
+            tv.setString(&NSString::from_str(&display_msg));
+            view.addSubview(&tv);
+        }
+
+        window.orderFrontRegardless();
+        Ok(Self { window })
+    }
+}
+
+impl Drop for MacStatusToast {
+    fn drop(&mut self) {
+        self.window.orderOut(None);
+        self.window.close();
+    }
+}
+
 /// The user's double-click interval from System Settings (`NSEvent.doubleClickInterval`),
 /// in seconds.
 pub fn double_click_interval_secs() -> f64 {
@@ -255,7 +508,9 @@ impl MacScrollFrameOverlay {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         window.setHasShadow(false);
         window.setIgnoresMouseEvents(true);
-        window.setLevel(1000);
+        // One level above capture overlay (1000) so non-blocking error toasts remain visible
+        // even during an active capture session without blocking input or appearing in captures.
+        window.setLevel(1001);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -409,5 +664,29 @@ mod tests {
             Some(LogicalRect::new(-83., 37., 83., 63.))
         );
         assert_eq!(recording_frame_rect(display, None), Some(display));
+    }
+
+    #[test]
+    fn toast_layout_expands_for_long_messages_and_ellipsizes_overflow() {
+        let (short, sw, sh) = toast_layout_for_message("Saved");
+        assert_eq!(short, "Saved");
+        assert!((200.0..=560.0).contains(&sw));
+        assert!((sh - 36.0).abs() < f64::EPSILON);
+
+        let two_line = format!(
+            "Saved to /Users/example/Documents/Projects/{}",
+            "a".repeat(60)
+        );
+        let (mid, mw, mh) = toast_layout_for_message(&two_line);
+        assert_eq!(mid, two_line);
+        assert!((mw - 560.0).abs() < f64::EPSILON);
+        assert!((54.0..=72.0).contains(&mh));
+
+        let huge = "很长的自动保存错误路径提示信息".repeat(30);
+        let (clamped, cw, ch) = toast_layout_for_message(&huge);
+        assert!(clamped.ends_with('…'));
+        assert!(clamped.len() < huge.len());
+        assert!((cw - 560.0).abs() < f64::EPSILON);
+        assert!((ch - 72.0).abs() < f64::EPSILON);
     }
 }

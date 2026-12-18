@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use schim_core::i18n::{self, fill};
 use schim_core::settings::MenuBarClick;
 use schim_core::{
-    ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY, GpuPowerPreference, Language, LogLevel,
-    OcrAccuracy, RecordingFormatPref, ScreenshotExportOptions, ScreenshotFormat,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ThemeMode,
+    AutoSaveCleanupMode, AutoSaveRetention, ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY,
+    GpuPowerPreference, Language, LogLevel, OcrAccuracy, RecordingFormatPref,
+    ScreenshotExportOptions, ScreenshotFormat, ScrollCaptureQuality, ScrollCaptureRateMode,
+    ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
-    config_file_path, default_log_dir, default_recording_dir, default_save_dir,
+    config_file_path, default_auto_save_dir, default_log_dir, default_recording_dir,
+    default_save_dir,
 };
 use schim_pal::platform::preferred_languages;
 use serde::{Deserialize, Serialize};
@@ -46,8 +48,33 @@ impl Default for LogConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoSaveConfig {
+    pub enabled: bool,
+    #[serde(default = "default_auto_save_dir")]
+    pub directory: PathBuf,
+    pub retention: AutoSaveRetention,
+    pub cleanup_mode: AutoSaveCleanupMode,
+}
+
+impl Default for AutoSaveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            directory: default_auto_save_dir(),
+            retention: AutoSaveRetention::SevenDays,
+            cleanup_mode: AutoSaveCleanupMode::Auto,
+        }
+    }
+}
+
 fn default_jpeg_quality() -> u8 {
     DEFAULT_JPEG_QUALITY
+}
+
+fn default_copy_recording_to_clipboard() -> bool {
+    schim_core::recording::DEFAULT_COPY_RECORDING_TO_CLIPBOARD
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,9 +109,14 @@ pub struct AppConfig {
     #[serde(default)]
     pub scroll_capture_speed: ScrollCaptureSpeed,
     #[serde(default)]
+    pub scroll_capture_quality: ScrollCaptureQuality,
+    #[serde(default)]
     pub screenshot_format: ScreenshotFormat,
     #[serde(default = "default_jpeg_quality")]
     pub jpeg_quality: u8,
+    /// Whether standard screenshots include the OS mouse cursor (scrolling capture always hides it).
+    #[serde(default)]
+    pub show_capture_cursor: bool,
     #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
@@ -95,6 +127,10 @@ pub struct AppConfig {
     pub gif_fps: u32,
     pub capture_system_audio: bool,
     pub capture_microphone: bool,
+    #[serde(default = "default_copy_recording_to_clipboard")]
+    pub copy_recording_to_clipboard: bool,
+    #[serde(default)]
+    pub auto_save: AutoSaveConfig,
     #[serde(default)]
     pub shortcuts: ShortcutConfig,
     #[serde(default)]
@@ -119,8 +155,10 @@ impl Default for AppConfig {
             ocr_accuracy: OcrAccuracy::Accurate,
             scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
             scroll_capture_speed: ScrollCaptureSpeed::Standard,
+            scroll_capture_quality: ScrollCaptureQuality::Original,
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
+            show_capture_cursor: false,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             default_recording_format: RecordingFormatPref::Mp4,
@@ -129,6 +167,8 @@ impl Default for AppConfig {
             gif_fps: 10,
             capture_system_audio: true,
             capture_microphone: false,
+            copy_recording_to_clipboard: default_copy_recording_to_clipboard(),
+            auto_save: AutoSaveConfig::default(),
             shortcuts: ShortcutConfig::default(),
             logging: LogConfig::default(),
         }
@@ -168,8 +208,11 @@ impl AppConfig {
                 self.ocr_accuracy = source.ocr_accuracy;
                 self.scroll_capture_rate_mode = source.scroll_capture_rate_mode;
                 self.scroll_capture_speed = source.scroll_capture_speed;
+                self.scroll_capture_quality = source.scroll_capture_quality;
                 self.screenshot_format = source.screenshot_format;
                 self.jpeg_quality = source.jpeg_quality;
+                self.show_capture_cursor = source.show_capture_cursor;
+                self.auto_save = source.auto_save;
             }
             SettingsCategory::Recording => {
                 self.save_directory = source.save_directory;
@@ -180,6 +223,7 @@ impl AppConfig {
                 self.gif_fps = source.gif_fps;
                 self.capture_system_audio = source.capture_system_audio;
                 self.capture_microphone = source.capture_microphone;
+                self.copy_recording_to_clipboard = source.copy_recording_to_clipboard;
             }
             SettingsCategory::Shortcuts => {
                 self.shortcuts = source.shortcuts;
@@ -221,6 +265,7 @@ impl AppConfig {
         if self.menu_bar_click == MenuBarClick::Unknown {
             self.menu_bar_click = MenuBarClick::default();
         }
+        self.scroll_capture_quality = self.scroll_capture_quality.normalized();
         if !self.stroke_width.is_finite() {
             self.stroke_width = 3.0;
         } else {
@@ -233,6 +278,11 @@ impl AppConfig {
             self.logging.retention_days = LogConfig::default().retention_days;
         }
         self.logging.max_file_size_kb = self.logging.max_file_size_kb.clamp(64, 16384);
+        self.auto_save.retention = self.auto_save.retention.sanitized();
+        self.auto_save.cleanup_mode = self.auto_save.cleanup_mode.sanitized();
+        if self.auto_save.directory.as_os_str().is_empty() {
+            self.auto_save.directory = default_auto_save_dir();
+        }
         for slot in self.shortcuts.sanitize() {
             tracing::warn!(
                 ?slot,
@@ -328,14 +378,17 @@ mod tests {
     fn undo_page_preserves_later_edits() {
         let mut cfg = AppConfig {
             stroke_width: 8.,
+            show_capture_cursor: true,
             ..Default::default()
         };
         let old = cfg.clone();
         cfg.reset_page(SettingsCategory::Capture);
+        assert!(!cfg.show_capture_cursor);
         cfg.gif_fps = 15;
         cfg.save_directory = PathBuf::from("later");
         cfg.restore_page(SettingsCategory::Capture, old);
         assert_eq!(cfg.stroke_width, 8.);
+        assert!(cfg.show_capture_cursor);
         assert_eq!(cfg.gif_fps, 15);
         assert_eq!(cfg.save_directory, PathBuf::from("later"));
         let before = cfg.clone();
@@ -355,8 +408,10 @@ mod tests {
             last_update_check_epoch_secs: Some(123),
             screenshot_format: ScreenshotFormat::Jpeg,
             jpeg_quality: 75,
+            show_capture_cursor: true,
             stroke_width: 8.,
             gif_fps: 15,
+            copy_recording_to_clipboard: false,
             ..Default::default()
         };
         cfg.logging.file_enabled = false;
@@ -373,6 +428,7 @@ mod tests {
             };
             assert_eq!(reset.screenshot_format, export.screenshot_format);
             assert_eq!(reset.jpeg_quality, export.jpeg_quality);
+            assert_eq!(reset.show_capture_cursor, export.show_capture_cursor);
             let expected = if page == SettingsCategory::General {
                 &defaults
             } else {
@@ -394,6 +450,10 @@ mod tests {
             );
             assert_eq!(
                 reset.gif_fps == defaults.gif_fps,
+                page == SettingsCategory::Recording
+            );
+            assert_eq!(
+                reset.copy_recording_to_clipboard == defaults.copy_recording_to_clipboard,
                 page == SettingsCategory::Recording
             );
             assert_eq!(
@@ -431,12 +491,14 @@ mod tests {
         cfg.ocr_accuracy = OcrAccuracy::Fast;
         cfg.screenshot_format = ScreenshotFormat::Jpeg;
         cfg.jpeg_quality = 75;
+        cfg.show_capture_cursor = true;
         cfg.default_recording_format = RecordingFormatPref::Gif;
         cfg.mp4_fps = 30;
         cfg.mp4.quality = schim_core::recording::Quality::High;
         cfg.gif_fps = 15;
         cfg.capture_system_audio = false;
         cfg.capture_microphone = true;
+        cfg.copy_recording_to_clipboard = false;
         cfg.logging.level = LogLevel::Debug;
         cfg.logging.file_enabled = false;
         cfg.logging.retention_days = 14;
@@ -457,12 +519,14 @@ mod tests {
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Fast);
         assert_eq!(parsed.screenshot_format, ScreenshotFormat::Jpeg);
         assert_eq!(parsed.jpeg_quality, 75);
+        assert!(parsed.show_capture_cursor);
         assert_eq!(parsed.default_recording_format, RecordingFormatPref::Gif);
         assert_eq!(parsed.mp4_fps, 30);
         assert_eq!(parsed.mp4, cfg.mp4);
         assert_eq!(parsed.gif_fps, 15);
         assert!(!parsed.capture_system_audio);
         assert!(parsed.capture_microphone);
+        assert!(!parsed.copy_recording_to_clipboard);
         assert_eq!(parsed.logging, cfg.logging);
     }
 
@@ -487,6 +551,8 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
         assert_eq!(parsed.screenshot_format, ScreenshotFormat::Png);
         assert_eq!(parsed.jpeg_quality, DEFAULT_JPEG_QUALITY);
+        assert!(!parsed.show_capture_cursor);
+        assert!(parsed.copy_recording_to_clipboard);
         assert_eq!(parsed.logging.level, LogLevel::Info);
         assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
@@ -496,6 +562,10 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.shortcuts.capture_cancel, "Escape".parse().unwrap());
         assert_eq!(parsed.shortcuts.local_pin, "T".parse().unwrap());
         assert_eq!(parsed.shortcuts.local_ocr, "O".parse().unwrap());
+        assert_eq!(
+            parsed.shortcuts.global_toggle_cursor,
+            "Option+Shift+M".parse().unwrap()
+        );
     }
 
     #[test]
@@ -548,5 +618,80 @@ local_ocr = "DoubleClickRight"
         let mut high: AppConfig = toml::from_str("jpeg_quality = 250").unwrap();
         high.sanitize();
         assert_eq!(high.jpeg_quality, 100);
+    }
+
+    #[test]
+    fn scroll_capture_quality_roundtrips_defaults_and_resets_with_capture_page() {
+        for raw in ["", "scroll_capture_quality = 'future'"] {
+            let mut cfg: AppConfig = toml::from_str(raw).unwrap();
+            cfg.sanitize();
+            assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Original);
+        }
+        for quality in ScrollCaptureQuality::ALL {
+            let cfg = AppConfig {
+                scroll_capture_quality: quality,
+                ..Default::default()
+            };
+            let parsed: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(parsed.scroll_capture_quality, quality);
+        }
+        let mut cfg = AppConfig {
+            scroll_capture_quality: ScrollCaptureQuality::Compact,
+            ..Default::default()
+        };
+        let saved = cfg.clone();
+        cfg.reset_page(SettingsCategory::General);
+        assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Compact);
+        cfg.reset_page(SettingsCategory::Capture);
+        assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Original);
+        cfg.restore_page(SettingsCategory::Capture, saved);
+        assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Compact);
+    }
+
+    #[test]
+    fn auto_save_config_defaults_migration_roundtrip_and_reset_undo() {
+        // Legacy config without [auto_save] populates safe defaults.
+        let mut legacy: AppConfig = toml::from_str("language = \"en\"\n").unwrap();
+        legacy.sanitize();
+        assert!(!legacy.auto_save.enabled);
+        assert_eq!(legacy.auto_save.directory, default_auto_save_dir());
+        assert_eq!(legacy.auto_save.retention, AutoSaveRetention::SevenDays);
+        assert_eq!(legacy.auto_save.cleanup_mode, AutoSaveCleanupMode::Auto);
+
+        // Unknown future enum variants and empty directory sanitize safely.
+        let future = r#"
+[auto_save]
+enabled = true
+directory = ""
+retention = "ten-years"
+cleanup_mode = "ai-magic"
+"#;
+        let mut parsed: AppConfig = toml::from_str(future).unwrap();
+        parsed.sanitize();
+        assert!(parsed.auto_save.enabled);
+        assert_eq!(parsed.auto_save.directory, default_auto_save_dir());
+        assert_eq!(parsed.auto_save.retention, AutoSaveRetention::SevenDays);
+        assert_eq!(parsed.auto_save.cleanup_mode, AutoSaveCleanupMode::Auto);
+
+        // Full roundtrip with custom settings.
+        let mut custom = AppConfig::default();
+        custom.auto_save.enabled = true;
+        custom.auto_save.directory = PathBuf::from("/tmp/schim-custom-autosave");
+        custom.auto_save.retention = AutoSaveRetention::ThirtyDays;
+        custom.auto_save.cleanup_mode = AutoSaveCleanupMode::ManualOnly;
+        let toml_str = toml::to_string_pretty(&custom).unwrap();
+        let reloaded: AppConfig = toml::from_str(&toml_str).unwrap();
+        assert_eq!(reloaded.auto_save, custom.auto_save);
+
+        // Reset Capture page resets auto_save; other pages leave it untouched; Undo restores it.
+        let before = custom.clone();
+        let mut other_page = custom.clone();
+        other_page.reset_page(SettingsCategory::Recording);
+        assert_eq!(other_page.auto_save, custom.auto_save);
+
+        custom.reset_page(SettingsCategory::Capture);
+        assert_eq!(custom.auto_save, AutoSaveConfig::default());
+        custom.restore_page(SettingsCategory::Capture, before.clone());
+        assert_eq!(custom.auto_save, before.auto_save);
     }
 }

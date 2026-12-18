@@ -20,14 +20,17 @@ pub use vello::{Scene, kurbo, peniko, wgpu};
 pub use canvas::{CaptureOverlayView, draw_annotations, draw_capture_overlay};
 pub use context::{BaseDraw, BaseLayer, GpuContext, WindowSurface, set_preferred_gpu_power};
 pub use export::{
-    encode_jpeg, encode_jpeg_rgb_to_writer, encode_png, encode_screenshot, export_document_png,
+    encode_jpeg, encode_jpeg_rgb_to_writer, encode_jpeg_rgb_to_writer_ex, encode_png,
+    encode_png_to_writer, encode_screenshot, encode_screenshot_to_writer, export_document_png,
     export_document_rgba, export_document_screenshot, readback_rgba_texture,
 };
 pub use filters::{FilterImage, FilterPipelineCache, ResolvedFilters};
 pub use overlays::{
-    HudButtonKind, HudLayout, PinActionKind, PinOverlayLayout, PinWindowView, RecordingHudView,
-    ScrollHudButtonKind, ScrollHudLayout, ScrollHudView, draw_ocr_overlay, draw_pin_window,
-    draw_recording_hud, draw_scroll_capture_hud, pin_base_dest_phys,
+    HudButtonKind, HudLayout, PinActionKind, PinOverlayLayout, PinWindowView,
+    RECORDING_DONE_HUD_HEIGHT, RECORDING_DONE_HUD_WIDTH, RecordingDoneButtonKind,
+    RecordingDoneHudLayout, RecordingDoneHudView, RecordingHudView, ScrollHudButtonKind,
+    ScrollHudLayout, ScrollHudView, ScrollWarning, draw_ocr_overlay, draw_pin_window,
+    draw_recording_done_hud, draw_recording_hud, draw_scroll_capture_hud, pin_base_dest_phys,
 };
 pub use scratch::ScratchStats;
 pub use settings_view::{
@@ -38,7 +41,7 @@ pub use settings_view::{
 pub use text::TextEngine;
 pub use toolbar::{
     PIN_TOOLBAR_MIN_WIDTH, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
-    estimate_pin_toolbar_height,
+    estimate_pin_toolbar_height, estimate_pin_toolbar_height_for,
 };
 pub use tooltip::{ToolbarSurface, pin_action_tooltip, toolbar_tooltip};
 pub use whats_new_view::{

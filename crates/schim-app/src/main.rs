@@ -1,5 +1,6 @@
 //! Schim macOS menubar agent: instant capture, non-destructive pins, Vision OCR, and recording.
 
+mod auto_save;
 mod capture_session;
 mod components;
 mod config;
@@ -28,27 +29,32 @@ use capture_session::{CaptureIntent, CaptureSession, SessionAction};
 use config::{AppConfig, BootSnapshot, ConfigChange};
 use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
-use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
+use recording_session::{
+    RecordingDoneHud, RecordingDoneOutcome, RecordingHudAnchor, RecordingHudOutcome,
+    RecordingPrefs, RecordingSession,
+};
 use schim_core::{
     AnnotationNode, ArrowStyle, ColorRgba, ComponentRegistry, FilterRegion,
     GITHUB_RELEASES_PAGE_URL, PhysicalRect, PointF, PostUpdateRecord, RecordingFormatPref, RectF,
     RgbaFrame, SchimDocument, SettingsCategory, ShortcutError, ShortcutSlot, StrokeFillStyle,
-    TextStyle, UpdateStatus, i18n,
+    TextStyle, UpdateStatus, ensure_screenshot_extension, i18n, write_screenshot_bytes,
 };
 use schim_gif::{GifConfig, GifEncoder};
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
-    PlatformGlobalHotkeys, PlatformStatusBar, choose_directory_dialog,
-    configure_capture_overlay_window, default_capturer, default_clipboard,
+    PlatformGlobalHotkeys, PlatformStatusBar, PlatformStatusToast, choose_directory_dialog,
+    choose_save_file_dialog, configure_capture_overlay_window, default_capturer, default_clipboard,
     has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
     open_url_in_browser, release_free_heap_memory,
 };
-use schim_pal::{OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction};
+use schim_pal::{
+    CaptureOptions, OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction,
+};
 use schim_render::{
     DirectoryTarget, FilterPipelineCache, GpuContext, TextEngine, export_document_png,
     export_document_rgba, set_preferred_gpu_power,
 };
-use scroll_session::{ScrollCapturePrefs, ScrollCaptureSession, ScrollHudOutcome};
+use scroll_session::{ScrollAutoSave, ScrollCapturePrefs, ScrollCaptureSession, ScrollHudOutcome};
 use settings_window::{SettingsOutcome, SettingsWindow};
 use whats_new_window::{WhatsNewOutcome, WhatsNewWindow};
 use winit::application::ApplicationHandler;
@@ -93,7 +99,21 @@ enum Shutdown {
 #[derive(Debug)]
 enum CaptureOutput {
     File(std::path::PathBuf),
+    SavedAs(std::path::PathBuf),
+    Recording {
+        path: std::path::PathBuf,
+        format: RecordingFormat,
+        hud_anchor: Option<RecordingHudAnchor>,
+    },
     Png(Vec<u8>),
+}
+
+#[derive(Debug)]
+struct PublishedRecording {
+    path: std::path::PathBuf,
+    format: RecordingFormat,
+    hud_anchor: Option<RecordingHudAnchor>,
+    state: schim_core::recording::RecordingClipboardState,
 }
 
 impl CaptureOutput {
@@ -102,17 +122,66 @@ impl CaptureOutput {
         clipboard: &dyn schim_pal::ClipboardProvider,
         latest: bool,
         original_version: Option<isize>,
-    ) -> Result<(), PalError> {
-        if let Self::File(path) = &self {
-            tracing::info!(path = %path.display(), "saved capture");
-        }
-        if latest && clipboard.change_count() == original_version {
-            match self {
-                Self::File(path) => clipboard.copy_text(&path.to_string_lossy())?,
-                Self::Png(bytes) => clipboard.copy_png_bytes(&bytes)?,
+        copy_recording_to_clipboard: bool,
+    ) -> Result<Option<PublishedRecording>, PalError> {
+        match self {
+            Self::File(path) => {
+                tracing::info!(path = %path.display(), "saved capture");
+                if latest && clipboard.change_count() == original_version {
+                    clipboard.copy_text(&path.to_string_lossy())?;
+                }
+                Ok(None)
+            }
+            Self::SavedAs(path) => {
+                tracing::info!(path = %path.display(), "saved capture via Save As");
+                Ok(None)
+            }
+            Self::Png(bytes) => {
+                if latest && clipboard.change_count() == original_version {
+                    clipboard.copy_png_bytes(&bytes)?;
+                }
+                Ok(None)
+            }
+            Self::Recording {
+                path,
+                format,
+                hud_anchor,
+            } => {
+                tracing::info!(path = %path.display(), ?format, "saved recording");
+                let state = if schim_core::recording::should_copy_recording_on_finish(
+                    copy_recording_to_clipboard,
+                    latest,
+                    clipboard.change_count(),
+                    original_version,
+                ) {
+                    match clipboard.copy_file_url(&path) {
+                        Ok(()) => {
+                            tracing::info!(
+                                path = %path.display(),
+                                "copied recording file URL to clipboard"
+                            );
+                            schim_core::recording::RecordingClipboardState::SavedAndCopied
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                error = %e,
+                                path = %path.display(),
+                                "could not copy recording file URL to clipboard"
+                            );
+                            schim_core::recording::RecordingClipboardState::CopyFailed
+                        }
+                    }
+                } else {
+                    schim_core::recording::RecordingClipboardState::Saved
+                };
+                Ok(Some(PublishedRecording {
+                    path,
+                    format,
+                    hud_anchor,
+                    state,
+                }))
             }
         }
-        Ok(())
     }
 }
 
@@ -123,6 +192,7 @@ enum AppUserEvent {
     OutputReady {
         id: u64,
         clipboard_version: Option<isize>,
+        notify_save_status: bool,
         output: Result<CaptureOutput, String>,
     },
     TickScrollHud,
@@ -137,6 +207,8 @@ enum AppUserEvent {
     Update(Box<updater::UpdateEvent>),
     /// Progress or completion from a user-confirmed optional component download.
     Component(Box<components::ComponentEvent>),
+    /// Background auto-save write or startup cleanup completed.
+    AutoSaveFinished(Box<auto_save::AutoSaveEvent>),
 }
 
 fn main() -> ExitCode {
@@ -197,6 +269,7 @@ struct SchimApp {
     filters: Option<FilterPipelineCache>,
     text_engine: Option<TextEngine>,
     tray: Option<PlatformStatusBar>,
+    status_toast: Option<(PlatformStatusToast, Instant)>,
     hotkeys: Option<PlatformGlobalHotkeys>,
     hotkey_conflicts: Vec<ShortcutSlot>,
     capturer: Box<dyn ScreenCapturer>,
@@ -207,6 +280,7 @@ struct SchimApp {
     pending_outputs: usize,
     shutdown: Option<Shutdown>,
     recording: Option<RecordingSession>,
+    recording_done: Option<RecordingDoneHud>,
     scroll_capture: Option<ScrollCaptureSession>,
     settings_win: Option<SettingsWindow>,
     whats_new_win: Option<WhatsNewWindow>,
@@ -217,6 +291,8 @@ struct SchimApp {
     notes_request_id: u64,
     components: components::ComponentManager,
     startup_update_checked: bool,
+    startup_auto_save_cleaned: bool,
+    last_auto_save_cleanup: Option<Instant>,
     next_doc_id: u64,
 }
 
@@ -238,6 +314,7 @@ impl SchimApp {
             filters: None,
             text_engine: None,
             tray: None,
+            status_toast: None,
             hotkeys: None,
             hotkey_conflicts: Vec::new(),
             capturer: default_capturer(),
@@ -248,6 +325,7 @@ impl SchimApp {
             pending_outputs: 0,
             shutdown: None,
             recording: None,
+            recording_done: None,
             scroll_capture: None,
             reset_snapshot: None,
             settings_win: None,
@@ -259,6 +337,8 @@ impl SchimApp {
             notes_request_id: 0,
             components: components::ComponentManager::new(ComponentRegistry::builtin()),
             startup_update_checked: false,
+            startup_auto_save_cleaned: false,
+            last_auto_save_cleanup: None,
             next_doc_id: 1,
         }
     }
@@ -308,6 +388,7 @@ impl SchimApp {
         if !self.capture_sessions.is_empty() {
             return;
         }
+        self.recording_done = None;
         let started = Instant::now();
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
@@ -326,7 +407,14 @@ impl SchimApp {
         };
         let windows = self.capturer.window_hierarchy().unwrap_or_default();
 
-        let captured = match self.capturer.capture_displays(&topology) {
+        let capture_options = CaptureOptions {
+            show_cursor: matches!(intent, CaptureIntent::Standard)
+                && self.config.show_capture_cursor,
+        };
+        let captured = match self
+            .capturer
+            .capture_displays_with_options(&topology, capture_options)
+        {
             Ok(frames) => frames,
             Err(PalError::PermissionDenied("Screen Recording")) => {
                 tracing::warn!(
@@ -390,6 +478,7 @@ impl SchimApp {
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
                 self.config.screenshot_export_options(),
+                self.config.auto_save.enabled,
                 self.config.shortcuts.clone(),
             ) {
                 Ok(session) => {
@@ -411,6 +500,16 @@ impl SchimApp {
             }
         }
         self.capture_sessions.clear();
+    }
+
+    fn set_capture_overlays_visible(&self, visible: bool) {
+        for session in self.capture_sessions.values() {
+            session.window.set_visible(visible);
+            if visible {
+                let _ = configure_capture_overlay_window(&*session.window, None);
+                session.window.request_redraw();
+            }
+        }
     }
 
     fn update_pin_menu(&self) {
@@ -451,6 +550,7 @@ impl SchimApp {
             && self.settings_win.is_none()
             && self.whats_new_win.is_none()
             && self.recording.is_none()
+            && self.recording_done.is_none()
             && self.scroll_capture.is_none();
         if !idle || (self.gpu.is_none() && self.text_engine.is_none()) {
             return;
@@ -531,6 +631,7 @@ impl SchimApp {
             self.config.ocr_accuracy.is_accurate(),
             self.config.save_directory.clone(),
             self.config.screenshot_export_options(),
+            self.config.auto_save.enabled,
             self.config.shortcuts.clone(),
         ) {
             Ok(pin) => {
@@ -553,6 +654,7 @@ impl SchimApp {
             tracing::warn!("recording is already active");
             return;
         }
+        self.recording_done = None;
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
             Err(e) => {
@@ -594,6 +696,14 @@ impl SchimApp {
         &mut self,
         finish: impl FnOnce() -> Result<CaptureOutput, String> + Send + 'static,
     ) {
+        self.spawn_output_with_notify(finish, false);
+    }
+
+    fn spawn_output_with_notify(
+        &mut self,
+        finish: impl FnOnce() -> Result<CaptureOutput, String> + Send + 'static,
+        notify_save_status: bool,
+    ) {
         self.latest_output += 1;
         self.pending_outputs += 1;
         let id = self.latest_output;
@@ -604,6 +714,7 @@ impl SchimApp {
             let _ = proxy.send_event(AppUserEvent::OutputReady {
                 id,
                 clipboard_version,
+                notify_save_status,
                 output,
             });
         };
@@ -629,12 +740,33 @@ impl SchimApp {
         }
     }
 
+    fn show_save_status(&mut self, message: String, is_error: bool) {
+        if is_error {
+            tracing::error!(status = %message, "capture save failed");
+        } else {
+            tracing::info!(status = %message, "capture saved");
+        }
+        let duration = Duration::from_secs(if is_error { 5 } else { 3 });
+        self.status_toast = PlatformStatusToast::show(&message, is_error)
+            .ok()
+            .map(|toast| (toast, Instant::now() + duration));
+        if let Some(sw) = &mut self.settings_win {
+            if is_error {
+                sw.set_status(message, true);
+            } else {
+                sw.set_saved_status(message);
+            }
+        }
+    }
+
     fn begin_shutdown(&mut self, action: Shutdown, event_loop: &ActiveEventLoop) {
         self.shutdown = Some(action);
+        self.recording_done = None;
         self.stop_recording_session();
         self.cancel_scroll_capture_session();
         self.close_all_capture_sessions();
         self.close_all_pins();
+        self.status_toast = None;
         self.settings_win = None;
         self.close_whats_new_window();
         self.config.save_best_effort();
@@ -669,6 +801,40 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
+    fn show_recording_done_hud(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        published: PublishedRecording,
+    ) {
+        let Some(anchor) = published.hud_anchor else {
+            return;
+        };
+        let gpu = match self.ensure_gpu() {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!(error = %e, "GPU missing for recording completion HUD");
+                return;
+            }
+        };
+        match RecordingDoneHud::open(
+            event_loop,
+            &gpu,
+            published.path,
+            published.format,
+            published.state,
+            anchor,
+        ) {
+            Ok(hud) => self.recording_done = Some(hud),
+            Err(e) => tracing::warn!(error = %e, "could not open recording completion HUD"),
+        }
+    }
+
+    fn dismiss_recording_done_hud(&mut self) {
+        if self.recording_done.take().is_some() {
+            self.release_gpu_memory_if_idle();
+        }
+    }
+
     fn start_scroll_capture_session(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -687,6 +853,7 @@ impl SchimApp {
         let prefs = ScrollCapturePrefs {
             rate_mode: self.config.scroll_capture_rate_mode,
             manual_speed: self.config.scroll_capture_speed,
+            quality: self.config.scroll_capture_quality,
             screenshot_export: self.config.screenshot_export_options(),
         };
         match ScrollCaptureSession::start(
@@ -710,6 +877,135 @@ impl SchimApp {
         self.release_gpu_memory_if_idle();
     }
 
+    fn should_run_auto_save_cleanup(&mut self) -> bool {
+        if !self.config.auto_save.enabled
+            || self.config.auto_save.cleanup_mode != schim_core::AutoSaveCleanupMode::Auto
+            || self.config.auto_save.retention == schim_core::AutoSaveRetention::Forever
+        {
+            return false;
+        }
+        let due = self
+            .last_auto_save_cleanup
+            .is_none_or(|last| last.elapsed() >= auto_save::AUTO_CLEANUP_INTERVAL);
+        if due {
+            self.last_auto_save_cleanup = Some(Instant::now());
+        }
+        due
+    }
+
+    fn make_scroll_auto_save(&mut self) -> Option<ScrollAutoSave> {
+        if !self.config.auto_save.enabled {
+            return None;
+        }
+        let run_cleanup = self.should_run_auto_save_cleanup();
+        let proxy = self.proxy.clone();
+        Some(ScrollAutoSave {
+            config: self.config.auto_save.clone(),
+            run_cleanup,
+            on_event: Box::new(move |ev| {
+                let _ = proxy.send_event(AppUserEvent::AutoSaveFinished(Box::new(ev)));
+            }),
+        })
+    }
+
+    fn dispatch_auto_save_job(&mut self, job: auto_save::AutoSaveJob) {
+        if !self.config.auto_save.enabled {
+            return;
+        }
+        let run_cleanup = self.should_run_auto_save_cleanup();
+        let proxy = self.proxy.clone();
+        auto_save::spawn_auto_save(self.config.auto_save.clone(), job, run_cleanup, move |ev| {
+            let _ = proxy.send_event(AppUserEvent::AutoSaveFinished(Box::new(ev)));
+        });
+    }
+
+    fn on_auto_save_event(&mut self, ev: auto_save::AutoSaveEvent) {
+        let t = i18n::t();
+        match ev {
+            auto_save::AutoSaveEvent::Saved {
+                path,
+                cleaned_files,
+            } => {
+                tracing::info!(
+                    path = %path.display(),
+                    cleaned_files,
+                    "auto-saved screenshot"
+                );
+                if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_auto_save_summary();
+                    sw.window.request_redraw();
+                }
+            }
+            auto_save::AutoSaveEvent::SavedToFallback {
+                configured_dir,
+                fallback_path,
+                reason,
+            } => {
+                tracing::warn!(
+                    configured = %configured_dir.display(),
+                    fallback = %fallback_path.display(),
+                    error = %reason,
+                    "auto-save directory unavailable; saved to fallback directory"
+                );
+                let msg = i18n::fill(
+                    t.auto_save_fallback_notice,
+                    &[
+                        &pretty_display_path(&configured_dir),
+                        &reason,
+                        &pretty_display_path(&fallback_path),
+                    ],
+                );
+                if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_auto_save_summary();
+                    sw.set_status(msg, true);
+                } else {
+                    self.status_toast = PlatformStatusToast::show(&msg, true)
+                        .ok()
+                        .map(|toast| (toast, Instant::now() + Duration::from_secs(5)));
+                }
+            }
+            auto_save::AutoSaveEvent::Failed {
+                configured_dir,
+                reason,
+            } => {
+                tracing::error!(
+                    dir = %configured_dir.display(),
+                    error = %reason,
+                    "auto-save screenshot failed"
+                );
+                let msg = i18n::fill(
+                    t.auto_save_failed_notice,
+                    &[&pretty_display_path(&configured_dir), &reason],
+                );
+                if let Some(sw) = &mut self.settings_win {
+                    sw.set_status(msg, true);
+                } else {
+                    self.status_toast = PlatformStatusToast::show(&msg, true)
+                        .ok()
+                        .map(|toast| (toast, Instant::now() + Duration::from_secs(5)));
+                }
+            }
+            auto_save::AutoSaveEvent::StartupCleanupDone {
+                deleted_files,
+                freed_bytes,
+                failed_files,
+            } => {
+                if deleted_files > 0 || failed_files > 0 {
+                    tracing::info!(
+                        deleted_files,
+                        freed_bytes,
+                        failed_files,
+                        "startup auto-save cleanup finished"
+                    );
+                }
+                if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_auto_save_summary();
+                    sw.window.request_redraw();
+                }
+            }
+        }
+    }
+
     fn apply_config(
         &mut self,
         mut new_cfg: AppConfig,
@@ -728,6 +1024,9 @@ impl SchimApp {
             && let Some(tray) = &self.tray
         {
             tray.set_menu_bar_click(new_cfg.menu_bar_click);
+        }
+        if let Some(tray) = &self.tray {
+            tray.set_capture_cursor(new_cfg.show_capture_cursor);
         }
         self.config = new_cfg;
         self.config.apply_language();
@@ -770,6 +1069,7 @@ impl SchimApp {
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
                 export_opts,
+                self.config.auto_save.enabled,
                 self.config.shortcuts.clone(),
             );
         }
@@ -778,6 +1078,7 @@ impl SchimApp {
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
                 export_opts,
+                self.config.auto_save.enabled,
                 self.config.shortcuts.clone(),
             );
         }
@@ -1135,6 +1436,7 @@ impl SchimApp {
             DirectoryTarget::SaveScreenshot => &self.config.save_directory,
             DirectoryTarget::SaveRecording => &self.config.recording_directory,
             DirectoryTarget::LogDir => &self.config.logging.directory,
+            DirectoryTarget::AutoSaveDir => &self.config.auto_save.directory,
         }
     }
 
@@ -1143,6 +1445,7 @@ impl SchimApp {
             DirectoryTarget::SaveScreenshot => self.config.save_directory = path,
             DirectoryTarget::SaveRecording => self.config.recording_directory = path,
             DirectoryTarget::LogDir => self.config.logging.directory = path,
+            DirectoryTarget::AutoSaveDir => self.config.auto_save.directory = path,
         }
     }
 }
@@ -1174,6 +1477,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             }) {
                 Ok(tray) => {
                     tray.set_menu_bar_click(self.config.menu_bar_click);
+                    tray.set_capture_cursor(self.config.show_capture_cursor);
                     self.tray = Some(tray)
                 }
                 Err(e) => tracing::error!(error = %e, "failed to create menubar tray"),
@@ -1198,6 +1502,20 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             std::mem::take(&mut self.open_settings_on_start),
         ) {
             self.user_event(event_loop, AppUserEvent::Action(action));
+        }
+
+        if !self.startup_auto_save_cleaned {
+            self.startup_auto_save_cleaned = true;
+            if self.config.auto_save.enabled
+                && self.config.auto_save.cleanup_mode == schim_core::AutoSaveCleanupMode::Auto
+                && self.config.auto_save.retention != schim_core::AutoSaveRetention::Forever
+            {
+                self.last_auto_save_cleanup = Some(Instant::now());
+                let proxy = self.proxy.clone();
+                auto_save::spawn_startup_cleanup(self.config.auto_save.clone(), move |ev| {
+                    let _ = proxy.send_event(AppUserEvent::AutoSaveFinished(Box::new(ev)));
+                });
+            }
         }
 
         if !self.startup_update_checked {
@@ -1253,6 +1571,20 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         {
             next_wake = Some(next_wake.map_or(at, |n| n.min(at)));
         }
+        if let Some((_, expires)) = &self.status_toast {
+            if now >= *expires {
+                self.status_toast = None;
+            } else {
+                next_wake = Some(next_wake.map_or(*expires, |n| n.min(*expires)));
+            }
+        }
+        if let Some(done) = &self.recording_done {
+            match done.poll_dismiss(now) {
+                Ok(Some(at)) => next_wake = Some(next_wake.map_or(at, |n| n.min(at))),
+                Ok(None) => {}
+                Err(()) => self.dismiss_recording_done_hud(),
+            }
+        }
         self.compress_next_pin();
         event_loop.set_control_flow(match next_wake {
             Some(at) => ControlFlow::WaitUntil(at),
@@ -1265,20 +1597,58 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::OutputReady {
                 id,
                 clipboard_version,
+                notify_save_status,
                 output,
             } => {
                 self.pending_outputs -= 1;
                 match output {
                     Ok(output) => {
-                        if let Err(e) = output.publish(
+                        let saved_as_path = match &output {
+                            CaptureOutput::SavedAs(path) => Some(path.clone()),
+                            _ => None,
+                        };
+                        match output.publish(
                             default_clipboard().as_ref(),
                             id == self.latest_output,
                             clipboard_version,
+                            self.config.copy_recording_to_clipboard,
                         ) {
-                            tracing::error!(error = %e, "could not copy finished capture");
+                            Ok(Some(published)) if self.shutdown.is_none() => {
+                                self.show_recording_done_hud(event_loop, published);
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                tracing::error!(error = %e, "could not copy finished capture");
+                            }
+                        }
+                        if notify_save_status && let Some(path) = saved_as_path {
+                            if self
+                                .scroll_capture
+                                .as_ref()
+                                .is_some_and(ScrollCaptureSession::is_frozen)
+                            {
+                                self.scroll_capture = None;
+                                self.release_gpu_memory_if_idle();
+                            }
+                            let msg = i18n::fill(
+                                i18n::t().capture_status_saved,
+                                &[&pretty_display_path(&path)],
+                            );
+                            self.show_save_status(msg, false);
                         }
                     }
-                    Err(e) => tracing::error!(error = %e, "could not finish capture"),
+                    Err(e) => {
+                        tracing::error!(error = %e, "could not finish capture");
+                        if notify_save_status {
+                            if let Some(sc) = self.scroll_capture.as_ref()
+                                && sc.is_frozen()
+                            {
+                                sc.restore_after_save_as();
+                            }
+                            let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&e]);
+                            self.show_save_status(msg, true);
+                        }
+                    }
                 }
                 self.complete_shutdown(event_loop);
             }
@@ -1312,6 +1682,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
             }
+            AppUserEvent::AutoSaveFinished(ev) => self.on_auto_save_event(*ev),
             AppUserEvent::TickRecordingHud => {
                 if let Some(rec) = &self.recording {
                     rec.frame.refresh();
@@ -1349,6 +1720,32 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Action(SystemAction::UnlockAllPins) => {
                 for pin in self.pins.values_mut() {
                     pin.set_mouse_passthrough(false);
+                }
+            }
+            AppUserEvent::Action(SystemAction::ToggleCaptureCursor) => {
+                let mut next_cfg = self.config.clone();
+                next_cfg.show_capture_cursor = !next_cfg.show_capture_cursor;
+                let enabled = next_cfg.show_capture_cursor;
+                let (conflicts, saved) = self.apply_config(next_cfg, ConfigChange::Edit);
+                let msg = if enabled {
+                    i18n::t().status_capture_cursor_on
+                } else {
+                    i18n::t().status_capture_cursor_off
+                };
+                tracing::info!(
+                    show_capture_cursor = enabled,
+                    "toggled screenshot mouse cursor"
+                );
+                if let Some(sw) = &mut self.settings_win {
+                    sw.sync_from_app(self.config.clone(), conflicts, msg.to_string(), false);
+                    sw.show_save_result(saved);
+                }
+                match PlatformStatusToast::show(msg, false) {
+                    Ok(toast) => {
+                        self.status_toast =
+                            Some((toast, Instant::now() + Duration::from_millis(1600)));
+                    }
+                    Err(e) => tracing::debug!(error = %e, "could not display cursor toggle toast"),
                 }
             }
             AppUserEvent::Action(SystemAction::CloseAllPins) => {
@@ -1440,6 +1837,50 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             return;
         }
 
+        // 1a. Post-recording completion HUD events
+        if self
+            .recording_done
+            .as_ref()
+            .is_some_and(|h| h.window.id() == window_id)
+        {
+            let outcome = if let Some(done) = self.recording_done.as_mut() {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        done.render(&gpu, te);
+                        RecordingDoneOutcome::None
+                    }
+                    WindowEvent::Resized(sz) => {
+                        done.resize(&gpu, sz.width, sz.height);
+                        done.window.request_redraw();
+                        RecordingDoneOutcome::None
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        done.on_cursor_moved(position.x, position.y)
+                    }
+                    WindowEvent::CursorLeft { .. } => done.on_cursor_left(),
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        done.on_mouse_input(state, button)
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => done.on_key_input(&event),
+                    WindowEvent::CloseRequested => RecordingDoneOutcome::Dismiss,
+                    _ => RecordingDoneOutcome::None,
+                }
+            } else {
+                RecordingDoneOutcome::None
+            };
+            match outcome {
+                RecordingDoneOutcome::None => {}
+                RecordingDoneOutcome::Redraw => {
+                    if let Some(done) = &self.recording_done {
+                        done.window.request_redraw();
+                    }
+                }
+                RecordingDoneOutcome::Dismiss => self.dismiss_recording_done_hud(),
+            }
+            return;
+        }
+
         // 1a. Scrolling ("long") screenshot HUD events
         if self
             .scroll_capture
@@ -1456,6 +1897,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     WindowEvent::Resized(sz) => {
                         sc.resize(&gpu, sz.width, sz.height);
                         sc.window.request_redraw();
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::ModifiersChanged(mods) => {
+                        sc.set_modifiers(mods.state());
                         ScrollHudOutcome::None
                     }
                     WindowEvent::CursorMoved { position, .. } => {
@@ -1476,9 +1921,42 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 ScrollHudOutcome::None => {}
                 ScrollHudOutcome::FinishSave | ScrollHudOutcome::FinishCopy => {
                     if let Some(sc) = self.scroll_capture.take() {
-                        self.spawn_output(sc.finish(outcome == ScrollHudOutcome::FinishSave));
+                        let auto_save = self.make_scroll_auto_save();
+                        self.spawn_output(
+                            sc.finish(outcome == ScrollHudOutcome::FinishSave, auto_save),
+                        );
                     }
                     self.release_gpu_memory_if_idle();
+                }
+                ScrollHudOutcome::FinishSaveAs => {
+                    let prepared = self
+                        .scroll_capture
+                        .as_mut()
+                        .map(ScrollCaptureSession::prepare_save_as);
+                    match prepared {
+                        Some(Ok(pending)) => {
+                            if let Some(chosen) = choose_save_file_dialog(
+                                Some(&self.config.save_directory),
+                                pending.default_name(),
+                                pending.format().allowed_extensions(),
+                            ) {
+                                let auto_save = self.make_scroll_auto_save();
+                                self.spawn_output_with_notify(
+                                    pending.finish_to_path(chosen, auto_save),
+                                    true,
+                                );
+                            } else if let Some(sc) = self.scroll_capture.as_ref() {
+                                // User cancelled Save As: restore frozen HUD so stitched content
+                                // is preserved for Save, Copy, or another Save As attempt.
+                                sc.restore_after_save_as();
+                            }
+                        }
+                        Some(Err(err)) => {
+                            let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&err]);
+                            self.show_save_status(msg, true);
+                        }
+                        None => self.release_gpu_memory_if_idle(),
+                    }
                 }
                 ScrollHudOutcome::Cancel => self.cancel_scroll_capture_session(),
             }
@@ -1691,13 +2169,40 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 SettingsOutcome::ChooseDirectoryRequested(target) => {
                     let initial = self.target_dir_ref(target).to_path_buf();
                     if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
+                        if target == DirectoryTarget::AutoSaveDir
+                            && let Err(err) = schim_core::validate_writable_directory(&chosen)
+                        {
+                            tracing::warn!(
+                                dir = %chosen.display(),
+                                error = %err,
+                                "rejected unwritable auto-save directory"
+                            );
+                            if let Some(sw) = &mut self.settings_win {
+                                sw.set_status(
+                                    i18n::fill(i18n::t().auto_save_dir_invalid, &[&err]),
+                                    true,
+                                );
+                            }
+                            return;
+                        }
                         self.set_target_dir(target, chosen.clone());
                         let (conflicts, saved) =
                             self.apply_config(self.config.clone(), ConfigChange::Edit);
-                        let msg = i18n::fill(
-                            i18n::t().settings_status_dir_updated,
-                            &[&pretty_display_path(&chosen)],
-                        );
+                        let msg = if target == DirectoryTarget::AutoSaveDir
+                            && schim_core::paths_refer_to_same_dir(
+                                &chosen,
+                                &self.config.save_directory,
+                            ) {
+                            i18n::fill(
+                                i18n::t().auto_save_dir_same_as_save,
+                                &[&pretty_display_path(&chosen)],
+                            )
+                        } else {
+                            i18n::fill(
+                                i18n::t().settings_status_dir_updated,
+                                &[&pretty_display_path(&chosen)],
+                            )
+                        };
                         tracing::info!(dir = %chosen.display(), "updated directory setting");
                         if let Some(sw) = &mut self.settings_win {
                             sw.sync_from_app(self.config.clone(), conflicts, msg, false);
@@ -1707,8 +2212,22 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
                 SettingsOutcome::OpenDirectoryRequested(target) => {
                     let dir = self.target_dir_ref(target).to_path_buf();
-                    let _ = fs::create_dir_all(&dir);
-                    open_file_in_default_app(&dir);
+                    if let Err(err) = fs::create_dir_all(&dir) {
+                        tracing::warn!(dir = %dir.display(), error = %err, "failed to open directory");
+                        if let Some(sw) = &mut self.settings_win {
+                            let msg = if target == DirectoryTarget::AutoSaveDir {
+                                i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err])
+                            } else {
+                                i18n::fill(
+                                    i18n::t().settings_status_open_dir_failed,
+                                    &[&pretty_display_path(&dir), &err],
+                                )
+                            };
+                            sw.set_status(msg, true);
+                        }
+                    } else {
+                        open_file_in_default_app(&dir);
+                    }
                 }
                 SettingsOutcome::OpenLogFileRequested => {
                     let log_path = logging::log_file_path();
@@ -1761,6 +2280,64 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                             i18n::t().settings_status_logs_failed
                         };
                         sw.set_status(msg.to_string(), !success);
+                    }
+                }
+                SettingsOutcome::CleanAutoSavesRequested(scope, updated_config) => {
+                    let config_apply = updated_config
+                        .map(|new_cfg| self.apply_config(new_cfg, ConfigChange::Edit));
+                    let res = schim_core::execute_cleanup(
+                        &self.config.auto_save.directory,
+                        scope,
+                        std::time::SystemTime::now(),
+                    );
+                    self.last_auto_save_cleanup = Some(Instant::now());
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.refresh_auto_save_summary();
+                        let t = i18n::t();
+                        match res {
+                            Ok(report) if report.failed_files == 0 => {
+                                tracing::info!(
+                                    deleted = report.deleted_files,
+                                    freed = report.freed_bytes,
+                                    "cleaned auto-saved screenshots"
+                                );
+                                let freed = schim_core::format_bytes(report.freed_bytes);
+                                sw.set_status(
+                                    i18n::fill(
+                                        t.auto_save_status_cleaned,
+                                        &[&report.deleted_files, &freed],
+                                    ),
+                                    false,
+                                );
+                            }
+                            Ok(report) => {
+                                tracing::warn!(
+                                    deleted = report.deleted_files,
+                                    freed = report.freed_bytes,
+                                    failed = report.failed_files,
+                                    "partially cleaned auto-saved screenshots"
+                                );
+                                let freed = schim_core::format_bytes(report.freed_bytes);
+                                sw.set_status(
+                                    i18n::fill(
+                                        t.auto_save_status_cleaned_partial,
+                                        &[&report.deleted_files, &freed, &report.failed_files],
+                                    ),
+                                    true,
+                                );
+                            }
+                            Err(err) => {
+                                tracing::error!(error = %err, "auto-save cleanup failed");
+                                sw.set_status(
+                                    i18n::fill(t.auto_save_status_scan_failed, &[&err]),
+                                    true,
+                                );
+                            }
+                        }
+                        if let Some((conflicts, saved)) = config_apply {
+                            sw.show_save_result(saved);
+                            sw.set_os_conflicts(conflicts);
+                        }
                     }
                 }
                 SettingsOutcome::ReloadRequested => {
@@ -1841,6 +2418,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         // 2. Capture overlay events
         if self.capture_sessions.contains_key(&window_id) {
             let mut action = SessionAction::None;
+            let mut pending_auto_save = None;
             if let Some(session) = self.capture_sessions.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
@@ -1857,6 +2435,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     WindowEvent::CursorMoved { position, .. } => {
                         action = session.on_cursor_moved(position.x, position.y);
                     }
+                    WindowEvent::MouseWheel { delta, phase, .. } => {
+                        action = session.on_mouse_wheel(delta, phase);
+                    }
                     WindowEvent::MouseInput { state, button, .. } => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
                         action = session.on_mouse_input(state, button, &gpu, filters, te);
@@ -1870,9 +2451,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     _ => {}
                 }
+                pending_auto_save = session.take_auto_save_job();
                 if let Some(request) = session.take_ocr_request() {
                     self.spawn_ocr(request);
                 }
+            }
+            if let Some(job) = pending_auto_save {
+                self.dispatch_auto_save_job(job);
             }
 
             match action {
@@ -1905,6 +2490,54 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     self.close_all_capture_sessions();
                     self.start_scroll_capture_session(event_loop, &monitor, region_local);
                 }
+                SessionAction::SaveAs {
+                    bytes,
+                    default_name,
+                    export,
+                } => {
+                    // Temporarily hide capture overlays while NSSavePanel runs; restore them if
+                    // the user cancels or writing fails so annotations are never lost.
+                    self.set_capture_overlays_visible(false);
+                    if let Some(chosen) = choose_save_file_dialog(
+                        Some(&self.config.save_directory),
+                        &default_name,
+                        export.format.allowed_extensions(),
+                    ) {
+                        let final_path = ensure_screenshot_extension(&chosen, export.format);
+                        match write_screenshot_bytes(&final_path, &bytes) {
+                            Ok(()) => {
+                                self.close_all_capture_sessions();
+                                self.release_gpu_memory_if_idle();
+                                if self.config.auto_save.enabled {
+                                    self.dispatch_auto_save_job(auto_save::AutoSaveJob {
+                                        kind: schim_core::AutoSaveCaptureKind::Capture,
+                                        payload: auto_save::AutoSavePayload::EncodedBytes(bytes),
+                                        manual_save_dir: final_path
+                                            .parent()
+                                            .map(|p| p.to_path_buf()),
+                                        export,
+                                    });
+                                }
+                                let msg = i18n::fill(
+                                    i18n::t().capture_status_saved,
+                                    &[&pretty_display_path(&final_path)],
+                                );
+                                self.show_save_status(msg, false);
+                            }
+                            Err(e) => {
+                                self.set_capture_overlays_visible(true);
+                                let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&e]);
+                                self.show_save_status(msg, true);
+                            }
+                        }
+                    } else {
+                        self.set_capture_overlays_visible(true);
+                    }
+                }
+                SessionAction::SaveAsFailed(err) => {
+                    let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&err]);
+                    self.show_save_status(msg, true);
+                }
             }
             return;
         }
@@ -1912,6 +2545,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         // 3. Pin window events
         if self.pins.contains_key(&window_id) {
             let mut outcome = PinEventOutcome::None;
+            let mut pending_auto_save = None;
             if let Some(pin) = self.pins.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
@@ -1950,9 +2584,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     _ => {}
                 }
+                pending_auto_save = pin.take_auto_save_job();
                 if let Some(request) = pin.take_ocr_request() {
                     self.spawn_ocr(request);
                 }
+            }
+            if let Some(job) = pending_auto_save {
+                self.dispatch_auto_save_job(job);
             }
 
             match outcome {
@@ -2167,7 +2805,11 @@ mod output_tests {
     use std::sync::Mutex;
 
     #[derive(Default)]
-    struct Clipboard(Mutex<Vec<u8>>);
+    struct Clipboard {
+        raw: Mutex<Vec<u8>>,
+        file_urls: Mutex<Vec<std::path::PathBuf>>,
+        fail_file_url: bool,
+    }
 
     impl schim_pal::ClipboardProvider for Clipboard {
         fn change_count(&self) -> Option<isize> {
@@ -2176,8 +2818,15 @@ mod output_tests {
         fn copy_text(&self, text: &str) -> Result<(), PalError> {
             self.copy_png_bytes(text.as_bytes())
         }
+        fn copy_file_url(&self, path: &std::path::Path) -> Result<(), PalError> {
+            if self.fail_file_url {
+                return Err(PalError::ClipboardFailed("simulated error".into()));
+            }
+            self.file_urls.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
         fn copy_png_bytes(&self, bytes: &[u8]) -> Result<(), PalError> {
-            *self.0.lock().unwrap() = bytes.to_vec();
+            *self.raw.lock().unwrap() = bytes.to_vec();
             Ok(())
         }
         fn copy_rgba_frame(&self, _: &RgbaFrame) -> Result<(), PalError> {
@@ -2189,19 +2838,85 @@ mod output_tests {
     fn delayed_exports_respect_newer_jobs_and_clipboard_changes() {
         let clipboard = Clipboard::default();
         CaptureOutput::Png(vec![1])
-            .publish(&clipboard, true, Some(2))
+            .publish(&clipboard, true, Some(2), true)
             .unwrap();
         CaptureOutput::File("stale".into())
-            .publish(&clipboard, false, Some(2))
+            .publish(&clipboard, false, Some(2), true)
             .unwrap();
         CaptureOutput::Png(vec![3])
-            .publish(&clipboard, true, Some(1))
+            .publish(&clipboard, true, Some(1), true)
             .unwrap();
-        assert_eq!(*clipboard.0.lock().unwrap(), [1]);
+        assert_eq!(*clipboard.raw.lock().unwrap(), [1]);
         CaptureOutput::File("saved".into())
-            .publish(&clipboard, true, Some(2))
+            .publish(&clipboard, true, Some(2), true)
             .unwrap();
-        assert_eq!(*clipboard.0.lock().unwrap(), b"saved");
+        assert_eq!(*clipboard.raw.lock().unwrap(), b"saved");
+        // Save As leaves the clipboard untouched so existing clipboard contents are preserved.
+        CaptureOutput::SavedAs("custom.png".into())
+            .publish(&clipboard, true, Some(2), true)
+            .unwrap();
+        assert_eq!(*clipboard.raw.lock().unwrap(), b"saved");
+    }
+
+    #[test]
+    fn recording_output_copies_file_url_only_when_enabled_and_clipboard_unchanged() {
+        use schim_core::recording::RecordingClipboardState;
+
+        let clipboard = Clipboard::default();
+        let path = std::path::PathBuf::from("/tmp/Schim_demo.mp4");
+
+        // Disabled setting: saves without touching clipboard.
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, true, Some(2), false)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::Saved);
+        assert!(clipboard.file_urls.lock().unwrap().is_empty());
+
+        // Clipboard changed during finalization: does not overwrite.
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, true, Some(1), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::Saved);
+        assert!(clipboard.file_urls.lock().unwrap().is_empty());
+
+        // Enabled and clipboard unchanged: writes file URL (not raw text).
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, true, Some(2), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::SavedAndCopied);
+        assert_eq!(*clipboard.file_urls.lock().unwrap(), vec![path.clone()]);
+        assert!(clipboard.raw.lock().unwrap().is_empty());
+
+        // Copy error degrades to CopyFailed while still returning the saved path for retry.
+        let failing = Clipboard {
+            fail_file_url: true,
+            ..Default::default()
+        };
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Gif,
+            hud_anchor: None,
+        }
+        .publish(&failing, true, Some(2), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::CopyFailed);
+        assert_eq!(res.path, path);
     }
 }
 

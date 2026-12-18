@@ -10,13 +10,17 @@
 //! directly into a streaming PNG encoder, avoiding ever materializing the full
 //! uncompressed RGBA image in RAM.
 
-use crate::{CoreError, RgbaFrame};
+use crate::{CoreError, RgbaFrame, ScrollCaptureQuality};
 
 /// Flush pending rows into a compressed `QOI + LZ4` strip once this many rows accumulate.
 const CHUNK_HEIGHT: u32 = 512;
 
 /// Hard safety cap on total stitched physical height to bound worst-case output size.
 pub const MAX_STITCH_HEIGHT: u32 = 32_768;
+
+/// Default heap safety cap (compressed strips + reference/pending buffers) to prevent OOM
+/// on ultra-long or high-entropy pages.
+pub const DEFAULT_MAX_STITCH_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 
 /// Minimum vertical scroll delta (physical pixels) accepted as a new stitched strip.
 const MIN_SHIFT_PX: u32 = 8;
@@ -50,6 +54,8 @@ pub enum StitchOutcome {
     NoMatch,
     /// Reached [`MAX_STITCH_HEIGHT`]; no further rows can be appended.
     MaxHeightReached,
+    /// Reached the stitcher's compressed-memory budget; existing rows stay intact for export.
+    MemoryLimitReached,
 }
 
 #[derive(Debug, Clone)]
@@ -78,10 +84,22 @@ pub struct ScrollStitcher {
     preview_width: u32,
     preview_rgba: Vec<u8>,
     preview_revision: u64,
+    /// Upper bound on [`Self::memory_bytes`] to guard against OOM on ultra-long pages.
+    max_memory_bytes: usize,
 }
 
 impl ScrollStitcher {
     pub fn new(width: u32, scale_factor: f32) -> Result<Self, CoreError> {
+        Self::with_limits(width, scale_factor, DEFAULT_MAX_STITCH_MEMORY_BYTES)
+    }
+
+    /// Creates a stitcher with an explicit heap budget (`max_memory_bytes`) for compressed
+    /// strips and working buffers.
+    pub fn with_limits(
+        width: u32,
+        scale_factor: f32,
+        max_memory_bytes: usize,
+    ) -> Result<Self, CoreError> {
         if width == 0 {
             return Err(CoreError::InvalidDimensions { width, height: 0 });
         }
@@ -99,7 +117,12 @@ impl ScrollStitcher {
             preview_width,
             preview_rgba: Vec::new(),
             preview_revision: 0,
+            max_memory_bytes: max_memory_bytes.max(1024 * 1024),
         })
+    }
+
+    pub fn max_memory_bytes(&self) -> usize {
+        self.max_memory_bytes
     }
 
     pub fn width(&self) -> u32 {
@@ -179,6 +202,9 @@ impl ScrollStitcher {
 
         if self.total_height() >= MAX_STITCH_HEIGHT {
             return Ok(StitchOutcome::MaxHeightReached);
+        }
+        if self.memory_bytes() >= self.max_memory_bytes {
+            return Ok(StitchOutcome::MemoryLimitReached);
         }
 
         let h = frame.height;
@@ -318,6 +344,60 @@ impl ScrollStitcher {
         Ok(())
     }
 
+    /// Streams the stitched image at the target [`ScrollCaptureQuality`] resolution.
+    ///
+    /// - [`ScrollCaptureQuality::Original`] passes native RGBA chunks through untouched
+    ///   (zero resampling, zero extra buffers).
+    /// - Downscaled tiers apply a streaming 2D box/area-average filter strip-by-strip so
+    ///   peak RAM stays bounded regardless of total stitched height.
+    pub fn for_each_scaled_rgba_chunk<E, F>(
+        &self,
+        quality: ScrollCaptureQuality,
+        mut f: F,
+    ) -> Result<(), E>
+    where
+        F: FnMut(u32, &[u8]) -> Result<(), E>,
+        E: From<CoreError>,
+    {
+        let src_w = self.width;
+        let src_h = self.total_height();
+        if src_w == 0 || src_h == 0 {
+            return Err(CoreError::InvalidDimensions {
+                width: src_w,
+                height: src_h,
+            }
+            .into());
+        }
+        let (dst_w, dst_h) = quality.scaled_dimensions(src_w, src_h);
+        if dst_w == src_w && dst_h == src_h {
+            return self.for_each_rgba_chunk(f);
+        }
+        stream_area_downscale(self, src_w, src_h, dst_w, dst_h, &mut f)
+    }
+
+    /// Materializes the stitched image at the requested [`ScrollCaptureQuality`] tier.
+    /// Prefer [`Self::for_each_scaled_rgba_chunk`] when streaming directly to an encoder.
+    pub fn assemble_scaled_rgba_frame(
+        &self,
+        quality: ScrollCaptureQuality,
+    ) -> Result<RgbaFrame, CoreError> {
+        let src_h = self.total_height();
+        if src_h == 0 {
+            return Err(CoreError::InvalidDimensions {
+                width: self.width,
+                height: 0,
+            });
+        }
+        let (dst_w, dst_h) = quality.scaled_dimensions(self.width, src_h);
+        let eff_scale = quality.effective_scale_factor(self.scale_factor);
+        let mut data = Vec::with_capacity((dst_w as usize) * (dst_h as usize) * 4);
+        self.for_each_scaled_rgba_chunk::<CoreError, _>(quality, |_h, chunk| {
+            data.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        RgbaFrame::new(dst_w, dst_h, eff_scale, data)
+    }
+
     /// Materializes the entire stitched image as a single [`RgbaFrame`].
     /// Prefer [`Self::for_each_rgba_chunk`] for saving/copying PNGs with minimal peak RAM.
     pub fn assemble_rgba_frame(&self) -> Result<RgbaFrame, CoreError> {
@@ -416,6 +496,114 @@ fn encode_full_strip(width: u32, rgba: &[u8]) -> Result<CompressedStrip, CoreErr
         height: CHUNK_HEIGHT,
         compressed,
     })
+}
+
+/// Exact integer 2D area-box downscaler streamed row-by-row over `stitcher`'s compressed strips.
+///
+/// Peak working memory is `O(dst_w)` plus a bounded output batch (`<= 128` rows), so ultra-tall
+/// pages never materialize an uncompressed RGBA buffer during PNG streaming.
+fn stream_area_downscale<E, F>(
+    stitcher: &ScrollStitcher,
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    f: &mut F,
+) -> Result<(), E>
+where
+    F: FnMut(u32, &[u8]) -> Result<(), E>,
+    E: From<CoreError>,
+{
+    const OUT_BATCH_ROWS: u32 = 128;
+
+    let sw = u64::from(src_w);
+    let sh = u64::from(src_h);
+    let dw = u64::from(dst_w);
+    let dh = u64::from(dst_h);
+    let denom = sw * sh;
+    let half_denom = denom / 2;
+
+    let mut h_acc = vec![[0u64; 4]; dst_w as usize];
+    let mut v_acc = vec![[0u64; 4]; dst_w as usize];
+    let out_row_bytes = (dst_w as usize) * 4;
+    let mut out_batch: Vec<u8> = Vec::with_capacity((OUT_BATCH_ROWS as usize) * out_row_bytes);
+    let mut out_batch_rows = 0u32;
+
+    let mut src_y = 0u64;
+    let mut dst_y = 0u64;
+    let src_stride = (src_w as usize) * 4;
+
+    stitcher.for_each_rgba_chunk::<E, _>(|chunk_h, rgba| {
+        for r in 0..chunk_h as usize {
+            let row = &rgba[r * src_stride..(r + 1) * src_stride];
+
+            // 1. Exact horizontal area accumulation (weights sum to `sw` for every output pixel).
+            for (dx_idx, slot) in h_acc.iter_mut().enumerate() {
+                let dx = dx_idx as u64;
+                let x0 = dx * sw;
+                let x1 = x0 + sw;
+                let sx_start = (x0 / dw) as usize;
+                let sx_end = ((x1 - 1) / dw) as usize;
+                let mut acc = [0u64; 4];
+                for sx in sx_start..=sx_end {
+                    let sx_u64 = sx as u64;
+                    let seg_lo = x0.max(sx_u64 * dw);
+                    let seg_hi = x1.min((sx_u64 + 1) * dw);
+                    let wx = seg_hi - seg_lo;
+                    let off = sx * 4;
+                    acc[0] += u64::from(row[off]) * wx;
+                    acc[1] += u64::from(row[off + 1]) * wx;
+                    acc[2] += u64::from(row[off + 2]) * wx;
+                    acc[3] += u64::from(row[off + 3]) * wx;
+                }
+                *slot = acc;
+            }
+
+            // 2. Vertical area accumulation; flush completed output rows as soon as covered.
+            let row_lo = src_y * dh;
+            let row_hi = row_lo + dh;
+            while dst_y < dh {
+                let dst_lo = dst_y * sh;
+                if dst_lo >= row_hi {
+                    break;
+                }
+                let dst_hi = dst_lo + sh;
+                let wy = row_hi.min(dst_hi) - row_lo.max(dst_lo);
+                for (v, h) in v_acc.iter_mut().zip(h_acc.iter()) {
+                    v[0] += h[0] * wy;
+                    v[1] += h[1] * wy;
+                    v[2] += h[2] * wy;
+                    v[3] += h[3] * wy;
+                }
+                if row_hi >= dst_hi {
+                    for v in &mut v_acc {
+                        out_batch.push(((v[0] + half_denom) / denom) as u8);
+                        out_batch.push(((v[1] + half_denom) / denom) as u8);
+                        out_batch.push(((v[2] + half_denom) / denom) as u8);
+                        out_batch.push(((v[3] + half_denom) / denom) as u8);
+                        *v = [0; 4];
+                    }
+                    out_batch_rows += 1;
+                    dst_y += 1;
+                    if out_batch_rows >= OUT_BATCH_ROWS {
+                        f(out_batch_rows, &out_batch)?;
+                        out_batch.clear();
+                        out_batch_rows = 0;
+                    }
+                } else {
+                    break;
+                }
+            }
+            src_y += 1;
+        }
+        Ok(())
+    })?;
+
+    if out_batch_rows > 0 {
+        f(out_batch_rows, &out_batch)?;
+    }
+    debug_assert_eq!(dst_y, dh);
+    Ok(())
 }
 
 /// Excludes a small margin on the left/right edges so macOS overlay scrollbars and
@@ -843,5 +1031,176 @@ mod tests {
         assert_eq!(assembled.height, total_h);
         assert_eq!(&assembled.data[..], &page[..]);
         assert!(stitcher.preview_snapshot().is_some());
+    }
+
+    #[test]
+    fn scaled_export_original_is_bit_exact_and_compact_averages_2x2_blocks() {
+        // 4x4 image composed of four distinct 2x2 solid quadrants.
+        let mut pixels = vec![0u8; 4 * 4 * 4];
+        let set = |buf: &mut [u8], x: u32, y: u32, rgba: [u8; 4]| {
+            let off = ((y * 4 + x) * 4) as usize;
+            buf[off..off + 4].copy_from_slice(&rgba);
+        };
+        // Top-left 2x2: [10, 20, 30, 255] averaged with [30, 40, 50, 255] -> [20, 30, 40, 255]
+        set(&mut pixels, 0, 0, [10, 20, 30, 255]);
+        set(&mut pixels, 1, 0, [30, 40, 50, 255]);
+        set(&mut pixels, 0, 1, [10, 20, 30, 255]);
+        set(&mut pixels, 1, 1, [30, 40, 50, 255]);
+        // Top-right 2x2: solid [200, 100, 50, 255]
+        for y in 0..2 {
+            for x in 2..4 {
+                set(&mut pixels, x, y, [200, 100, 50, 255]);
+            }
+        }
+        // Bottom-left 2x2: solid [0, 255, 0, 255]
+        for y in 2..4 {
+            for x in 0..2 {
+                set(&mut pixels, x, y, [0, 255, 0, 255]);
+            }
+        }
+        // Bottom-right 2x2: [0, 0, 0, 255] x2 + [100, 100, 100, 255] x2 -> [50, 50, 50, 255]
+        set(&mut pixels, 2, 2, [0, 0, 0, 255]);
+        set(&mut pixels, 3, 2, [100, 100, 100, 255]);
+        set(&mut pixels, 2, 3, [100, 100, 100, 255]);
+        set(&mut pixels, 3, 3, [0, 0, 0, 255]);
+
+        let mut stitcher = ScrollStitcher::new(4, 2.0).unwrap();
+        stitcher
+            .push_frame(RgbaFrame::new(4, 4, 2.0, pixels.clone()).unwrap())
+            .unwrap();
+
+        let orig = stitcher
+            .assemble_scaled_rgba_frame(ScrollCaptureQuality::Original)
+            .unwrap();
+        assert_eq!((orig.width, orig.height), (4, 4));
+        assert!((orig.scale_factor - 2.0).abs() < f32::EPSILON);
+        assert_eq!(orig.data, pixels);
+
+        let compact = stitcher
+            .assemble_scaled_rgba_frame(ScrollCaptureQuality::Compact)
+            .unwrap();
+        assert_eq!((compact.width, compact.height), (2, 2));
+        assert!((compact.scale_factor - 1.0).abs() < f32::EPSILON);
+        assert_eq!(&compact.data[0..4], &[20, 30, 40, 255]);
+        assert_eq!(&compact.data[4..8], &[200, 100, 50, 255]);
+        assert_eq!(&compact.data[8..12], &[0, 255, 0, 255]);
+        assert_eq!(&compact.data[12..16], &[50, 50, 50, 255]);
+    }
+
+    #[test]
+    fn scaled_streaming_preserves_solid_colors_and_exact_row_counts_across_chunks() {
+        let w = 101u32;
+        let h = 1137u32;
+        let solid = [42u8, 128, 211, 255];
+        let mut data = Vec::with_capacity((w as usize) * (h as usize) * 4);
+        for _ in 0..(w * h) {
+            data.extend_from_slice(&solid);
+        }
+        let mut stitcher = ScrollStitcher::new(w, 2.0).unwrap();
+        stitcher.append_body_rows(&data, h).unwrap();
+        assert!(stitcher.strips.len() >= 2);
+
+        for quality in ScrollCaptureQuality::ALL {
+            let (exp_w, exp_h) = quality.scaled_dimensions(w, h);
+            let mut streamed_rows = 0u32;
+            let mut streamed_bytes = 0usize;
+            stitcher
+                .for_each_scaled_rgba_chunk::<CoreError, _>(quality, |rows, chunk| {
+                    streamed_rows += rows;
+                    streamed_bytes += chunk.len();
+                    for px in chunk.as_chunks::<4>().0 {
+                        assert_eq!(px, &solid, "color drifted for {quality:?}");
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(streamed_rows, exp_h, "row count mismatch for {quality:?}");
+            assert_eq!(
+                streamed_bytes,
+                (exp_w as usize) * (exp_h as usize) * 4,
+                "byte count mismatch for {quality:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn memory_limit_halts_growth_cleanly_while_preserving_stitched_rows() {
+        let w = 256u32;
+        let view_h = 300u32;
+        let page = make_synthetic_page(w, 6000);
+        // Minimum clamp is 1 MiB; feed noisy frames until memory_bytes exceeds 1 MiB.
+        let mut stitcher = ScrollStitcher::with_limits(w, 2.0, 1024 * 1024).unwrap();
+        let mut hit_limit = false;
+        let mut offset = 0u32;
+        while offset + view_h <= 6000 {
+            let frame = slice_viewport(&page, w, offset, view_h, 0, 0);
+            match stitcher.push_frame(frame).unwrap() {
+                StitchOutcome::MemoryLimitReached => {
+                    hit_limit = true;
+                    break;
+                }
+                StitchOutcome::Initialized | StitchOutcome::Appended { .. } => {
+                    offset += 140;
+                }
+                other => panic!("unexpected stitch outcome: {other:?}"),
+            }
+        }
+        assert!(hit_limit, "expected stitcher to enforce its memory cap");
+        let saved_h = stitcher.total_height();
+        assert!(saved_h >= view_h);
+        let frame = stitcher
+            .assemble_scaled_rgba_frame(ScrollCaptureQuality::Original)
+            .unwrap();
+        assert_eq!(frame.height, saved_h);
+        assert_eq!(
+            &frame.data[..],
+            &page[..(w as usize) * (saved_h as usize) * 4]
+        );
+    }
+
+    #[test]
+    fn scroll_quality_parameters_coordinate_resolution_dpi_and_jpeg() {
+        assert_eq!(
+            ScrollCaptureQuality::default(),
+            ScrollCaptureQuality::Original
+        );
+        assert_eq!(
+            ScrollCaptureQuality::Unknown.normalized(),
+            ScrollCaptureQuality::Original
+        );
+        assert_eq!(
+            ScrollCaptureQuality::Original.scaled_dimensions(1200, 4000),
+            (1200, 4000)
+        );
+        assert_eq!(
+            ScrollCaptureQuality::Balanced.scaled_dimensions(1200, 4000),
+            (900, 3000)
+        );
+        assert_eq!(
+            ScrollCaptureQuality::Compact.scaled_dimensions(1200, 4000),
+            (600, 2000)
+        );
+        assert!((ScrollCaptureQuality::Original.effective_scale_factor(2.0) - 2.0).abs() < 1e-6);
+        assert!((ScrollCaptureQuality::Balanced.effective_scale_factor(2.0) - 1.5).abs() < 1e-6);
+        assert!((ScrollCaptureQuality::Compact.effective_scale_factor(2.0) - 1.0).abs() < 1e-6);
+        assert_eq!(
+            ScrollCaptureQuality::Original.effective_jpeg_quality(90),
+            90
+        );
+        assert_eq!(
+            ScrollCaptureQuality::Balanced.effective_jpeg_quality(90),
+            81
+        );
+        assert_eq!(ScrollCaptureQuality::Compact.effective_jpeg_quality(90), 72);
+        assert!(ScrollCaptureQuality::Original.use_jpeg_444(90));
+        assert!(!ScrollCaptureQuality::Compact.use_jpeg_444(72));
+        assert!(
+            ScrollCaptureQuality::Original.max_stitch_memory_bytes()
+                > ScrollCaptureQuality::Balanced.max_stitch_memory_bytes()
+        );
+        assert!(
+            ScrollCaptureQuality::Balanced.max_stitch_memory_bytes()
+                > ScrollCaptureQuality::Compact.max_stitch_memory_bytes()
+        );
     }
 }

@@ -1,17 +1,18 @@
 //! Capture overlay state machine: window snapping, 11x11 loupe, vector editing,
 //! Live-Text OCR selection, Pin handoff, and Screen Recording launch.
 
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
-    AnnotationNode, ClickButton, ClickTracker, ColorFormat, ColorRgba, ControlHandleKind,
-    DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId,
-    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig,
-    ShortcutKey, ShortcutSlot, TextStyle, ToolKind, WindowRectInfo,
+    AnnotationNode, AutoSaveCaptureKind, ClickButton, ClickTracker, ColorFormat, ColorRgba,
+    ControlHandleKind, DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo,
+    MouseGesture, NodeId, PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument,
+    ScreenshotExportOptions, ScreenshotSaveKind, ShortcutConfig, ShortcutKey, ShortcutSlot,
+    TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator, WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
+    default_screenshot_filename,
 };
 use schim_pal::RecordingFormat;
 use schim_pal::platform::{default_clipboard, double_click_interval};
@@ -20,7 +21,7 @@ use schim_render::{
     ToolbarButtonKind, ToolbarLayout, WindowSurface, draw_capture_overlay, export_document_rgba,
     export_document_screenshot, peniko,
 };
-use winit::event::{ElementState, KeyEvent, MouseButton};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window};
 
@@ -28,7 +29,10 @@ use winit::window::{CursorIcon, Window};
 const SELECTION_EDGE_GRAB: f32 = 8.0;
 /// Grab distance (logical px) around a selection corner; corners win over edges.
 const SELECTION_CORNER_GRAB: f32 = 12.0;
+/// How long the floating thickness pill remains visible next to the cursor after wheel changes.
+const STROKE_HUD_DURATION: Duration = Duration::from_millis(900);
 
+use crate::auto_save::{AutoSaveJob, AutoSavePayload, save_manual_and_build_auto_save_job};
 use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
@@ -60,6 +64,12 @@ pub enum SessionAction {
         monitor: MonitorInfo,
         region_local: LogicalRect,
     },
+    SaveAs {
+        bytes: Vec<u8>,
+        default_name: String,
+        export: ScreenshotExportOptions,
+    },
+    SaveAsFailed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -121,7 +131,9 @@ pub struct CaptureSession {
     active_tool: ToolKind,
     filter_mode: FilterMode,
     active_color: ColorRgba,
-    stroke_width: f32,
+    stroke_widths: ToolStrokeWidths,
+    wheel_accum: WheelStepAccumulator,
+    stroke_hud_until: Option<Instant>,
     color_format: ColorFormat,
     ocr_accurate: bool,
     cursor_logical: PointF,
@@ -142,6 +154,8 @@ pub struct CaptureSession {
     right_click_restore: Option<SelectionSnapshot>,
     save_dir: PathBuf,
     screenshot_export: ScreenshotExportOptions,
+    auto_save_enabled: bool,
+    auto_save_job: Option<AutoSaveJob>,
     shortcuts: ShortcutConfig,
     scene: Scene,
     /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
@@ -167,6 +181,7 @@ impl CaptureSession {
         ocr_accurate: bool,
         save_dir: PathBuf,
         screenshot_export: ScreenshotExportOptions,
+        auto_save_enabled: bool,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
         let phys = window.inner_size();
@@ -213,7 +228,9 @@ impl CaptureSession {
             active_tool: ToolKind::Select,
             filter_mode: FilterMode::default(),
             active_color: default_color,
-            stroke_width,
+            stroke_widths: ToolStrokeWidths::new(stroke_width),
+            wheel_accum: WheelStepAccumulator::default(),
+            stroke_hud_until: None,
             color_format,
             ocr_accurate,
             cursor_logical: PointF::new(0.0, 0.0),
@@ -229,6 +246,8 @@ impl CaptureSession {
             right_click_restore: None,
             save_dir,
             screenshot_export,
+            auto_save_enabled,
+            auto_save_job: None,
             shortcuts,
             scene: Scene::new(),
             cursor_icon: CursorIcon::Default,
@@ -243,13 +262,19 @@ impl CaptureSession {
         ocr_accurate: bool,
         save_dir: PathBuf,
         screenshot_export: ScreenshotExportOptions,
+        auto_save_enabled: bool,
         shortcuts: ShortcutConfig,
     ) {
         self.color_format = color_format;
         self.ocr_accurate = ocr_accurate;
         self.save_dir = save_dir;
         self.screenshot_export = screenshot_export;
+        self.auto_save_enabled = auto_save_enabled;
         self.shortcuts = shortcuts;
+    }
+
+    pub fn take_auto_save_job(&mut self) -> Option<AutoSaveJob> {
+        self.auto_save_job.take()
     }
 
     pub fn resize(&mut self, gpu: &GpuContext, phys_w: u32, phys_h: u32) {
@@ -292,7 +317,7 @@ impl CaptureSession {
             active_tool: self.active_tool,
             filter_mode: self.filter_mode,
             active_color: self.active_color,
-            stroke_width: self.stroke_width,
+            stroke_width: self.active_stroke_width(),
             cursor_logical: self.cursor_logical,
             color_format: self.color_format,
             show_loupe,
@@ -300,6 +325,7 @@ impl CaptureSession {
             ocr_mode: self.ocr_mode,
             ocr_selected_rects: &self.ocr_selected_rects,
             show_tooltip: self.tooltip.is_visible(),
+            show_stroke_hud: self.stroke_hud_until.is_some_and(|t| Instant::now() < t),
             shortcuts: &self.shortcuts,
         };
 
@@ -347,9 +373,60 @@ impl CaptureSession {
         action
     }
 
-    /// Advances the toolbar tooltip's hover delay; see [`HoverTooltip::poll`].
+    /// Advances the toolbar tooltip's hover delay and the floating stroke-width HUD timeout.
     pub fn poll_tooltip(&mut self, now: Instant) -> TooltipPoll {
-        self.tooltip.poll(now)
+        let tip = self.tooltip.poll(now);
+        let hud = match self.stroke_hud_until {
+            Some(until) if now >= until => {
+                self.stroke_hud_until = None;
+                TooltipPoll::Show
+            }
+            Some(until) => TooltipPoll::At(until),
+            None => TooltipPoll::Idle,
+        };
+        match (tip, hud) {
+            (TooltipPoll::Show, _) | (_, TooltipPoll::Show) => TooltipPoll::Show,
+            (TooltipPoll::At(a), TooltipPoll::At(b)) => TooltipPoll::At(a.min(b)),
+            (TooltipPoll::At(a), TooltipPoll::Idle) | (TooltipPoll::Idle, TooltipPoll::At(a)) => {
+                TooltipPoll::At(a)
+            }
+            (TooltipPoll::Idle, TooltipPoll::Idle) => TooltipPoll::Idle,
+        }
+    }
+
+    fn active_stroke_width(&self) -> f32 {
+        self.stroke_widths.width_for(self.active_tool)
+    }
+
+    /// Adjusts the active tool's thickness via mouse wheel or trackpad scroll while editing.
+    /// Does nothing before selection confirmation, during drags/OCR/IME, or on tools without
+    /// a thickness concept (e.g. `Select` or `Mosaic`/`Blur` marquee mode).
+    pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) -> SessionAction {
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.wheel_accum.reset();
+        }
+        if !self.selection_confirmed
+            || self.ocr_mode
+            || self.ime_edit.is_some()
+            || !matches!(self.drag_mode, DragMode::None)
+            || !self.active_tool.supports_stroke_width(self.filter_mode)
+        {
+            return SessionAction::None;
+        }
+        let steps = match delta {
+            MouseScrollDelta::LineDelta(_, y) => self.wheel_accum.push_line_delta(y),
+            MouseScrollDelta::PixelDelta(pos) => self
+                .wheel_accum
+                .push_pixel_delta(pos.y, self.monitor.scale_factor),
+        };
+        if steps == 0 {
+            return SessionAction::None;
+        }
+        let _ = self
+            .stroke_widths
+            .step_for(self.active_tool, self.filter_mode, steps);
+        self.stroke_hud_until = Some(Instant::now() + STROKE_HUD_DURATION);
+        SessionAction::Redraw
     }
 
     fn handle_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
@@ -658,8 +735,9 @@ impl CaptureSession {
                             self.open_ime_at(Some(hit_id), origin, &content, font);
                             return SessionAction::Redraw;
                         }
+                        let stroke_w = self.active_stroke_width();
                         let style = TextStyle {
-                            font_size: (self.stroke_width * 4.0 + 8.0).clamp(14.0, 48.0),
+                            font_size: (stroke_w * 4.0 + 8.0).clamp(14.0, 48.0),
                             color: self.active_color,
                             ..Default::default()
                         };
@@ -667,7 +745,7 @@ impl CaptureSession {
                         SessionAction::Redraw
                     }
                     ToolKind::StepCounter => {
-                        let radius = (self.stroke_width * 3.0 + 6.0).clamp(11.0, 24.0);
+                        let radius = (self.active_stroke_width() * 3.0 + 6.0).clamp(11.0, 24.0);
                         self.doc.add_node(AnnotationNode::StepCounter {
                             id: 0,
                             center: pt,
@@ -682,7 +760,7 @@ impl CaptureSession {
                             tool,
                             pt,
                             self.active_color,
-                            self.stroke_width,
+                            self.active_stroke_width(),
                             self.filter_mode,
                         );
                         let id = self.doc.add_node(node);
@@ -899,7 +977,7 @@ impl CaptureSession {
                 self.save_selection_to_disk(gpu, filters, text_engine);
                 SessionAction::CloseAll
             }
-            ShortcutSlot::LocalPin => self.build_pin_handoff(),
+            ShortcutSlot::LocalPin => self.build_pin_handoff(gpu, filters, text_engine),
             ShortcutSlot::LocalOcr => {
                 self.toggle_ocr_mode();
                 SessionAction::Redraw
@@ -982,6 +1060,8 @@ impl CaptureSession {
                     SessionAction::Redraw
                 } else if self.active_tool != ToolKind::Select {
                     self.active_tool = ToolKind::Select;
+                    self.wheel_accum.reset();
+                    self.stroke_hud_until = None;
                     SessionAction::Redraw
                 } else {
                     SessionAction::CloseAll
@@ -1001,6 +1081,10 @@ impl CaptureSession {
                 if cmd && lower == "c" && self.selection_confirmed {
                     self.copy_selection_to_clipboard(gpu, filters, text_engine);
                     return SessionAction::CloseAll;
+                }
+                // ⇧⌘S opens Save As… unless the user bound ⇧⌘S to another capture action above.
+                if cmd && shift && lower == "s" && self.selection_confirmed {
+                    return self.prepare_save_as(gpu, filters, text_engine);
                 }
                 if cmd && lower == "z" {
                     if shift {
@@ -1028,16 +1112,43 @@ impl CaptureSession {
             ToolbarButtonKind::Tool(t) => {
                 self.exit_ocr_mode();
                 self.active_tool = t;
+                self.wheel_accum.reset();
+                self.stroke_hud_until = None;
                 SessionAction::Redraw
             }
             ToolbarButtonKind::FilterMode(mode) => {
                 self.filter_mode = mode;
+                self.wheel_accum.reset();
+                self.stroke_hud_until = None;
                 SessionAction::Redraw
             }
             ToolbarButtonKind::ColorSwatch(c) => {
                 self.active_color = c;
                 self.doc.set_selected_color(c);
                 SessionAction::Redraw
+            }
+            ToolbarButtonKind::StrokeDecrease => {
+                if self
+                    .stroke_widths
+                    .step_for(self.active_tool, self.filter_mode, -1)
+                    .is_some()
+                {
+                    SessionAction::Redraw
+                } else {
+                    SessionAction::None
+                }
+            }
+            ToolbarButtonKind::StrokeIndicator => SessionAction::None,
+            ToolbarButtonKind::StrokeIncrease => {
+                if self
+                    .stroke_widths
+                    .step_for(self.active_tool, self.filter_mode, 1)
+                    .is_some()
+                {
+                    SessionAction::Redraw
+                } else {
+                    SessionAction::None
+                }
             }
             ToolbarButtonKind::Undo => {
                 self.doc.undo();
@@ -1049,7 +1160,7 @@ impl CaptureSession {
                 self.sync_selection_from_doc();
                 SessionAction::Redraw
             }
-            ToolbarButtonKind::Pin => self.build_pin_handoff(),
+            ToolbarButtonKind::Pin => self.build_pin_handoff(gpu, filters, text_engine),
             ToolbarButtonKind::Ocr => {
                 self.toggle_ocr_mode();
                 SessionAction::Redraw
@@ -1061,6 +1172,7 @@ impl CaptureSession {
                 self.save_selection_to_disk(gpu, filters, text_engine);
                 SessionAction::CloseAll
             }
+            ToolbarButtonKind::SaveAs => self.prepare_save_as(gpu, filters, text_engine),
             ToolbarButtonKind::Copy => {
                 self.copy_selection_to_clipboard(gpu, filters, text_engine);
                 SessionAction::CloseAll
@@ -1069,9 +1181,44 @@ impl CaptureSession {
         }
     }
 
-    fn build_pin_handoff(&mut self) -> SessionAction {
+    fn build_pin_handoff(
+        &mut self,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
+        }
+        if self.auto_save_enabled {
+            let payload = if self.doc.annotations.is_empty() {
+                Some(AutoSavePayload::FrameCrop {
+                    frame: Arc::clone(&self.base_frame),
+                    crop: self.doc.crop_rect,
+                })
+            } else {
+                match export_document_rgba(
+                    gpu,
+                    filters,
+                    text_engine,
+                    &mut self.doc,
+                    Some(&self.base_layer),
+                ) {
+                    Ok(frame) => Some(AutoSavePayload::Frame(frame)),
+                    Err(e) => {
+                        tracing::error!(error = %e, "offscreen GPU export for pin auto-save failed");
+                        None
+                    }
+                }
+            };
+            if let Some(payload) = payload {
+                self.auto_save_job = Some(AutoSaveJob {
+                    kind: AutoSaveCaptureKind::Capture,
+                    payload,
+                    manual_save_dir: None,
+                    export: self.screenshot_export,
+                });
+            }
         }
         SessionAction::PinDocument {
             monitor: self.monitor.clone(),
@@ -1237,6 +1384,14 @@ impl CaptureSession {
                         "copied 1:1 Retina screenshot to clipboard"
                     );
                 }
+                if self.auto_save_enabled {
+                    self.auto_save_job = Some(AutoSaveJob {
+                        kind: AutoSaveCaptureKind::Capture,
+                        payload: AutoSavePayload::Frame(frame),
+                        manual_save_dir: None,
+                        export: self.screenshot_export,
+                    });
+                }
             }
             Err(e) => tracing::error!(error = %e, "offscreen GPU export failed"),
         }
@@ -1260,28 +1415,87 @@ impl CaptureSession {
             self.screenshot_export,
         ) {
             Ok(bytes) => {
-                if let Err(e) = fs::create_dir_all(&self.save_dir) {
-                    tracing::error!(error = %e, dir = %self.save_dir.display(), "mkdir failed");
-                    return;
-                }
                 let ts = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let ext = self.screenshot_export.format.extension();
-                let out_path = self.save_dir.join(format!("Schim_{ts}.{ext}"));
-                if let Err(e) = fs::write(&out_path, &bytes) {
-                    tracing::error!(error = %e, path = %out_path.display(), "save failed");
-                } else {
-                    tracing::info!(
-                        path = %out_path.display(),
-                        format = ?self.screenshot_export.format,
-                        bytes = bytes.len(),
-                        "saved screenshot"
-                    );
+                let filename = default_screenshot_filename(
+                    ScreenshotSaveKind::Standard,
+                    u128::from(ts),
+                    self.screenshot_export.format,
+                );
+                let byte_len = bytes.len();
+                let (write_res, auto_job) = save_manual_and_build_auto_save_job(
+                    &self.save_dir,
+                    &filename,
+                    bytes,
+                    self.auto_save_enabled,
+                    AutoSaveCaptureKind::Capture,
+                    self.screenshot_export,
+                );
+                match write_res {
+                    Ok(out_path) => {
+                        tracing::info!(
+                            path = %out_path.display(),
+                            format = ?self.screenshot_export.format,
+                            bytes = byte_len,
+                            "saved screenshot"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            error = %e,
+                            dir = %self.save_dir.display(),
+                            filename = %filename,
+                            "save failed"
+                        );
+                    }
+                }
+                if let Some(job) = auto_job {
+                    self.auto_save_job = Some(job);
                 }
             }
             Err(e) => tracing::error!(error = %e, "offscreen screenshot export failed"),
+        }
+    }
+
+    fn prepare_save_as(
+        &mut self,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
+        if let Some(ime) = self.ime_edit.take() {
+            commit_ime_edit(ime, &mut self.doc);
+        }
+        match export_document_screenshot(
+            gpu,
+            filters,
+            text_engine,
+            &mut self.doc,
+            Some(&self.base_layer),
+            self.screenshot_export,
+        ) {
+            Ok(bytes) => {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let default_name = default_screenshot_filename(
+                    ScreenshotSaveKind::Standard,
+                    u128::from(ts),
+                    self.screenshot_export.format,
+                );
+                SessionAction::SaveAs {
+                    bytes,
+                    default_name,
+                    export: self.screenshot_export,
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "offscreen screenshot export failed for Save As");
+                SessionAction::SaveAsFailed(e.to_string())
+            }
         }
     }
 }

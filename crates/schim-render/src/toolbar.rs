@@ -3,7 +3,10 @@
 //! Layout is a pure function of the button list and the available width, so the
 //! height a Pin window reserves and the bar that gets drawn can never disagree.
 
-use schim_core::{ColorRgba, FilterMode, PointF, RectF, SchimDocument, ToolKind};
+use schim_core::{
+    ColorRgba, FilterMode, PointF, RectF, STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, SchimDocument,
+    ToolKind, format_stroke_width,
+};
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Line, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -11,6 +14,7 @@ use vello::peniko::{Color, Fill};
 use crate::canvas::{to_kurbo_rect, to_peniko};
 use crate::icons::{Icon, draw_icon};
 use crate::overlays::PinActionKind;
+use crate::text::TextEngine;
 
 /// Button identifiers inside the floating secondary-edit toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +22,9 @@ pub enum ToolbarButtonKind {
     Tool(ToolKind),
     FilterMode(FilterMode),
     ColorSwatch(ColorRgba),
+    StrokeDecrease,
+    StrokeIndicator,
+    StrokeIncrease,
     Undo,
     Redo,
     Pin,
@@ -26,6 +33,7 @@ pub enum ToolbarButtonKind {
     RecordGif,
     ScrollCapture,
     Save,
+    SaveAs,
     Copy,
     Cancel,
 }
@@ -59,8 +67,11 @@ impl ToolbarLayout {
 pub const PIN_TOOLBAR_MIN_WIDTH: f32 = 340.0;
 
 const BUTTON: f32 = 28.0;
+const COMPACT_BUTTON: f32 = 22.0;
+const STROKE_INDICATOR_WIDTH: f32 = 42.0;
 const SWATCH_WIDTH: f32 = 20.0;
 const ICON_SIZE: f32 = 18.0;
+const COMPACT_ICON_SIZE: f32 = 14.0;
 const GAP: f32 = 2.0;
 /// Space between two groups; a hairline divider sits in the middle of it.
 const GROUP_GAP: f32 = 9.0;
@@ -79,19 +90,31 @@ const SWATCHES: [ColorRgba; 6] = [
 ];
 
 #[derive(Debug, Clone, Copy)]
+enum ItemVisual {
+    Icon(Icon),
+    CompactIcon(Icon),
+    Swatch,
+    StrokeValue,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Item {
     kind: ToolbarButtonKind,
-    /// `None` for color swatches, which are painted as dots.
-    icon: Option<Icon>,
+    visual: ItemVisual,
 }
 
 impl Item {
     fn width(self) -> f32 {
-        if self.icon.is_some() {
-            BUTTON
-        } else {
-            SWATCH_WIDTH
+        match self.visual {
+            ItemVisual::Icon(_) => BUTTON,
+            ItemVisual::CompactIcon(_) => COMPACT_BUTTON,
+            ItemVisual::Swatch => SWATCH_WIDTH,
+            ItemVisual::StrokeValue => STROKE_INDICATOR_WIDTH,
         }
+    }
+
+    fn is_swatch(self) -> bool {
+        matches!(self.visual, ItemVisual::Swatch)
     }
 }
 
@@ -102,13 +125,31 @@ fn icons<const N: usize>(items: [(ToolbarButtonKind, Icon); N]) -> Group {
         .into_iter()
         .map(|(kind, icon)| Item {
             kind,
-            icon: Some(icon),
+            visual: ItemVisual::Icon(icon),
         })
         .collect()
 }
 
-/// Groups shared by both toolbars: drawing tools, contextual options (filter mode or colors), history.
-fn editing_groups(active_tool: ToolKind) -> Vec<Group> {
+fn stroke_width_group() -> Group {
+    vec![
+        Item {
+            kind: ToolbarButtonKind::StrokeDecrease,
+            visual: ItemVisual::CompactIcon(Icon::Minus),
+        },
+        Item {
+            kind: ToolbarButtonKind::StrokeIndicator,
+            visual: ItemVisual::StrokeValue,
+        },
+        Item {
+            kind: ToolbarButtonKind::StrokeIncrease,
+            visual: ItemVisual::CompactIcon(Icon::Plus),
+        },
+    ]
+}
+
+/// Groups shared by both toolbars: drawing tools, contextual options (filter mode or colors),
+/// optional stroke-width control, and history.
+fn editing_groups(active_tool: ToolKind, filter_mode: FilterMode) -> Vec<Group> {
     use ToolbarButtonKind::{FilterMode as Mode, Redo, Tool, Undo};
     let options_group = if matches!(active_tool, ToolKind::Mosaic | ToolKind::Blur) {
         icons([
@@ -120,11 +161,11 @@ fn editing_groups(active_tool: ToolKind) -> Vec<Group> {
             .iter()
             .map(|&c| Item {
                 kind: ToolbarButtonKind::ColorSwatch(c),
-                icon: None,
+                visual: ItemVisual::Swatch,
             })
             .collect()
     };
-    vec![
+    let mut groups = vec![
         icons([
             (Tool(ToolKind::Select), Icon::Select),
             (Tool(ToolKind::Rect), Icon::Rect),
@@ -138,13 +179,19 @@ fn editing_groups(active_tool: ToolKind) -> Vec<Group> {
             (Tool(ToolKind::Text), Icon::Text),
         ]),
         options_group,
-        icons([(Undo, Icon::Undo), (Redo, Icon::Redo)]),
-    ]
+    ];
+    if active_tool.supports_stroke_width(filter_mode) {
+        groups.push(stroke_width_group());
+    }
+    groups.push(icons([(Undo, Icon::Undo), (Redo, Icon::Redo)]));
+    groups
 }
 
-fn capture_groups(active_tool: ToolKind) -> Vec<Group> {
-    use ToolbarButtonKind::{Cancel, Copy, Ocr, Pin, RecordGif, RecordMp4, Save, ScrollCapture};
-    let mut groups = editing_groups(active_tool);
+fn capture_groups(active_tool: ToolKind, filter_mode: FilterMode) -> Vec<Group> {
+    use ToolbarButtonKind::{
+        Cancel, Copy, Ocr, Pin, RecordGif, RecordMp4, Save, SaveAs, ScrollCapture,
+    };
+    let mut groups = editing_groups(active_tool, filter_mode);
     groups.push(icons([
         (Pin, Icon::Pin),
         (Ocr, Icon::Ocr),
@@ -155,15 +202,16 @@ fn capture_groups(active_tool: ToolKind) -> Vec<Group> {
     // Confirming a capture copies it and closes the overlay, hence the check mark.
     groups.push(icons([
         (Save, Icon::Save),
+        (SaveAs, Icon::SaveAs),
         (Copy, Icon::Check),
         (Cancel, Icon::Close),
     ]));
     groups
 }
 
-fn pin_groups(active_tool: ToolKind) -> Vec<Group> {
+fn pin_groups(active_tool: ToolKind, filter_mode: FilterMode) -> Vec<Group> {
     use ToolbarButtonKind::{Cancel, Copy, Ocr, Save};
-    let mut groups = editing_groups(active_tool);
+    let mut groups = editing_groups(active_tool, filter_mode);
     groups.push(icons([(Ocr, Icon::Ocr)]));
     // In a Pin, copying keeps the window open; `Cancel` means "done editing".
     groups.push(icons([
@@ -198,7 +246,7 @@ fn arrange(groups: &[Group], max_width: f32) -> Arrangement {
         let Some(first) = group.first() else {
             continue;
         };
-        let gap_inside = if first.icon.is_some() { GAP } else { 0.0 };
+        let gap_inside = if first.is_swatch() { 0.0 } else { GAP };
         let group_width: f32 =
             group.iter().map(|i| i.width()).sum::<f32>() + gap_inside * (group.len() - 1) as f32;
         let mut row_empty = right <= PAD_X;
@@ -247,6 +295,7 @@ pub(crate) struct ToolbarState {
     pub active_tool: ToolKind,
     pub filter_mode: FilterMode,
     pub active_color: ColorRgba,
+    pub stroke_width: f32,
     pub ocr_mode: bool,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -260,6 +309,7 @@ impl ToolbarState {
         active_tool: ToolKind,
         filter_mode: FilterMode,
         active_color: ColorRgba,
+        stroke_width: f32,
         ocr_mode: bool,
         hover: Option<PointF>,
     ) -> Self {
@@ -267,6 +317,7 @@ impl ToolbarState {
             active_tool,
             filter_mode,
             active_color,
+            stroke_width,
             ocr_mode,
             can_undo: doc.history.can_undo(),
             can_redo: doc.history.can_redo(),
@@ -282,10 +333,14 @@ pub(crate) fn draw_capture_toolbar(
     viewport: (f32, f32),
     selection: RectF,
     state: &ToolbarState,
+    text_engine: &mut TextEngine,
     logical_to_phys: Affine,
 ) -> ToolbarLayout {
     let (vw, vh) = viewport;
-    let arrangement = arrange(&capture_groups(state.active_tool), vw - 16.0);
+    let arrangement = arrange(
+        &capture_groups(state.active_tool, state.filter_mode),
+        vw - 16.0,
+    );
     let (w, h) = (arrangement.width, arrangement.height);
 
     let x = if selection.x > 8.0 && selection.x + w <= vw - 8.0 {
@@ -310,6 +365,7 @@ pub(crate) fn draw_capture_toolbar(
         arrangement,
         PointF::new(x, y),
         state,
+        text_engine,
         logical_to_phys,
     )
 }
@@ -320,15 +376,32 @@ pub(crate) fn draw_pin_editing_toolbar(
     origin: PointF,
     max_width: f32,
     state: &ToolbarState,
+    text_engine: &mut TextEngine,
     logical_to_phys: Affine,
 ) -> ToolbarLayout {
-    let arrangement = arrange(&pin_groups(state.active_tool), max_width);
-    paint(scene, arrangement, origin, state, logical_to_phys)
+    let arrangement = arrange(&pin_groups(state.active_tool, state.filter_mode), max_width);
+    paint(
+        scene,
+        arrangement,
+        origin,
+        state,
+        text_engine,
+        logical_to_phys,
+    )
 }
 
-/// Height the Pin editing toolbar occupies at `max_width`.
+/// Height the Pin editing toolbar occupies at `max_width` for the default (`Select`) tool.
 pub fn estimate_pin_toolbar_height(max_width: f32) -> f32 {
-    arrange(&pin_groups(ToolKind::Select), max_width).height
+    estimate_pin_toolbar_height_for(max_width, ToolKind::Select, FilterMode::Brush)
+}
+
+/// Height the Pin editing toolbar occupies at `max_width` for a specific tool and filter mode.
+pub fn estimate_pin_toolbar_height_for(
+    max_width: f32,
+    active_tool: ToolKind,
+    filter_mode: FilterMode,
+) -> f32 {
+    arrange(&pin_groups(active_tool, filter_mode), max_width).height
 }
 
 fn bar_background(scene: &mut Scene, rect: RectF, radius: f64, transform: Affine) {
@@ -367,6 +440,7 @@ fn paint(
     arrangement: Arrangement,
     origin: PointF,
     state: &ToolbarState,
+    text_engine: &mut TextEngine,
     transform: Affine,
 ) -> ToolbarLayout {
     let bar_rect = RectF::new(origin.x, origin.y, arrangement.width, arrangement.height);
@@ -396,56 +470,126 @@ fn paint(
         let hovered = state.hover.is_some_and(|p| rect.contains(p));
         let center = rect.center();
 
-        if let ToolbarButtonKind::ColorSwatch(c) = kind {
-            let at = (f64::from(center.x), f64::from(center.y));
-            let radius = if hovered { 7.4 } else { 6.5 };
-            scene.fill(
-                Fill::NonZero,
-                transform,
-                to_peniko(c),
-                None,
-                &Circle::new(at, radius),
-            );
-            if c == state.active_color {
-                scene.stroke(
-                    &Stroke::new(1.6),
+        match item.visual {
+            ItemVisual::Swatch => {
+                if let ToolbarButtonKind::ColorSwatch(c) = kind {
+                    let at = (f64::from(center.x), f64::from(center.y));
+                    let radius = if hovered { 7.4 } else { 6.5 };
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        to_peniko(c),
+                        None,
+                        &Circle::new(at, radius),
+                    );
+                    if c == state.active_color {
+                        scene.stroke(
+                            &Stroke::new(1.6),
+                            transform,
+                            Color::WHITE,
+                            None,
+                            &Circle::new(at, 9.0),
+                        );
+                    }
+                }
+            }
+            ItemVisual::StrokeValue => {
+                let pill = RoundedRect::from_rect(
+                    to_kurbo_rect(RectF::new(
+                        rect.x,
+                        rect.y + 3.0,
+                        rect.width,
+                        rect.height - 6.0,
+                    )),
+                    5.0,
+                );
+                let pill_fill = if hovered {
+                    Color::from_rgba8(255, 255, 255, 28)
+                } else {
+                    Color::from_rgba8(255, 255, 255, 16)
+                };
+                scene.fill(Fill::NonZero, transform, pill_fill, None, &pill);
+
+                let ratio = ((state.stroke_width - STROKE_WIDTH_MIN)
+                    / (STROKE_WIDTH_MAX - STROKE_WIDTH_MIN))
+                    .clamp(0.0, 1.0);
+                let dot_r = 2.0 + 4.5 * ratio.sqrt();
+                let dot_color = if matches!(state.active_tool, ToolKind::Mosaic | ToolKind::Blur) {
+                    ICON_COLOR
+                } else {
+                    to_peniko(state.active_color)
+                };
+                scene.fill(
+                    Fill::NonZero,
                     transform,
-                    Color::WHITE,
+                    dot_color,
                     None,
-                    &Circle::new(at, 9.0),
+                    &Circle::new(
+                        (f64::from(rect.x + 10.5), f64::from(center.y)),
+                        f64::from(dot_r),
+                    ),
+                );
+
+                let label = format_stroke_width(state.stroke_width);
+                let (tw, th) = text_engine.measure_text(&label, 11.0, None);
+                let text_area_x = rect.x + 18.0;
+                let text_area_w = (rect.width - 20.0).max(12.0);
+                text_engine.draw_text(
+                    scene,
+                    &label,
+                    PointF::new(
+                        text_area_x + ((text_area_w - tw) * 0.5).max(0.0),
+                        center.y - th * 0.52,
+                    ),
+                    11.0,
+                    ColorRgba::new(255, 255, 255, 235),
+                    None,
+                    transform,
                 );
             }
-        } else if let Some(icon) = item.icon {
-            let enabled = match kind {
-                ToolbarButtonKind::Undo => state.can_undo,
-                ToolbarButtonKind::Redo => state.can_redo,
-                _ => true,
-            };
-            let active = matches!(kind, ToolbarButtonKind::Tool(t) if t == state.active_tool)
-                || matches!(kind, ToolbarButtonKind::FilterMode(m) if m == state.filter_mode)
-                || (kind == ToolbarButtonKind::Ocr && state.ocr_mode);
-            let fill = if active {
-                Some(ACTIVE_FILL)
-            } else if kind == ToolbarButtonKind::Copy {
-                Some(if hovered {
-                    CONFIRM_HOVER_FILL
+            ItemVisual::Icon(icon) | ItemVisual::CompactIcon(icon) => {
+                let icon_size = if matches!(item.visual, ItemVisual::CompactIcon(_)) {
+                    COMPACT_ICON_SIZE
                 } else {
-                    CONFIRM_FILL
-                })
-            } else if hovered && enabled {
-                Some(if icon == Icon::Close {
-                    CLOSE_HOVER_FILL
+                    ICON_SIZE
+                };
+                let enabled = match kind {
+                    ToolbarButtonKind::Undo => state.can_undo,
+                    ToolbarButtonKind::Redo => state.can_redo,
+                    ToolbarButtonKind::StrokeDecrease => {
+                        state.stroke_width > STROKE_WIDTH_MIN + 1e-3
+                    }
+                    ToolbarButtonKind::StrokeIncrease => {
+                        state.stroke_width < STROKE_WIDTH_MAX - 1e-3
+                    }
+                    _ => true,
+                };
+                let active = matches!(kind, ToolbarButtonKind::Tool(t) if t == state.active_tool)
+                    || matches!(kind, ToolbarButtonKind::FilterMode(m) if m == state.filter_mode)
+                    || (kind == ToolbarButtonKind::Ocr && state.ocr_mode);
+                let fill = if active {
+                    Some(ACTIVE_FILL)
+                } else if kind == ToolbarButtonKind::Copy {
+                    Some(if hovered {
+                        CONFIRM_HOVER_FILL
+                    } else {
+                        CONFIRM_FILL
+                    })
+                } else if hovered && enabled {
+                    Some(if icon == Icon::Close {
+                        CLOSE_HOVER_FILL
+                    } else {
+                        HOVER_FILL
+                    })
                 } else {
-                    HOVER_FILL
-                })
-            } else {
-                None
-            };
-            if let Some(fill) = fill {
-                button_background(scene, rect, fill, transform);
+                    None
+                };
+                if let Some(fill) = fill {
+                    button_background(scene, rect, fill, transform);
+                }
+                let color = if enabled { ICON_COLOR } else { ICON_DISABLED };
+                draw_icon(scene, icon, center, icon_size, color, transform);
             }
-            let color = if enabled { ICON_COLOR } else { ICON_DISABLED };
-            draw_icon(scene, icon, center, ICON_SIZE, color, transform);
         }
 
         buttons.push(ToolbarButtonRect { kind, rect });
@@ -542,12 +686,19 @@ mod tests {
 
     #[test]
     fn toolbars_lay_out_without_overlap_at_any_width() {
-        for tool in [ToolKind::Select, ToolKind::Mosaic, ToolKind::Blur] {
-            for width in [
-                100.0, 220.0, 300.0, 340.0, 420.0, 640.0, 730.0, 1200.0, 3000.0,
-            ] {
-                assert_well_formed(&capture_groups(tool), width);
-                assert_well_formed(&pin_groups(tool), width);
+        for tool in [
+            ToolKind::Select,
+            ToolKind::Pen,
+            ToolKind::Mosaic,
+            ToolKind::Blur,
+        ] {
+            for mode in [FilterMode::Brush, FilterMode::Rect] {
+                for width in [
+                    100.0, 220.0, 300.0, 340.0, 420.0, 640.0, 730.0, 1200.0, 3000.0,
+                ] {
+                    assert_well_formed(&capture_groups(tool, mode), width);
+                    assert_well_formed(&pin_groups(tool, mode), width);
+                }
             }
         }
     }
@@ -556,15 +707,19 @@ mod tests {
     fn wide_screens_get_a_single_row_and_narrow_pins_get_two() {
         let one_row = BUTTON + PAD_Y * 2.0;
         assert_eq!(
-            arrange(&capture_groups(ToolKind::Select), 1280.0).height,
+            arrange(&capture_groups(ToolKind::Select, FilterMode::Brush), 1280.0).height,
             one_row
         );
         assert_eq!(
-            arrange(&pin_groups(ToolKind::Select), 1280.0).height,
+            arrange(&pin_groups(ToolKind::Select, FilterMode::Brush), 1280.0).height,
             one_row
         );
         assert_eq!(
-            arrange(&capture_groups(ToolKind::Mosaic), 1280.0).height,
+            arrange(&capture_groups(ToolKind::Mosaic, FilterMode::Brush), 1280.0).height,
+            one_row
+        );
+        assert_eq!(
+            arrange(&capture_groups(ToolKind::Pen, FilterMode::Brush), 1280.0).height,
             one_row
         );
         assert_eq!(
@@ -575,10 +730,12 @@ mod tests {
 
     #[test]
     fn drawn_pin_toolbar_matches_its_estimate_and_hit_tests_every_button() {
+        let mut text_engine = TextEngine::new();
         let state = ToolbarState {
             active_tool: ToolKind::Select,
             filter_mode: FilterMode::Brush,
             active_color: ColorRgba::RED,
+            stroke_width: 3.0,
             ocr_mode: false,
             can_undo: false,
             can_redo: false,
@@ -590,6 +747,7 @@ mod tests {
                 PointF::new(0.0, 100.0),
                 width,
                 &state,
+                &mut text_engine,
                 Affine::IDENTITY,
             );
             assert_eq!(layout.bar_rect.height, estimate_pin_toolbar_height(width));
@@ -602,10 +760,12 @@ mod tests {
 
     #[test]
     fn filter_tools_expose_brush_and_rect_mode_buttons() {
+        let mut text_engine = TextEngine::new();
         let state = ToolbarState {
             active_tool: ToolKind::Mosaic,
             filter_mode: FilterMode::Brush,
             active_color: ColorRgba::RED,
+            stroke_width: 3.0,
             ocr_mode: false,
             can_undo: false,
             can_redo: false,
@@ -616,6 +776,7 @@ mod tests {
             (1440.0, 900.0),
             RectF::new(100.0, 100.0, 300.0, 200.0),
             &state,
+            &mut text_engine,
             Affine::IDENTITY,
         );
         assert!(
@@ -630,14 +791,50 @@ mod tests {
                 .iter()
                 .any(|b| b.kind == ToolbarButtonKind::FilterMode(FilterMode::Rect))
         );
+        assert!(
+            layout
+                .buttons
+                .iter()
+                .any(|b| b.kind == ToolbarButtonKind::StrokeDecrease)
+        );
+        assert!(
+            layout
+                .buttons
+                .iter()
+                .any(|b| b.kind == ToolbarButtonKind::StrokeIndicator)
+        );
+        assert!(
+            layout
+                .buttons
+                .iter()
+                .any(|b| b.kind == ToolbarButtonKind::StrokeIncrease)
+        );
+    }
+
+    #[test]
+    fn stroke_controls_only_appear_for_thickness_capable_tools() {
+        let has_stroke = |tool: ToolKind, mode: FilterMode| {
+            capture_groups(tool, mode)
+                .into_iter()
+                .flatten()
+                .any(|item| item.kind == ToolbarButtonKind::StrokeIndicator)
+        };
+        assert!(!has_stroke(ToolKind::Select, FilterMode::Brush));
+        assert!(has_stroke(ToolKind::Pen, FilterMode::Brush));
+        assert!(has_stroke(ToolKind::Mosaic, FilterMode::Brush));
+        assert!(!has_stroke(ToolKind::Mosaic, FilterMode::Rect));
+        assert!(has_stroke(ToolKind::Blur, FilterMode::Brush));
+        assert!(!has_stroke(ToolKind::Blur, FilterMode::Rect));
     }
 
     #[test]
     fn capture_toolbar_stays_on_screen_and_clears_the_selection() {
+        let mut text_engine = TextEngine::new();
         let state = ToolbarState {
             active_tool: ToolKind::Select,
             filter_mode: FilterMode::Brush,
             active_color: ColorRgba::RED,
+            stroke_width: 3.0,
             ocr_mode: false,
             can_undo: false,
             can_redo: false,
@@ -649,9 +846,15 @@ mod tests {
             RectF::new(1200.0, 700.0, 230.0, 190.0), // bottom-right corner: goes above
         ];
         for sel in selections {
-            let bar =
-                draw_capture_toolbar(&mut Scene::new(), viewport, sel, &state, Affine::IDENTITY)
-                    .bar_rect;
+            let bar = draw_capture_toolbar(
+                &mut Scene::new(),
+                viewport,
+                sel,
+                &state,
+                &mut text_engine,
+                Affine::IDENTITY,
+            )
+            .bar_rect;
             assert!(bar.x >= 0.0 && bar.right() <= viewport.0, "{bar:?}");
             assert!(bar.y >= 0.0 && bar.bottom() <= viewport.1, "{bar:?}");
             assert!(!overlaps(bar, sel), "toolbar covers the selection: {bar:?}");

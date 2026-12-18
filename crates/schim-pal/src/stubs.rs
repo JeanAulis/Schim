@@ -9,8 +9,8 @@ use schim_core::{
 };
 
 use crate::{
-    CapturedDisplayFrame, ClipboardProvider, MediaRecorder, OcrHints, OcrProvider, PalError,
-    RecordingConfig, RecordingSummary, RegionCapturer, ScreenCapturer, SystemAction,
+    CaptureOptions, CapturedDisplayFrame, ClipboardProvider, MediaRecorder, OcrHints, OcrProvider,
+    PalError, RecordingConfig, RecordingSummary, RegionCapturer, ScreenCapturer, SystemAction,
 };
 
 #[derive(Debug, Default)]
@@ -28,6 +28,14 @@ impl ScreenCapturer for StubPlatform {
     }
 
     fn capture_all_displays(&self) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+
+    fn capture_displays_with_options(
+        &self,
+        _topology: &MonitorTopology,
+        _options: CaptureOptions,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         Err(PalError::UnsupportedPlatform)
     }
 
@@ -60,6 +68,10 @@ impl RegionCapturer for StubRegionCapturer {
 
 impl ClipboardProvider for StubPlatform {
     fn copy_text(&self, _text: &str) -> Result<(), PalError> {
+        Err(PalError::UnsupportedPlatform)
+    }
+
+    fn copy_file_url(&self, _path: &Path) -> Result<(), PalError> {
         Err(PalError::UnsupportedPlatform)
     }
 
@@ -124,6 +136,7 @@ impl StubStatusBar {
         Err(PalError::UnsupportedPlatform)
     }
 
+    pub fn set_capture_cursor(&self, _enabled: bool) {}
     pub fn set_has_pins(&self, _has_pins: bool) {}
     pub fn set_recording(&self, _recording: bool, _binding: &schim_core::HotkeyBinding) {}
     pub fn set_menu_bar_click(&self, _click: schim_core::settings::MenuBarClick) {}
@@ -158,6 +171,13 @@ pub fn configure_capture_overlay_window(
     Ok(())
 }
 
+pub fn configure_recording_done_hud(
+    _window: &impl HasWindowHandle,
+    _rect: LogicalRect,
+) -> Result<(), PalError> {
+    Ok(())
+}
+
 pub fn place_and_configure_pin_window(
     _window: &impl HasWindowHandle,
     _initial_rect: Option<LogicalRect>,
@@ -180,6 +200,24 @@ pub fn open_url_in_browser(_url: &str) -> bool {
 
 pub fn choose_directory_dialog(_initial_dir: Option<&Path>) -> Option<PathBuf> {
     None
+}
+
+pub fn choose_save_file_dialog(
+    _initial_dir: Option<&Path>,
+    _default_name: &str,
+    _allowed_extensions: &[&str],
+) -> Option<PathBuf> {
+    None
+}
+
+pub fn show_warning_alert(_title: &str, _message: &str) {}
+
+pub struct StubStatusToast;
+
+impl StubStatusToast {
+    pub fn show(_message: &str, _is_error: bool) -> Result<Self, PalError> {
+        Ok(Self)
+    }
 }
 
 pub fn has_screen_capture_permission() -> bool {
