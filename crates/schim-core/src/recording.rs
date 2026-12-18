@@ -1,5 +1,86 @@
-//! MP4 settings shared by capture and the settings preview.
+//! MP4 settings and recording-completion clipboard helpers shared across crates.
+use std::path::{Component, Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
+
+use crate::LogicalRect;
+
+/// Default setting for automatically copying finished recordings to the clipboard.
+pub const DEFAULT_COPY_RECORDING_TO_CLIPBOARD: bool = true;
+
+/// Status shown on the post-recording completion bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingClipboardState {
+    Saved,
+    SavedAndCopied,
+    Copied,
+    CopyFailed,
+}
+
+/// Validates and normalizes a local file path before writing its file URL to the clipboard.
+///
+/// Relative paths are resolved against `cwd`, `.` segments are stripped without touching disk,
+/// and empty or NUL-containing paths are rejected.
+pub fn resolve_clipboard_file_path(path: &Path, cwd: &Path) -> Result<PathBuf, &'static str> {
+    if path.as_os_str().is_empty() {
+        return Err("empty file path");
+    }
+    if path.to_string_lossy().contains('\0') {
+        return Err("file path contains NUL byte");
+    }
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        if cwd.as_os_str().is_empty() {
+            return Err("cannot resolve relative file path without working directory");
+        }
+        cwd.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        if comp != Component::CurDir {
+            normalized.push(comp);
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err("empty file path");
+    }
+    Ok(normalized)
+}
+
+/// Decides whether a finalized recording should automatically be copied to the clipboard.
+///
+/// Respects user preference, skips superseded background jobs, and avoids overwriting
+/// clipboard contents that changed while the recording was finalizing.
+pub const fn should_copy_recording_on_finish(
+    enabled: bool,
+    is_latest: bool,
+    current_change_count: Option<isize>,
+    original_change_count: Option<isize>,
+) -> bool {
+    if !enabled || !is_latest {
+        return false;
+    }
+    match (current_change_count, original_change_count) {
+        (Some(cur), Some(orig)) => cur == orig,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Clamps the post-recording completion bar inside `bounds` with an 8 pt inset.
+pub fn recording_done_hud_origin(
+    anchor: (f64, f64),
+    hud_size: (f64, f64),
+    bounds: LogicalRect,
+) -> (f64, f64) {
+    let margin = 8.0;
+    let min_x = bounds.x + margin;
+    let max_x = (bounds.right() - hud_size.0 - margin).max(min_x);
+    let min_y = bounds.y + margin;
+    let max_y = (bounds.bottom() - hud_size.1 - margin).max(min_y);
+    (anchor.0.clamp(min_x, max_x), anchor.1.clamp(min_y, max_y))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -121,5 +202,68 @@ mod tests {
         assert_eq!(Quality::Medium.bitrate(size, 60), 12_441_600);
         assert_eq!(Quality::Auto.bitrate(size, 60), 0);
         assert_eq!(Quality::High.bitrate((7680, 4320), 60), 120_000_000);
+    }
+
+    #[test]
+    fn resolves_clipboard_file_paths() {
+        let cwd = Path::new("/Users/tester/Movies");
+        assert_eq!(
+            resolve_clipboard_file_path(Path::new("/Users/tester/Movies/./clip.mp4"), cwd).unwrap(),
+            PathBuf::from("/Users/tester/Movies/clip.mp4")
+        );
+        assert_eq!(
+            resolve_clipboard_file_path(Path::new("./Schim/demo.gif"), cwd).unwrap(),
+            PathBuf::from("/Users/tester/Movies/Schim/demo.gif")
+        );
+        assert!(resolve_clipboard_file_path(Path::new(""), cwd).is_err());
+        assert!(resolve_clipboard_file_path(Path::new("bad\0name.mp4"), cwd).is_err());
+        assert!(resolve_clipboard_file_path(Path::new("relative.mp4"), Path::new("")).is_err());
+    }
+
+    #[test]
+    fn auto_copy_decision_respects_pref_latest_and_clipboard_version() {
+        assert!(should_copy_recording_on_finish(
+            true,
+            true,
+            Some(5),
+            Some(5)
+        ));
+        assert!(should_copy_recording_on_finish(true, true, None, None));
+        assert!(!should_copy_recording_on_finish(
+            false,
+            true,
+            Some(5),
+            Some(5)
+        ));
+        assert!(!should_copy_recording_on_finish(
+            true,
+            false,
+            Some(5),
+            Some(5)
+        ));
+        assert!(!should_copy_recording_on_finish(
+            true,
+            true,
+            Some(6),
+            Some(5)
+        ));
+        assert!(!should_copy_recording_on_finish(true, true, Some(5), None));
+    }
+
+    #[test]
+    fn recording_done_hud_origin_clamps_to_monitor_bounds() {
+        let bounds = LogicalRect::new(-1440.0, 0.0, 1440.0, 900.0);
+        assert_eq!(
+            recording_done_hud_origin((-1500.0, -20.0), (320.0, 40.0), bounds),
+            (-1432.0, 8.0)
+        );
+        assert_eq!(
+            recording_done_hud_origin((-100.0, 950.0), (320.0, 40.0), bounds),
+            (-328.0, 852.0)
+        );
+        assert_eq!(
+            recording_done_hud_origin((-800.0, 120.0), (320.0, 40.0), bounds),
+            (-800.0, 120.0)
+        );
     }
 }
