@@ -6,8 +6,9 @@ use schim_core::{
     ComponentStatus, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
     JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS,
     OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS, ScreenshotFormat,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
-    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus, format_bytes,
+    ScrollCaptureQuality, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
+    ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
+    format_bytes,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -325,6 +326,7 @@ pub enum DropdownId {
     OcrAccuracy,
     ScrollCaptureRateMode,
     ScrollCaptureSpeed,
+    ScrollCaptureQuality,
     ScreenshotFormat,
     JpegQuality,
     DefaultRecordingFormat,
@@ -425,6 +427,7 @@ pub struct SettingsValuesView<'a> {
     pub ocr_accuracy: OcrAccuracy,
     pub scroll_capture_rate_mode: ScrollCaptureRateMode,
     pub scroll_capture_speed: ScrollCaptureSpeed,
+    pub scroll_capture_quality: ScrollCaptureQuality,
     pub screenshot_format: ScreenshotFormat,
     pub jpeg_quality: u8,
     pub save_dir_display: &'a str,
@@ -2305,16 +2308,19 @@ fn draw_capture_tab(
 
     let scroll_mode_lbl = scroll_rate_mode_label(view.values.scroll_capture_rate_mode);
     let scroll_speed_lbl = scroll_speed_label(view.values.scroll_capture_speed);
+    let scroll_quality_lbl = scroll_quality_label(view.values.scroll_capture_quality);
     let card3_dd_w = card_dropdown_width(
         text_engine,
         &[
             DropdownId::ScrollCaptureRateMode,
             DropdownId::ScrollCaptureSpeed,
+            DropdownId::ScrollCaptureQuality,
         ],
         &view.values,
     );
     let r5_h = measure_dropdown_row_h(text_engine, t.pref_scroll_rate_mode_desc, width, card3_dd_w);
     let r6_h = measure_dropdown_row_h(text_engine, t.pref_scroll_speed_desc, width, card3_dd_w);
+    let r6b_h = measure_dropdown_row_h(text_engine, t.pref_scroll_quality_desc, width, card3_dd_w);
 
     let card3_y = draw_section_card(
         scene,
@@ -2325,7 +2331,7 @@ fn draw_capture_tab(
         y,
         width,
         t.sec_scroll_capture,
-        r5_h + r6_h,
+        r5_h + r6_h + r6b_h,
     );
 
     draw_dropdown_row(
@@ -2370,8 +2376,30 @@ fn draw_capture_tab(
         scroll_speed_lbl,
         None,
     );
+    draw_row_sep(scene, pal, ui_to_phys, x, card3_y + r5_h + r6_h, width);
 
-    y = card3_y + r5_h + r6_h + SECTION_GAP;
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card3_y + r5_h + r6_h, width, r6b_h),
+        card3_dd_w,
+        RowText {
+            title: t.pref_scroll_quality,
+            desc: t.pref_scroll_quality_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::ScrollCaptureQuality,
+        scroll_quality_lbl,
+        None,
+    );
+
+    y = card3_y + r5_h + r6_h + r6b_h + SECTION_GAP;
 
     let export_fmt_lbl = screenshot_format_label(view.values.screenshot_format);
     let jpeg_enabled = view.values.screenshot_format == ScreenshotFormat::Jpeg;
@@ -3218,6 +3246,10 @@ fn card_dropdown_width(
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, ColorRgba::WHITE);
     let mut widest = DROPDOWN_MIN_W;
     for &id in dd_ids {
+        if matches!(id, DropdownId::ScrollCaptureQuality) {
+            widest = widest.max(DROPDOWN_MAX_W);
+            continue;
+        }
         if matches!(
             id,
             DropdownId::GpuPower
@@ -3482,6 +3514,42 @@ fn draw_dropdown_row_with_enabled(
         return;
     }
     let t = i18n::t();
+    if dd_id == ScrollCaptureQuality {
+        let labels = [
+            t.opt_scroll_quality_original,
+            t.opt_scroll_quality_balanced,
+            t.opt_scroll_quality_compact,
+        ];
+        let active_idx = match v.scroll_capture_quality.normalized() {
+            schim_core::ScrollCaptureQuality::Original
+            | schim_core::ScrollCaptureQuality::Unknown => 0,
+            schim_core::ScrollCaptureQuality::Balanced => 1,
+            schim_core::ScrollCaptureQuality::Compact => 2,
+        };
+        let w = (trig_w - 4.0) / 3.0;
+        for (idx, label) in labels.into_iter().enumerate() {
+            let rect = RectF::new(
+                trig_rect.x + idx as f32 * (w + 2.0),
+                trig_rect.y,
+                w,
+                CONTROL_H,
+            );
+            draw_compact_button(
+                scene,
+                text_engine,
+                pal,
+                layout,
+                ui_to_phys,
+                rect,
+                SettingsButtonKind::DropdownOption(dd_id, idx),
+                label,
+                idx == active_idx,
+                view.hovered_button,
+                Some(layout.body_rect),
+            );
+        }
+        return;
+    }
     let segments = match dd_id {
         GpuPower => Some((
             [t.opt_gpu_high, t.opt_gpu_low],
@@ -4352,6 +4420,14 @@ fn build_dropdown_options(
                 selected: values.scroll_capture_speed == speed,
             })
             .collect(),
+        DropdownId::ScrollCaptureQuality => ScrollCaptureQuality::ALL
+            .into_iter()
+            .map(|quality| DropdownOption {
+                label: scroll_quality_label(quality).to_string(),
+                swatch: None,
+                selected: values.scroll_capture_quality.normalized() == quality,
+            })
+            .collect(),
         DropdownId::ScreenshotFormat => ScreenshotFormat::ALL
             .into_iter()
             .map(|fmt| DropdownOption {
@@ -4580,6 +4656,17 @@ fn scroll_speed_label(speed: ScrollCaptureSpeed) -> &'static str {
     }
 }
 
+fn scroll_quality_label(quality: ScrollCaptureQuality) -> &'static str {
+    let t = i18n::t();
+    match quality.normalized() {
+        ScrollCaptureQuality::Original | ScrollCaptureQuality::Unknown => {
+            t.opt_scroll_quality_original
+        }
+        ScrollCaptureQuality::Balanced => t.opt_scroll_quality_balanced,
+        ScrollCaptureQuality::Compact => t.opt_scroll_quality_compact,
+    }
+}
+
 fn screenshot_format_label(fmt: ScreenshotFormat) -> &'static str {
     let t = i18n::t();
     match fmt {
@@ -4679,6 +4766,7 @@ mod tests {
             ocr_accuracy: OcrAccuracy::Accurate,
             scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
             scroll_capture_speed: ScrollCaptureSpeed::Standard,
+            scroll_capture_quality: ScrollCaptureQuality::Original,
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             save_dir_display: "~/Pictures/Schim",
@@ -5092,6 +5180,16 @@ mod tests {
                 expect_quality_clickable,
                 "unexpected JpegQuality enabled state for {fmt:?}"
             );
+            for idx in 0..ScrollCaptureQuality::ALL.len() {
+                let kind =
+                    SettingsButtonKind::DropdownOption(DropdownId::ScrollCaptureQuality, idx);
+                let (_, rect) = layout
+                    .buttons
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .expect("missing scroll capture quality segment");
+                assert_eq!(layout.hit_test(rect.center()), Some(kind));
+            }
         }
     }
 

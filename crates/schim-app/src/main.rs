@@ -687,6 +687,7 @@ impl SchimApp {
         let prefs = ScrollCapturePrefs {
             rate_mode: self.config.scroll_capture_rate_mode,
             manual_speed: self.config.scroll_capture_speed,
+            quality: self.config.scroll_capture_quality,
             screenshot_export: self.config.screenshot_export_options(),
         };
         match ScrollCaptureSession::start(

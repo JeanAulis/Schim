@@ -8,7 +8,8 @@ use schim_core::settings::MenuBarClick;
 use schim_core::{
     ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY, GpuPowerPreference, Language, LogLevel,
     OcrAccuracy, RecordingFormatPref, ScreenshotExportOptions, ScreenshotFormat,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ThemeMode,
+    ScrollCaptureQuality, ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory,
+    ShortcutConfig, ThemeMode,
 };
 use schim_pal::paths::{
     config_file_path, default_log_dir, default_recording_dir, default_save_dir,
@@ -82,6 +83,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub scroll_capture_speed: ScrollCaptureSpeed,
     #[serde(default)]
+    pub scroll_capture_quality: ScrollCaptureQuality,
+    #[serde(default)]
     pub screenshot_format: ScreenshotFormat,
     #[serde(default = "default_jpeg_quality")]
     pub jpeg_quality: u8,
@@ -119,6 +122,7 @@ impl Default for AppConfig {
             ocr_accuracy: OcrAccuracy::Accurate,
             scroll_capture_rate_mode: ScrollCaptureRateMode::Auto,
             scroll_capture_speed: ScrollCaptureSpeed::Standard,
+            scroll_capture_quality: ScrollCaptureQuality::Original,
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             save_directory: default_save_dir(),
@@ -168,6 +172,7 @@ impl AppConfig {
                 self.ocr_accuracy = source.ocr_accuracy;
                 self.scroll_capture_rate_mode = source.scroll_capture_rate_mode;
                 self.scroll_capture_speed = source.scroll_capture_speed;
+                self.scroll_capture_quality = source.scroll_capture_quality;
                 self.screenshot_format = source.screenshot_format;
                 self.jpeg_quality = source.jpeg_quality;
             }
@@ -221,6 +226,7 @@ impl AppConfig {
         if self.menu_bar_click == MenuBarClick::Unknown {
             self.menu_bar_click = MenuBarClick::default();
         }
+        self.scroll_capture_quality = self.scroll_capture_quality.normalized();
         if !self.stroke_width.is_finite() {
             self.stroke_width = 3.0;
         } else {
@@ -548,5 +554,33 @@ local_ocr = "DoubleClickRight"
         let mut high: AppConfig = toml::from_str("jpeg_quality = 250").unwrap();
         high.sanitize();
         assert_eq!(high.jpeg_quality, 100);
+    }
+
+    #[test]
+    fn scroll_capture_quality_roundtrips_defaults_and_resets_with_capture_page() {
+        for raw in ["", "scroll_capture_quality = 'future'"] {
+            let mut cfg: AppConfig = toml::from_str(raw).unwrap();
+            cfg.sanitize();
+            assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Original);
+        }
+        for quality in ScrollCaptureQuality::ALL {
+            let cfg = AppConfig {
+                scroll_capture_quality: quality,
+                ..Default::default()
+            };
+            let parsed: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(parsed.scroll_capture_quality, quality);
+        }
+        let mut cfg = AppConfig {
+            scroll_capture_quality: ScrollCaptureQuality::Compact,
+            ..Default::default()
+        };
+        let saved = cfg.clone();
+        cfg.reset_page(SettingsCategory::General);
+        assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Compact);
+        cfg.reset_page(SettingsCategory::Capture);
+        assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Original);
+        cfg.restore_page(SettingsCategory::Capture, saved);
+        assert_eq!(cfg.scroll_capture_quality, ScrollCaptureQuality::Compact);
     }
 }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use block2::RcBlock;
 use objc2::AnyThread;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2_core_foundation::{
     CFDictionary, CFNumber, CFNumberType, CFRetained, CFString, CGPoint, CGRect, CGSize,
 };
@@ -21,11 +21,12 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
-    SCWindow,
+    SCCaptureResolutionType, SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent,
+    SCStreamConfiguration, SCWindow,
 };
 use schim_core::{
-    DisplayId, LogicalRect, MonitorInfo, MonitorTopology, PhysicalSize, RgbaFrame, WindowRectInfo,
+    DisplayId, LogicalRect, MonitorInfo, MonitorTopology, PhysicalRect, PhysicalSize, RgbaFrame,
+    WindowRectInfo,
 };
 
 use crate::macos::permissions;
@@ -117,11 +118,17 @@ impl ScreenCapturer for MacScreenCapturer {
 
 /// Reusable ScreenCaptureKit region capturer locked to one display sub-rectangle
 /// with all windows owned by this Schim process excluded.
+///
+/// Captures the display at native physical resolution (`SCCaptureResolutionType::Best`,
+/// `scalesToFit = false`, without `SCStreamConfiguration.sourceRect`) and crops the
+/// resulting `CGImage` at exact integer physical pixel coordinates before RGBA extraction.
+/// This avoids ScreenCaptureKit's `sourceRect` subpixel/nominal-resolution blur on Retina
+/// displays while still allocating CPU RGBA memory only for the selected region.
 pub struct MacRegionCapturer {
     filter: Retained<SCContentFilter>,
     config: Retained<SCStreamConfiguration>,
-    width: u32,
-    height: u32,
+    crop_rect: PhysicalRect,
+    display_phys: (u32, u32),
     scale_factor: f32,
 }
 
@@ -160,61 +167,68 @@ impl MacRegionCapturer {
             PalError::CaptureFailed("target display not found in SCShareableContent".into())
         })?;
 
-        // Exclude all windows owned by this Schim process (HUD / border / overlays).
+        // Exclude this entire Schim process so HUD/border windows created right after `open()`
+        // never appear in captured frames; fall back to window-list exclusion if unavailable.
         let self_pid = std::process::id() as i32;
-        let all_windows = unsafe { content.windows() };
-        let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
-        for i in 0..all_windows.count() {
-            let w = all_windows.objectAtIndex(i);
-            let is_own_pid = unsafe { w.owningApplication() }
-                .map(|app| unsafe { app.processID() } == self_pid)
-                .unwrap_or(false);
-            if is_own_pid {
-                excluded.push(w);
+        let apps = unsafe { content.applications() };
+        let self_app = (0..apps.count())
+            .map(|i| apps.objectAtIndex(i))
+            .find(|app| unsafe { app.processID() } == self_pid);
+        let filter = if let Some(app) = self_app {
+            unsafe {
+                SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                    SCContentFilter::alloc(),
+                    &sc_display,
+                    &NSArray::from_retained_slice(&[app]),
+                    &NSArray::new(),
+                )
             }
-        }
-        let excluded_arr = NSArray::from_retained_slice(&excluded);
-
-        let filter = unsafe {
-            SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                &sc_display,
-                &excluded_arr,
-            )
+        } else {
+            let all_windows = unsafe { content.windows() };
+            let mut excluded: Vec<Retained<SCWindow>> = Vec::new();
+            for i in 0..all_windows.count() {
+                let w = all_windows.objectAtIndex(i);
+                let is_own_pid = unsafe { w.owningApplication() }
+                    .map(|app| unsafe { app.processID() } == self_pid)
+                    .unwrap_or(false);
+                if is_own_pid {
+                    excluded.push(w);
+                }
+            }
+            let excluded_arr = NSArray::from_retained_slice(&excluded);
+            unsafe {
+                SCContentFilter::initWithDisplay_excludingWindows(
+                    SCContentFilter::alloc(),
+                    &sc_display,
+                    &excluded_arr,
+                )
+            }
         };
 
-        let scale = f64::from(monitor.scale_factor.max(1.0));
-        let clamped_x = region_logical.x.max(0.0);
-        let clamped_y = region_logical.y.max(0.0);
-        let clamped_w = region_logical
-            .width
-            .max(16.0)
-            .min((monitor.logical_rect.width - clamped_x).max(16.0));
-        let clamped_h = region_logical
-            .height
-            .max(16.0)
-            .min((monitor.logical_rect.height - clamped_y).max(16.0));
-
-        let out_w = ((clamped_w * scale).round() as u32).max(16);
-        let out_h = ((clamped_h * scale).round() as u32).max(16);
+        let phys_w = monitor.physical_size.width.max(1);
+        let phys_h = monitor.physical_size.height.max(1);
+        let crop_rect = compute_physical_crop_rect(
+            (monitor.logical_rect.width, monitor.logical_rect.height),
+            (phys_w, phys_h),
+            monitor.scale_factor,
+            region_logical,
+        );
 
         let config = unsafe { SCStreamConfiguration::new() };
         unsafe {
-            config.setSourceRect(CGRect::new(
-                CGPoint::new(clamped_x, clamped_y),
-                CGSize::new(clamped_w, clamped_h),
-            ));
-            config.setWidth(out_w as usize);
-            config.setHeight(out_h as usize);
+            config.setWidth(phys_w as usize);
+            config.setHeight(phys_h as usize);
+            config.setCaptureResolution(SCCaptureResolutionType::Best);
             config.setShowsCursor(false);
-            config.setScalesToFit(true);
+            config.setScalesToFit(false);
+            config.setPreservesAspectRatio(true);
         }
 
         Ok(Self {
             filter,
             config,
-            width: out_w,
-            height: out_h,
+            crop_rect,
+            display_phys: (phys_w, phys_h),
             scale_factor: monitor.scale_factor,
         })
     }
@@ -222,46 +236,122 @@ impl MacRegionCapturer {
 
 impl RegionCapturer for MacRegionCapturer {
     fn capture_frame(&self) -> Result<RgbaFrame, PalError> {
-        let (tx, rx) = mpsc::channel::<Result<CFRetained<CGImage>, String>>();
-        let block = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
-            if !err.is_null() {
-                let err_ref = unsafe { &*err };
-                let _ = tx.send(Err(err_ref.localizedDescription().to_string()));
-                return;
+        autoreleasepool(|_| {
+            let (tx, rx) = mpsc::channel::<Result<CFRetained<CGImage>, String>>();
+            let block = RcBlock::new(move |img: *mut CGImage, err: *mut NSError| {
+                if !err.is_null() {
+                    let err_ref = unsafe { &*err };
+                    let _ = tx.send(Err(err_ref.localizedDescription().to_string()));
+                    return;
+                }
+                let Some(nn) = NonNull::new(img) else {
+                    let _ = tx.send(Err("SCScreenshotManager returned null CGImage".into()));
+                    return;
+                };
+                let retained = unsafe { CFRetained::retain(nn) };
+                let _ = tx.send(Ok(retained));
+            });
+
+            unsafe {
+                SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
+                    &self.filter,
+                    &self.config,
+                    Some(&block),
+                );
             }
-            let Some(nn) = NonNull::new(img) else {
-                let _ = tx.send(Err("SCScreenshotManager returned null CGImage".into()));
-                return;
-            };
-            let retained = unsafe { CFRetained::retain(nn) };
-            let _ = tx.send(Ok(retained));
-        });
 
-        unsafe {
-            SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(
-                &self.filter,
-                &self.config,
-                Some(&block),
+            let cg_img = rx
+                .recv_timeout(Duration::from_secs(2))
+                .map_err(|_| {
+                    PalError::CaptureFailed(
+                        "timed out capturing region via SCScreenshotManager".into(),
+                    )
+                })?
+                .map_err(PalError::CaptureFailed)?;
+
+            let img_w = CGImage::width(Some(&cg_img)) as u32;
+            let img_h = CGImage::height(Some(&cg_img)) as u32;
+            if img_w == 0 || img_h == 0 {
+                return Err(PalError::CaptureFailed("captured CGImage is empty".into()));
+            }
+
+            let crop = clamp_crop_to_image(self.crop_rect, self.display_phys, (img_w, img_h));
+            let cg_crop = CGRect::new(
+                CGPoint::new(f64::from(crop.x), f64::from(crop.y)),
+                CGSize::new(f64::from(crop.width), f64::from(crop.height)),
             );
-        }
-
-        let cg_img = rx
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| {
-                PalError::CaptureFailed("timed out capturing region via SCScreenshotManager".into())
-            })?
-            .map_err(PalError::CaptureFailed)?;
-
-        cg_image_to_rgba_frame(&cg_img, self.scale_factor)
+            let cropped = CGImage::with_image_in_rect(Some(&cg_img), cg_crop).ok_or_else(|| {
+                PalError::CaptureFailed("CGImageCreateWithImageInRect returned null".into())
+            })?;
+            cg_image_to_rgba_frame(&cropped, self.scale_factor)
+        })
     }
 
     fn dimensions(&self) -> (u32, u32) {
-        (self.width, self.height)
+        (self.crop_rect.width, self.crop_rect.height)
     }
 
     fn scale_factor(&self) -> f32 {
         self.scale_factor
     }
+}
+
+/// Converts a display-local logical region into an integer physical pixel rectangle
+/// strictly aligned to display pixels and bounded inside `phys_size`.
+fn compute_physical_crop_rect(
+    logical_size: (f64, f64),
+    phys_size: (u32, u32),
+    scale_factor: f32,
+    region_logical: LogicalRect,
+) -> PhysicalRect {
+    let phys_w = phys_size.0.max(1);
+    let phys_h = phys_size.1.max(1);
+    let log_w = logical_size.0.max(1.0);
+    let log_h = logical_size.1.max(1.0);
+    let scale = f64::from(scale_factor.max(1.0));
+
+    let clamped_x = region_logical.x.clamp(0.0, log_w);
+    let clamped_y = region_logical.y.clamp(0.0, log_h);
+    let clamped_w = region_logical
+        .width
+        .max(16.0)
+        .min((log_w - clamped_x).max(0.0));
+    let clamped_h = region_logical
+        .height
+        .max(16.0)
+        .min((log_h - clamped_y).max(0.0));
+
+    let min_w = phys_w.min(16);
+    let min_h = phys_h.min(16);
+    let mut w = ((clamped_w * scale).round() as u32).clamp(min_w, phys_w);
+    let mut h = ((clamped_h * scale).round() as u32).clamp(min_h, phys_h);
+    let mut x = (clamped_x * scale)
+        .round()
+        .clamp(0.0, phys_w.saturating_sub(w) as f64) as u32;
+    let mut y = (clamped_y * scale)
+        .round()
+        .clamp(0.0, phys_h.saturating_sub(h) as f64) as u32;
+
+    if x + w > phys_w {
+        x = phys_w.saturating_sub(w);
+    }
+    if y + h > phys_h {
+        y = phys_h.saturating_sub(h);
+    }
+    w = w.min(phys_w - x).max(1);
+    h = h.min(phys_h - y).max(1);
+    PhysicalRect::new(x as i32, y as i32, w, h)
+}
+
+fn clamp_crop_to_image(
+    crop: PhysicalRect,
+    expected_display_phys: (u32, u32),
+    actual_image_phys: (u32, u32),
+) -> PhysicalRect {
+    if actual_image_phys == expected_display_phys {
+        return crop;
+    }
+    crop.clamp_to_bounds(actual_image_phys.0, actual_image_phys.1)
 }
 
 /// Enumerates all active macOS displays using CoreGraphics global top-left display coordinates.
@@ -435,8 +525,10 @@ pub(crate) fn capture_sc_display_image(
     unsafe {
         config.setWidth(phys_w as usize);
         config.setHeight(phys_h as usize);
+        config.setCaptureResolution(SCCaptureResolutionType::Best);
         config.setShowsCursor(false);
-        config.setScalesToFit(true);
+        config.setScalesToFit(false);
+        config.setPreservesAspectRatio(true);
     }
 
     let (tx, rx) = mpsc::channel::<Result<CFRetained<CGImage>, String>>();
@@ -606,5 +698,50 @@ mod tests {
         assert_eq!(extracted.height, 2);
         assert_eq!(extracted.get_pixel(0, 0), Some(ColorRgba::rgb(255, 0, 0)));
         assert_eq!(extracted.get_pixel(0, 1), Some(ColorRgba::rgb(0, 0, 255)));
+
+        // Verify CGImage::with_image_in_rect uses top-left pixel coordinates and stays pixel-exact.
+        let top_crop = CGImage::with_image_in_rect(
+            Some(&cg_img),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(2.0, 1.0)),
+        )
+        .unwrap();
+        let top_frame = cg_image_to_rgba_frame(&top_crop, 2.0).unwrap();
+        assert_eq!((top_frame.width, top_frame.height), (2, 1));
+        assert_eq!(top_frame.get_pixel(0, 0), Some(ColorRgba::rgb(255, 0, 0)));
+
+        let bottom_crop = CGImage::with_image_in_rect(
+            Some(&cg_img),
+            CGRect::new(CGPoint::new(0.0, 1.0), CGSize::new(2.0, 1.0)),
+        )
+        .unwrap();
+        let bottom_frame = cg_image_to_rgba_frame(&bottom_crop, 2.0).unwrap();
+        assert_eq!((bottom_frame.width, bottom_frame.height), (2, 1));
+        assert_eq!(
+            bottom_frame.get_pixel(0, 0),
+            Some(ColorRgba::rgb(0, 0, 255))
+        );
+    }
+
+    #[test]
+    fn physical_crop_rect_snaps_to_retina_pixels_and_clamps_to_display() {
+        let crop = compute_physical_crop_rect(
+            (1512.0, 982.0),
+            (3024, 1964),
+            2.0,
+            LogicalRect::new(100.3, 50.6, 400.2, 300.7),
+        );
+        assert_eq!(crop, PhysicalRect::new(201, 101, 800, 601));
+
+        // Near bottom-right edge clamps cleanly inside physical display bounds.
+        let edge = compute_physical_crop_rect(
+            (1512.0, 982.0),
+            (3024, 1964),
+            2.0,
+            LogicalRect::new(1508.0, 978.0, 50.0, 50.0),
+        );
+        assert!(edge.x >= 0 && edge.y >= 0);
+        assert!(edge.x as u32 + edge.width <= 3024);
+        assert!(edge.y as u32 + edge.height <= 1964);
+        assert!(edge.width >= 16 && edge.height >= 16);
     }
 }

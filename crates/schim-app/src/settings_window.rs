@@ -8,9 +8,9 @@ use schim_core::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ClickButton, ClickTracker, ComponentStateView,
     DOUBLE_CLICK_SLOP, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS,
     LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, MouseGesture, OcrAccuracy,
-    PointF, RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureRateMode,
-    ScrollCaptureSpeed, SettingsCategory, ShortcutKey, ShortcutModifiers, ShortcutSlot, ThemeMode,
-    UpdateCheckFrequency, UpdateStatus,
+    PointF, RecordingFormatPref, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureQuality,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutKey, ShortcutModifiers,
+    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus,
 };
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{double_click_interval, focus_regular_window};
@@ -432,6 +432,7 @@ impl SettingsWindow {
                 ocr_accuracy: self.config.ocr_accuracy,
                 scroll_capture_rate_mode: self.config.scroll_capture_rate_mode,
                 scroll_capture_speed: self.config.scroll_capture_speed,
+                scroll_capture_quality: self.config.scroll_capture_quality,
                 screenshot_format: self.config.screenshot_format,
                 jpeg_quality: self.config.jpeg_quality,
                 save_dir_display: &save_dir_display,
@@ -963,6 +964,13 @@ impl SettingsWindow {
                 if let Some(&speed) = ScrollCaptureSpeed::ALL.get(idx) {
                     self.config.scroll_capture_speed = speed;
                     self.config.scroll_capture_rate_mode = ScrollCaptureRateMode::Manual;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::ScrollCaptureQuality => {
+                if let Some(&quality) = ScrollCaptureQuality::ALL.get(idx) {
+                    self.config.scroll_capture_quality = quality;
                 } else {
                     changed = false;
                 }

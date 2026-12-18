@@ -37,13 +37,15 @@ pub use gesture::{ClickButton, ClickTracker, DEFAULT_DOUBLE_CLICK_INTERVAL, DOUB
 pub use history::{DocOp, HistoryStack};
 pub use i18n::{Language, Locale};
 pub use ocr::{OcrDocument, OcrLine, OcrQuad, OcrWord};
-pub use scroll_stitch::{MAX_STITCH_HEIGHT, ScrollStitcher, StitchOutcome};
+pub use scroll_stitch::{
+    DEFAULT_MAX_STITCH_MEMORY_BYTES, MAX_STITCH_HEIGHT, ScrollStitcher, StitchOutcome,
+};
 pub use settings::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference,
     JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, LOG_RETENTION_DAYS, LogEntry, LogLevel,
     MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref, STROKE_WIDTH_PRESETS,
-    ScreenshotExportOptions, ScreenshotFormat, ScrollCaptureRateMode, ScrollCaptureSpeed,
-    SettingsCategory, ThemeMode,
+    ScreenshotExportOptions, ScreenshotFormat, ScrollCaptureQuality, ScrollCaptureRateMode,
+    ScrollCaptureSpeed, SettingsCategory, ThemeMode,
 };
 pub use shortcut::{
     HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,

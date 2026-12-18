@@ -136,6 +136,120 @@ impl ScrollCaptureSpeed {
     }
 }
 
+/// Output quality tier for scrolling ("long") screenshots.
+///
+/// Balances output clarity against file size and RAM:
+/// - [`Self::Original`] (default): 100% native physical Retina resolution (no downsampling),
+///   highest sharpness, larger files, 128 MiB compressed stitch buffer cap.
+/// - [`Self::Balanced`]: 75% linear resolution (~56% pixels) with area-box downsampling,
+///   ~40–50% smaller files, 96 MiB compressed stitch buffer cap.
+/// - [`Self::Compact`]: 50% linear resolution (25% pixels; 1× logical on 2× Retina),
+///   smallest files, 64 MiB compressed stitch buffer cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub enum ScrollCaptureQuality {
+    #[default]
+    #[serde(rename = "original")]
+    Original,
+    #[serde(rename = "balanced")]
+    Balanced,
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ScrollCaptureQuality {
+    pub const ALL: [Self; 3] = [Self::Original, Self::Balanced, Self::Compact];
+
+    /// Resolves any unrecognized config value back to the crisp default (`Original`).
+    pub const fn normalized(self) -> Self {
+        match self {
+            Self::Unknown => Self::Original,
+            other => other,
+        }
+    }
+
+    /// Exact integer `(numerator, denominator)` linear scaling ratio applied on export.
+    pub const fn scale_ratio(self) -> (u32, u32) {
+        match self.normalized() {
+            Self::Original | Self::Unknown => (1, 1),
+            Self::Balanced => (3, 4),
+            Self::Compact => (1, 2),
+        }
+    }
+
+    /// Computes target output `(width, height)` for a stitched native pixel size.
+    pub const fn scaled_dimensions(self, width: u32, height: u32) -> (u32, u32) {
+        if width == 0 || height == 0 {
+            return (0, 0);
+        }
+        let (num, den) = self.scale_ratio();
+        if num == den {
+            return (width, height);
+        }
+        let scaled_w = ((width as u64 * num as u64 + (den as u64 / 2)) / den as u64) as u32;
+        let scaled_h = ((height as u64 * num as u64 + (den as u64 / 2)) / den as u64) as u32;
+        let out_w = if scaled_w == 0 { 1 } else { scaled_w };
+        let out_h = if scaled_h == 0 { 1 } else { scaled_h };
+        (out_w, out_h)
+    }
+
+    /// Output DPI scale factor matching the downscaled pixel density so Retina viewers
+    /// display all tiers at the same logical reading size.
+    pub fn effective_scale_factor(self, native_scale: f32) -> f32 {
+        let (num, den) = self.scale_ratio();
+        (native_scale.max(0.1) * (num as f32 / den as f32)).max(0.1)
+    }
+
+    /// Coordinates long-screenshot quality with the user's configured JPEG quality (`1..=100`).
+    pub const fn effective_jpeg_quality(self, base_quality: u8) -> u8 {
+        let base = if base_quality < 1 {
+            1
+        } else if base_quality > 100 {
+            100
+        } else {
+            base_quality
+        };
+        match self.normalized() {
+            Self::Original | Self::Unknown => base,
+            Self::Balanced => {
+                let scaled = ((base as u16 * 90 + 50) / 100) as u8;
+                if base >= 55 && scaled < 55 {
+                    55
+                } else if scaled < 1 {
+                    1
+                } else {
+                    scaled
+                }
+            }
+            Self::Compact => {
+                let scaled = ((base as u16 * 80 + 50) / 100) as u8;
+                if base >= 45 && scaled < 45 {
+                    45
+                } else if scaled < 1 {
+                    1
+                } else {
+                    scaled
+                }
+            }
+        }
+    }
+
+    /// Whether JPEG export should disable chroma subsampling (4:4:4) for crisp UI text.
+    pub const fn use_jpeg_444(self, effective_jpeg_quality: u8) -> bool {
+        matches!(self.normalized(), Self::Original) && effective_jpeg_quality >= 85
+    }
+
+    /// Maximum heap bytes allowed for compressed strips and buffers during scrolling capture.
+    pub const fn max_stitch_memory_bytes(self) -> usize {
+        match self.normalized() {
+            Self::Original | Self::Unknown => 128 * 1024 * 1024,
+            Self::Balanced => 96 * 1024 * 1024,
+            Self::Compact => 64 * 1024 * 1024,
+        }
+    }
+}
+
 /// File export format for saved screenshots (clipboard copy always stays lossless PNG).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub enum ScreenshotFormat {

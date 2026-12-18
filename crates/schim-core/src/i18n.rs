@@ -392,6 +392,12 @@ catalog! {
     opt_scroll_speed_standard => { zh: "标准 · 均衡 (~7 fps)", en: "Standard · Balanced (~7 fps)" },
     opt_scroll_speed_high => { zh: "高频 · 流畅 (~12.5 fps)", en: "High · Smooth (~12.5 fps)" },
 
+    pref_scroll_quality => { zh: "长截屏质量", en: "Scrolling Capture Quality" },
+    pref_scroll_quality_desc => { zh: "原图保持 1:1 清晰度（较大）；均衡 75%；省空间 50%", en: "Original keeps 1:1 sharpness; Balanced 75%; Compact 50%" },
+    opt_scroll_quality_original => { zh: "原图", en: "Original" },
+    opt_scroll_quality_balanced => { zh: "均衡", en: "Balanced" },
+    opt_scroll_quality_compact => { zh: "省空间", en: "Compact" },
+
     pref_screenshot_format => { zh: "截图格式", en: "Screenshot Format" },
     pref_screenshot_format_desc => { zh: "保存到文件与拖拽导出使用的图片格式（复制到剪贴板始终为无损 PNG）", en: "Format for saved files and drag export (clipboard copy stays lossless PNG)" },
     opt_screenshot_png => { zh: "PNG", en: "PNG" },

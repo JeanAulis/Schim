@@ -17,14 +17,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use schim_core::{
     CoreError, DisplayId, LogicalRect, MonitorInfo, PointF, RectF, ScreenshotExportOptions,
-    ScreenshotFormat, ScrollCaptureRateMode, ScrollCaptureSpeed, ScrollStitcher, StitchOutcome,
+    ScreenshotFormat, ScrollCaptureQuality, ScrollCaptureRateMode, ScrollCaptureSpeed,
+    ScrollStitcher, StitchOutcome,
 };
 use schim_pal::platform::{
     PlatformScrollFrameOverlay, configure_capture_overlay_window, open_region_capturer,
 };
 use schim_render::{
     BaseDraw, BaseLayer, GpuContext, Scene, ScrollHudButtonKind, ScrollHudLayout, ScrollHudView,
-    TextEngine, WindowSurface, draw_scroll_capture_hud, encode_jpeg_rgb_to_writer, peniko,
+    TextEngine, WindowSurface, draw_scroll_capture_hud, encode_jpeg_rgb_to_writer_ex, peniko,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton};
@@ -37,11 +38,15 @@ const AUTO_MIN_MS: u64 = 70;
 const AUTO_BASE_MS: u64 = 130;
 const AUTO_MAX_MS: u64 = 260;
 
-/// User-configured polling cadence and file export format passed into [`ScrollCaptureSession::start`].
+/// Upper bound on intermediate RGB8 buffer size during JPEG export to prevent OOM panics.
+const MAX_JPEG_RGB_BYTES: usize = 256 * 1024 * 1024;
+
+/// User-configured polling cadence, output quality, and file export format passed into [`ScrollCaptureSession::start`].
 #[derive(Debug, Clone, Copy)]
 pub struct ScrollCapturePrefs {
     pub rate_mode: ScrollCaptureRateMode,
     pub manual_speed: ScrollCaptureSpeed,
+    pub quality: ScrollCaptureQuality,
     pub screenshot_export: ScreenshotExportOptions,
 }
 
@@ -102,7 +107,7 @@ impl PollCadence {
                     self.current_ms = (self.current_ms + 35).min(AUTO_MAX_MS);
                 }
             }
-            StitchOutcome::MaxHeightReached => {}
+            StitchOutcome::MaxHeightReached | StitchOutcome::MemoryLimitReached => {}
         }
     }
 }
@@ -151,6 +156,7 @@ pub struct ScrollCaptureSession {
     hud_layout: ScrollHudLayout,
     scene: Scene,
     save_dir: PathBuf,
+    scroll_quality: ScrollCaptureQuality,
     screenshot_export: ScreenshotExportOptions,
     stitched_width: u32,
     stitched_height: Arc<AtomicU32>,
@@ -177,8 +183,13 @@ impl ScrollCaptureSession {
         let (phys_w, phys_h) = capturer.dimensions();
         let cap_scale = capturer.scale_factor();
 
-        let mut stitcher = ScrollStitcher::new(phys_w, cap_scale)
-            .map_err(|e| format!("failed to create scroll stitcher: {e}"))?;
+        let scroll_quality = prefs.quality.normalized();
+        let mut stitcher = ScrollStitcher::with_limits(
+            phys_w,
+            cap_scale,
+            scroll_quality.max_stitch_memory_bytes(),
+        )
+        .map_err(|e| format!("failed to create scroll stitcher: {e}"))?;
         let pending_preview = Arc::new(Mutex::new(None));
         let stitched_height = Arc::new(AtomicU32::new(phys_h));
         let frame_count = Arc::new(AtomicU32::new(0));
@@ -270,7 +281,7 @@ impl ScrollCaptureSession {
                             true
                         }
                         StitchOutcome::NoMatch => !warn_c.swap(true, Ordering::Relaxed),
-                        StitchOutcome::MaxHeightReached => {
+                        StitchOutcome::MaxHeightReached | StitchOutcome::MemoryLimitReached => {
                             warn_c.store(false, Ordering::Relaxed);
                             on_update();
                             break;
@@ -300,6 +311,7 @@ impl ScrollCaptureSession {
             hud_layout: ScrollHudLayout::default(),
             scene: Scene::new(),
             save_dir,
+            scroll_quality,
             screenshot_export: prefs.screenshot_export,
             stitched_width: phys_w,
             stitched_height,
@@ -332,11 +344,15 @@ impl ScrollCaptureSession {
             overlay.set_warning(warning);
         }
 
+        let (display_w, display_h) = self.scroll_quality.scaled_dimensions(
+            self.stitched_width,
+            self.stitched_height.load(Ordering::Relaxed),
+        );
         let view = ScrollHudView {
             viewport_logical: self.viewport_logical,
             scale_factor: self.scale_factor,
-            stitched_width: self.stitched_width,
-            stitched_height: self.stitched_height.load(Ordering::Relaxed),
+            stitched_width: display_w,
+            stitched_height: display_h,
             frame_count: self.frame_count.load(Ordering::Relaxed),
             preview_aspect: self
                 .preview_layer
@@ -429,6 +445,7 @@ impl ScrollCaptureSession {
         self.signal_stop();
         let worker = self.worker.take().expect("active scroll worker");
         let save_dir = self.save_dir.clone();
+        let scroll_quality = self.scroll_quality;
         let screenshot_export = self.screenshot_export;
         move || {
             let stitcher = worker
@@ -448,11 +465,14 @@ impl ScrollCaptureSession {
                 let file = File::create_new(&path).map_err(|e| e.to_string())?;
                 let mut writer = BufWriter::new(file);
                 let result: Result<(), String> = match screenshot_export.format {
-                    ScreenshotFormat::Png => stream_stitcher_to_png(&stitcher, &mut writer)
-                        .and_then(|()| writer.flush().map_err(StreamPngError::Io))
-                        .map_err(|e| e.to_string()),
+                    ScreenshotFormat::Png => {
+                        stream_stitcher_to_png(&stitcher, scroll_quality, &mut writer)
+                            .and_then(|()| writer.flush().map_err(StreamPngError::Io))
+                            .map_err(|e| e.to_string())
+                    }
                     ScreenshotFormat::Jpeg => write_stitcher_to_jpeg(
                         &stitcher,
+                        scroll_quality,
                         &mut writer,
                         screenshot_export.jpeg_quality,
                     )
@@ -465,9 +485,10 @@ impl ScrollCaptureSession {
                 }
                 Ok(crate::CaptureOutput::File(path))
             } else {
-                // Clipboard copy stays lossless PNG regardless of the file export format.
+                // Clipboard copy stays lossless PNG while honoring the configured scroll quality.
                 let mut png = Vec::new();
-                stream_stitcher_to_png(&stitcher, &mut png).map_err(|e| e.to_string())?;
+                stream_stitcher_to_png(&stitcher, scroll_quality, &mut png)
+                    .map_err(|e| e.to_string())?;
                 Ok(crate::CaptureOutput::Png(png))
             }
         }
@@ -480,36 +501,61 @@ impl Drop for ScrollCaptureSession {
     }
 }
 
-/// Encodes all compressed strips of `stitcher` into PNG format without materializing
-/// the full uncompressed RGBA image in memory.
+/// Encodes all compressed strips of `stitcher` into PNG format at `quality` resolution
+/// with Retina-aware `pHYs` DPI metadata, without materializing the full uncompressed RGBA image.
 fn stream_stitcher_to_png<W: Write>(
     stitcher: &ScrollStitcher,
+    quality: ScrollCaptureQuality,
     writer: &mut W,
 ) -> Result<(), StreamPngError> {
-    let mut encoder = png::Encoder::new(writer, stitcher.width(), stitcher.total_height());
+    let (out_w, out_h) = quality.scaled_dimensions(stitcher.width(), stitcher.total_height());
+    let eff_scale = quality.effective_scale_factor(stitcher.scale_factor());
+    let mut encoder = png::Encoder::new(writer, out_w, out_h);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
+    let compression = match quality.normalized() {
+        ScrollCaptureQuality::Compact => png::Compression::default(),
+        _ => png::Compression::Fast,
+    };
+    encoder.set_compression(compression);
+    let ppm = ((72.0 * eff_scale) / 0.0254).round().max(1.0) as u32;
+    encoder.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: ppm,
+        yppu: ppm,
+        unit: png::Unit::Meter,
+    }));
     let mut header = encoder.write_header().map_err(StreamPngError::Png)?;
     let mut stream = header.stream_writer().map_err(StreamPngError::Png)?;
-    stitcher.for_each_rgba_chunk::<StreamPngError, _>(|_h, rgba| {
+    stitcher.for_each_scaled_rgba_chunk::<StreamPngError, _>(quality, |_h, rgba| {
         stream.write_all(rgba).map_err(StreamPngError::Io)
     })?;
     stream.finish().map_err(StreamPngError::Png)?;
     header.finish().map_err(StreamPngError::Png)
 }
 
-/// Encodes all compressed strips of `stitcher` into a baseline JPEG (3 bytes/px RGB buffer).
+/// Encodes all compressed strips of `stitcher` into a baseline JPEG (3 bytes/px RGB buffer)
+/// honoring `quality` scaling, effective JPEG quality, and 4:4:4 chroma subsampling when crisp.
 fn write_stitcher_to_jpeg<W: Write>(
     stitcher: &ScrollStitcher,
+    quality: ScrollCaptureQuality,
     writer: &mut W,
-    quality: u8,
+    base_jpeg_quality: u8,
 ) -> Result<(), String> {
-    let width = stitcher.width();
-    let height = stitcher.total_height();
-    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    let (width, height) = quality.scaled_dimensions(stitcher.width(), stitcher.total_height());
+    let rgb_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| format!("JPEG dimensions overflow buffer size: {width}x{height}"))?;
+    if rgb_len > MAX_JPEG_RGB_BYTES {
+        return Err(format!(
+            "long screenshot ({width}x{height}) exceeds JPEG memory limit; use PNG or lower quality"
+        ));
+    }
+    let mut rgb = Vec::new();
+    rgb.try_reserve_exact(rgb_len)
+        .map_err(|_| format!("insufficient memory for {width}x{height} JPEG export"))?;
     stitcher
-        .for_each_rgba_chunk::<CoreError, _>(|_h, rgba| {
+        .for_each_scaled_rgba_chunk::<CoreError, _>(quality, |_h, rgba| {
             for px in rgba.as_chunks::<4>().0 {
                 if px[3] == 255 {
                     rgb.extend_from_slice(&px[..3]);
@@ -524,15 +570,11 @@ fn write_stitcher_to_jpeg<W: Write>(
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-    encode_jpeg_rgb_to_writer(
-        writer,
-        width,
-        height,
-        stitcher.scale_factor(),
-        &rgb,
-        quality,
-    )
-    .map_err(|e| e.to_string())
+    let eff_scale = quality.effective_scale_factor(stitcher.scale_factor());
+    let eff_q = quality.effective_jpeg_quality(base_jpeg_quality);
+    let chroma_444 = quality.use_jpeg_444(eff_q);
+    encode_jpeg_rgb_to_writer_ex(writer, width, height, eff_scale, &rgb, eff_q, chroma_444)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -547,12 +589,34 @@ mod tests {
             .push_frame(schim_core::RgbaFrame::new(32, 600, 2.0, pixels.clone()).unwrap())
             .unwrap();
         let mut png = Vec::new();
-        stream_stitcher_to_png(&stitcher, &mut png).unwrap();
+        stream_stitcher_to_png(&stitcher, ScrollCaptureQuality::Original, &mut png).unwrap();
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
         let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
+        let expected_ppm = ((72.0 * 2.0) / 0.0254_f32).round() as u32;
+        let dims = reader.info().pixel_dims.expect("missing pHYs DPI metadata");
+        assert_eq!((dims.xppu, dims.yppu), (expected_ppm, expected_ppm));
+        assert!(matches!(dims.unit, png::Unit::Meter));
         let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut decoded).unwrap();
         assert_eq!(decoded, pixels);
+
+        // Compact tier downscales to 50% with matching 1x DPI metadata.
+        let mut compact_png = Vec::new();
+        stream_stitcher_to_png(&stitcher, ScrollCaptureQuality::Compact, &mut compact_png).unwrap();
+        let compact_reader = png::Decoder::new(io::Cursor::new(compact_png))
+            .read_info()
+            .unwrap();
+        assert_eq!(
+            (compact_reader.info().width, compact_reader.info().height),
+            (16, 300)
+        );
+        let compact_ppm = ((72.0 * 1.0) / 0.0254_f32).round() as u32;
+        let cdims = compact_reader
+            .info()
+            .pixel_dims
+            .expect("missing compact pHYs DPI metadata");
+        assert_eq!((cdims.xppu, cdims.yppu), (compact_ppm, compact_ppm));
+        assert!(matches!(cdims.unit, png::Unit::Meter));
     }
 
     #[test]
@@ -561,6 +625,7 @@ mod tests {
             ScrollCapturePrefs {
                 rate_mode: ScrollCaptureRateMode::Auto,
                 manual_speed: ScrollCaptureSpeed::Standard,
+                quality: ScrollCaptureQuality::Original,
                 screenshot_export: ScreenshotExportOptions::default(),
             },
             600,
@@ -589,6 +654,7 @@ mod tests {
                 ScrollCapturePrefs {
                     rate_mode: ScrollCaptureRateMode::Manual,
                     manual_speed: speed,
+                    quality: ScrollCaptureQuality::Original,
                     screenshot_export: ScreenshotExportOptions::default(),
                 },
                 600,
@@ -610,9 +676,32 @@ mod tests {
         stitcher
             .push_frame(schim_core::RgbaFrame::new(32, 64, 2.0, pixels).unwrap())
             .unwrap();
-        let mut jpeg = Vec::new();
-        write_stitcher_to_jpeg(&stitcher, &mut jpeg, 90).unwrap();
-        assert!(jpeg.starts_with(&[0xFF, 0xD8]));
-        assert!(jpeg.ends_with(&[0xFF, 0xD9]));
+        let mut orig_jpeg = Vec::new();
+        write_stitcher_to_jpeg(
+            &stitcher,
+            ScrollCaptureQuality::Original,
+            &mut orig_jpeg,
+            90,
+        )
+        .unwrap();
+        assert!(orig_jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(orig_jpeg.ends_with(&[0xFF, 0xD9]));
+
+        let mut compact_jpeg = Vec::new();
+        write_stitcher_to_jpeg(
+            &stitcher,
+            ScrollCaptureQuality::Compact,
+            &mut compact_jpeg,
+            90,
+        )
+        .unwrap();
+        assert!(compact_jpeg.starts_with(&[0xFF, 0xD8]));
+        assert!(compact_jpeg.ends_with(&[0xFF, 0xD9]));
+        assert!(
+            orig_jpeg.len() > compact_jpeg.len(),
+            "Original JPEG ({}) should be larger than Compact ({})",
+            orig_jpeg.len(),
+            compact_jpeg.len()
+        );
     }
 }
