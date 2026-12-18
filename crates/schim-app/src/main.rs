@@ -2014,10 +2014,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     _ => {}
                 }
+                pending_auto_save = session.take_auto_save_job();
                 if let Some(request) = session.take_ocr_request() {
                     self.spawn_ocr(request);
                 }
-                pending_auto_save = session.take_auto_save_job();
             }
             if let Some(job) = pending_auto_save {
                 self.dispatch_auto_save_job(job);
@@ -2099,10 +2099,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     _ => {}
                 }
+                pending_auto_save = pin.take_auto_save_job();
                 if let Some(request) = pin.take_ocr_request() {
                     self.spawn_ocr(request);
                 }
-                pending_auto_save = pin.take_auto_save_job();
             }
             if let Some(job) = pending_auto_save {
                 self.dispatch_auto_save_job(job);
