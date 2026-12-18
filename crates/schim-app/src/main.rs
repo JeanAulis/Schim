@@ -758,6 +758,10 @@ impl SchimApp {
                     cleaned_files,
                     "auto-saved screenshot"
                 );
+                if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_auto_save_summary();
+                    sw.window.request_redraw();
+                }
             }
             auto_save::AutoSaveEvent::SavedToFallback {
                 configured_dir,
@@ -779,6 +783,7 @@ impl SchimApp {
                     ],
                 );
                 if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_auto_save_summary();
                     sw.set_status(msg, true);
                 } else {
                     show_warning_alert(t.auto_save_alert_title, &msg);
@@ -815,6 +820,10 @@ impl SchimApp {
                         failed_files,
                         "startup auto-save cleanup finished"
                     );
+                }
+                if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_auto_save_summary();
+                    sw.window.request_redraw();
                 }
             }
         }
@@ -1247,6 +1256,7 @@ impl SchimApp {
             DirectoryTarget::SaveScreenshot => &self.config.save_directory,
             DirectoryTarget::SaveRecording => &self.config.recording_directory,
             DirectoryTarget::LogDir => &self.config.logging.directory,
+            DirectoryTarget::AutoSaveDir => &self.config.auto_save.directory,
         }
     }
 
@@ -1255,6 +1265,7 @@ impl SchimApp {
             DirectoryTarget::SaveScreenshot => self.config.save_directory = path,
             DirectoryTarget::SaveRecording => self.config.recording_directory = path,
             DirectoryTarget::LogDir => self.config.logging.directory = path,
+            DirectoryTarget::AutoSaveDir => self.config.auto_save.directory = path,
         }
     }
 }
@@ -1834,13 +1845,40 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 SettingsOutcome::ChooseDirectoryRequested(target) => {
                     let initial = self.target_dir_ref(target).to_path_buf();
                     if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
+                        if target == DirectoryTarget::AutoSaveDir
+                            && let Err(err) = schim_core::validate_writable_directory(&chosen)
+                        {
+                            tracing::warn!(
+                                dir = %chosen.display(),
+                                error = %err,
+                                "rejected unwritable auto-save directory"
+                            );
+                            if let Some(sw) = &mut self.settings_win {
+                                sw.set_status(
+                                    i18n::fill(i18n::t().auto_save_dir_invalid, &[&err]),
+                                    true,
+                                );
+                            }
+                            return;
+                        }
                         self.set_target_dir(target, chosen.clone());
                         let (conflicts, saved) =
                             self.apply_config(self.config.clone(), ConfigChange::Edit);
-                        let msg = i18n::fill(
-                            i18n::t().settings_status_dir_updated,
-                            &[&pretty_display_path(&chosen)],
-                        );
+                        let msg = if target == DirectoryTarget::AutoSaveDir
+                            && schim_core::paths_refer_to_same_dir(
+                                &chosen,
+                                &self.config.save_directory,
+                            ) {
+                            i18n::fill(
+                                i18n::t().auto_save_dir_same_as_save,
+                                &[&pretty_display_path(&chosen)],
+                            )
+                        } else {
+                            i18n::fill(
+                                i18n::t().settings_status_dir_updated,
+                                &[&pretty_display_path(&chosen)],
+                            )
+                        };
                         tracing::info!(dir = %chosen.display(), "updated directory setting");
                         if let Some(sw) = &mut self.settings_win {
                             sw.sync_from_app(self.config.clone(), conflicts, msg, false);
@@ -1850,8 +1888,17 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
                 SettingsOutcome::OpenDirectoryRequested(target) => {
                     let dir = self.target_dir_ref(target).to_path_buf();
-                    let _ = fs::create_dir_all(&dir);
-                    open_file_in_default_app(&dir);
+                    if let Err(err) = fs::create_dir_all(&dir) {
+                        tracing::warn!(dir = %dir.display(), error = %err, "failed to open directory");
+                        if let Some(sw) = &mut self.settings_win {
+                            sw.set_status(
+                                i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err]),
+                                true,
+                            );
+                        }
+                    } else {
+                        open_file_in_default_app(&dir);
+                    }
                 }
                 SettingsOutcome::OpenLogFileRequested => {
                     let log_path = logging::log_file_path();
@@ -1904,6 +1951,58 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                             i18n::t().settings_status_logs_failed
                         };
                         sw.set_status(msg.to_string(), !success);
+                    }
+                }
+                SettingsOutcome::CleanAutoSavesRequested(scope) => {
+                    let res = schim_core::execute_cleanup(
+                        &self.config.auto_save.directory,
+                        scope,
+                        std::time::SystemTime::now(),
+                    );
+                    self.last_auto_save_cleanup = Some(Instant::now());
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.refresh_auto_save_summary();
+                        let t = i18n::t();
+                        match res {
+                            Ok(report) if report.failed_files == 0 => {
+                                tracing::info!(
+                                    deleted = report.deleted_files,
+                                    freed = report.freed_bytes,
+                                    "cleaned auto-saved screenshots"
+                                );
+                                let freed = schim_core::format_bytes(report.freed_bytes);
+                                sw.set_status(
+                                    i18n::fill(
+                                        t.auto_save_status_cleaned,
+                                        &[&report.deleted_files, &freed],
+                                    ),
+                                    false,
+                                );
+                            }
+                            Ok(report) => {
+                                tracing::warn!(
+                                    deleted = report.deleted_files,
+                                    freed = report.freed_bytes,
+                                    failed = report.failed_files,
+                                    "partially cleaned auto-saved screenshots"
+                                );
+                                let freed = schim_core::format_bytes(report.freed_bytes);
+                                sw.set_status(
+                                    i18n::fill(
+                                        t.auto_save_status_cleaned_partial,
+                                        &[&report.deleted_files, &freed, &report.failed_files],
+                                    ),
+                                    true,
+                                );
+                            }
+                            Err(err) => {
+                                tracing::error!(error = %err, "auto-save cleanup failed");
+                                sw.set_status(
+                                    i18n::fill(t.auto_save_status_scan_failed, &[&err]),
+                                    true,
+                                );
+                            }
+                        }
                     }
                 }
                 SettingsOutcome::ReloadRequested => {
