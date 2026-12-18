@@ -51,6 +51,10 @@ fn default_jpeg_quality() -> u8 {
     DEFAULT_JPEG_QUALITY
 }
 
+fn default_copy_recording_to_clipboard() -> bool {
+    schim_core::recording::DEFAULT_COPY_RECORDING_TO_CLIPBOARD
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -101,6 +105,8 @@ pub struct AppConfig {
     pub gif_fps: u32,
     pub capture_system_audio: bool,
     pub capture_microphone: bool,
+    #[serde(default = "default_copy_recording_to_clipboard")]
+    pub copy_recording_to_clipboard: bool,
     #[serde(default)]
     pub shortcuts: ShortcutConfig,
     #[serde(default)]
@@ -137,6 +143,7 @@ impl Default for AppConfig {
             gif_fps: 10,
             capture_system_audio: true,
             capture_microphone: false,
+            copy_recording_to_clipboard: default_copy_recording_to_clipboard(),
             shortcuts: ShortcutConfig::default(),
             logging: LogConfig::default(),
         }
@@ -190,6 +197,7 @@ impl AppConfig {
                 self.gif_fps = source.gif_fps;
                 self.capture_system_audio = source.capture_system_audio;
                 self.capture_microphone = source.capture_microphone;
+                self.copy_recording_to_clipboard = source.copy_recording_to_clipboard;
             }
             SettingsCategory::Shortcuts => {
                 self.shortcuts = source.shortcuts;
@@ -372,6 +380,7 @@ mod tests {
             show_capture_cursor: true,
             stroke_width: 8.,
             gif_fps: 15,
+            copy_recording_to_clipboard: false,
             ..Default::default()
         };
         cfg.logging.file_enabled = false;
@@ -410,6 +419,10 @@ mod tests {
             );
             assert_eq!(
                 reset.gif_fps == defaults.gif_fps,
+                page == SettingsCategory::Recording
+            );
+            assert_eq!(
+                reset.copy_recording_to_clipboard == defaults.copy_recording_to_clipboard,
                 page == SettingsCategory::Recording
             );
             assert_eq!(
@@ -454,6 +467,7 @@ mod tests {
         cfg.gif_fps = 15;
         cfg.capture_system_audio = false;
         cfg.capture_microphone = true;
+        cfg.copy_recording_to_clipboard = false;
         cfg.logging.level = LogLevel::Debug;
         cfg.logging.file_enabled = false;
         cfg.logging.retention_days = 14;
@@ -481,6 +495,7 @@ mod tests {
         assert_eq!(parsed.gif_fps, 15);
         assert!(!parsed.capture_system_audio);
         assert!(parsed.capture_microphone);
+        assert!(!parsed.copy_recording_to_clipboard);
         assert_eq!(parsed.logging, cfg.logging);
     }
 
@@ -506,6 +521,7 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.screenshot_format, ScreenshotFormat::Png);
         assert_eq!(parsed.jpeg_quality, DEFAULT_JPEG_QUALITY);
         assert!(!parsed.show_capture_cursor);
+        assert!(parsed.copy_recording_to_clipboard);
         assert_eq!(parsed.logging.level, LogLevel::Info);
         assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);

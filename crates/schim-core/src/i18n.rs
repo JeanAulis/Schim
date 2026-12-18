@@ -442,6 +442,8 @@ catalog! {
     pref_sys_audio_desc => { zh: "录制 MP4 时同时采集系统音频输出", en: "Include system audio output in MP4 recordings" },
     pref_mic_audio => { zh: "录制麦克风", en: "Capture Microphone" },
     pref_mic_audio_desc => { zh: "录制 MP4 时同时采集默认麦克风输入", en: "Include default microphone input in MP4 recordings" },
+    pref_rec_copy_clipboard => { zh: "录制完成后复制到剪贴板", en: "Copy Recording to Clipboard" },
+    pref_rec_copy_clipboard_desc => { zh: "停止录屏后将文件写入剪贴板，不重编码、不读入整段视频", en: "Copy the saved recording file to the clipboard when stopping without re-encoding" },
     opt_enabled => { zh: "开启", en: "Enabled" },
     opt_disabled => { zh: "关闭", en: "Disabled" },
 
@@ -524,6 +526,12 @@ catalog! {
     hud_stop => { zh: "■ 停止", en: "■ Stop" },
     hud_pause => { zh: "暂停", en: "Pause" },
     hud_resume => { zh: "继续", en: "Resume" },
+    hud_rec_saved => { zh: "已保存 · {}", en: "Saved · {}" },
+    hud_rec_saved_copied => { zh: "已保存并复制 · {}", en: "Saved & copied · {}" },
+    hud_rec_copied => { zh: "已复制 · {}", en: "Copied · {}" },
+    hud_rec_copy_failed => { zh: "复制失败 · {}", en: "Copy failed · {}" },
+    hud_rec_copy => { zh: "复制", en: "Copy" },
+    hud_rec_open => { zh: "打开", en: "Open" },
 
     // ── Scrolling / Long Screenshot HUD ─────────────────────────────────────
     scroll_hud_status => { zh: "{}×{} px · {} 帧", en: "{}×{} px · {} frames" },

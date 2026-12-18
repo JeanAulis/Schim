@@ -28,7 +28,10 @@ use capture_session::{CaptureIntent, CaptureSession, SessionAction};
 use config::{AppConfig, BootSnapshot, ConfigChange};
 use hover_tooltip::TooltipPoll;
 use pin_window::{PinEventOutcome, PinWindow};
-use recording_session::{RecordingHudOutcome, RecordingPrefs, RecordingSession};
+use recording_session::{
+    RecordingDoneHud, RecordingDoneOutcome, RecordingHudAnchor, RecordingHudOutcome,
+    RecordingPrefs, RecordingSession,
+};
 use schim_core::{
     AnnotationNode, ArrowStyle, ColorRgba, ComponentRegistry, FilterRegion,
     GITHUB_RELEASES_PAGE_URL, PhysicalRect, PointF, PostUpdateRecord, RecordingFormatPref, RectF,
@@ -96,7 +99,20 @@ enum Shutdown {
 enum CaptureOutput {
     File(std::path::PathBuf),
     SavedAs(std::path::PathBuf),
+    Recording {
+        path: std::path::PathBuf,
+        format: RecordingFormat,
+        hud_anchor: Option<RecordingHudAnchor>,
+    },
     Png(Vec<u8>),
+}
+
+#[derive(Debug)]
+struct PublishedRecording {
+    path: std::path::PathBuf,
+    format: RecordingFormat,
+    hud_anchor: Option<RecordingHudAnchor>,
+    state: schim_core::recording::RecordingClipboardState,
 }
 
 impl CaptureOutput {
@@ -105,23 +121,66 @@ impl CaptureOutput {
         clipboard: &dyn schim_pal::ClipboardProvider,
         latest: bool,
         original_version: Option<isize>,
-    ) -> Result<(), PalError> {
-        match &self {
-            Self::File(path) => tracing::info!(path = %path.display(), "saved capture"),
+        copy_recording_to_clipboard: bool,
+    ) -> Result<Option<PublishedRecording>, PalError> {
+        match self {
+            Self::File(path) => {
+                tracing::info!(path = %path.display(), "saved capture");
+                if latest && clipboard.change_count() == original_version {
+                    clipboard.copy_text(&path.to_string_lossy())?;
+                }
+                Ok(None)
+            }
             Self::SavedAs(path) => {
                 tracing::info!(path = %path.display(), "saved capture via Save As");
-                return Ok(());
+                Ok(None)
             }
-            Self::Png(_) => {}
-        }
-        if latest && clipboard.change_count() == original_version {
-            match self {
-                Self::File(path) => clipboard.copy_text(&path.to_string_lossy())?,
-                Self::Png(bytes) => clipboard.copy_png_bytes(&bytes)?,
-                Self::SavedAs(_) => {}
+            Self::Png(bytes) => {
+                if latest && clipboard.change_count() == original_version {
+                    clipboard.copy_png_bytes(&bytes)?;
+                }
+                Ok(None)
+            }
+            Self::Recording {
+                path,
+                format,
+                hud_anchor,
+            } => {
+                tracing::info!(path = %path.display(), ?format, "saved recording");
+                let state = if schim_core::recording::should_copy_recording_on_finish(
+                    copy_recording_to_clipboard,
+                    latest,
+                    clipboard.change_count(),
+                    original_version,
+                ) {
+                    match clipboard.copy_file_url(&path) {
+                        Ok(()) => {
+                            tracing::info!(
+                                path = %path.display(),
+                                "copied recording file URL to clipboard"
+                            );
+                            schim_core::recording::RecordingClipboardState::SavedAndCopied
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                error = %e,
+                                path = %path.display(),
+                                "could not copy recording file URL to clipboard"
+                            );
+                            schim_core::recording::RecordingClipboardState::CopyFailed
+                        }
+                    }
+                } else {
+                    schim_core::recording::RecordingClipboardState::Saved
+                };
+                Ok(Some(PublishedRecording {
+                    path,
+                    format,
+                    hud_anchor,
+                    state,
+                }))
             }
         }
-        Ok(())
     }
 }
 
@@ -218,6 +277,7 @@ struct SchimApp {
     pending_outputs: usize,
     shutdown: Option<Shutdown>,
     recording: Option<RecordingSession>,
+    recording_done: Option<RecordingDoneHud>,
     scroll_capture: Option<ScrollCaptureSession>,
     settings_win: Option<SettingsWindow>,
     whats_new_win: Option<WhatsNewWindow>,
@@ -260,6 +320,7 @@ impl SchimApp {
             pending_outputs: 0,
             shutdown: None,
             recording: None,
+            recording_done: None,
             scroll_capture: None,
             reset_snapshot: None,
             settings_win: None,
@@ -320,6 +381,7 @@ impl SchimApp {
         if !self.capture_sessions.is_empty() {
             return;
         }
+        self.recording_done = None;
         let started = Instant::now();
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
@@ -470,6 +532,7 @@ impl SchimApp {
             && self.settings_win.is_none()
             && self.whats_new_win.is_none()
             && self.recording.is_none()
+            && self.recording_done.is_none()
             && self.scroll_capture.is_none();
         if !idle || (self.gpu.is_none() && self.text_engine.is_none()) {
             return;
@@ -572,6 +635,7 @@ impl SchimApp {
             tracing::warn!("recording is already active");
             return;
         }
+        self.recording_done = None;
         let gpu = match self.ensure_gpu() {
             Ok(g) => g,
             Err(e) => {
@@ -678,6 +742,7 @@ impl SchimApp {
 
     fn begin_shutdown(&mut self, action: Shutdown, event_loop: &ActiveEventLoop) {
         self.shutdown = Some(action);
+        self.recording_done = None;
         self.stop_recording_session();
         self.cancel_scroll_capture_session();
         self.close_all_capture_sessions();
@@ -715,6 +780,40 @@ impl SchimApp {
             self.spawn_output(rec.finish());
         }
         self.release_gpu_memory_if_idle();
+    }
+
+    fn show_recording_done_hud(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        published: PublishedRecording,
+    ) {
+        let Some(anchor) = published.hud_anchor else {
+            return;
+        };
+        let gpu = match self.ensure_gpu() {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!(error = %e, "GPU missing for recording completion HUD");
+                return;
+            }
+        };
+        match RecordingDoneHud::open(
+            event_loop,
+            &gpu,
+            published.path,
+            published.format,
+            published.state,
+            anchor,
+        ) {
+            Ok(hud) => self.recording_done = Some(hud),
+            Err(e) => tracing::warn!(error = %e, "could not open recording completion HUD"),
+        }
+    }
+
+    fn dismiss_recording_done_hud(&mut self) {
+        if self.recording_done.take().is_some() {
+            self.release_gpu_memory_if_idle();
+        }
     }
 
     fn start_scroll_capture_session(
@@ -1313,6 +1412,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 next_wake = Some(next_wake.map_or(*expires, |n| n.min(*expires)));
             }
         }
+        if let Some(done) = &self.recording_done {
+            match done.poll_dismiss(now) {
+                Ok(Some(at)) => next_wake = Some(next_wake.map_or(at, |n| n.min(at))),
+                Ok(None) => {}
+                Err(()) => self.dismiss_recording_done_hud(),
+            }
+        }
         self.compress_next_pin();
         event_loop.set_control_flow(match next_wake {
             Some(at) => ControlFlow::WaitUntil(at),
@@ -1335,12 +1441,19 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                             CaptureOutput::SavedAs(path) => Some(path.clone()),
                             _ => None,
                         };
-                        if let Err(e) = output.publish(
+                        match output.publish(
                             default_clipboard().as_ref(),
                             id == self.latest_output,
                             clipboard_version,
+                            self.config.copy_recording_to_clipboard,
                         ) {
-                            tracing::error!(error = %e, "could not copy finished capture");
+                            Ok(Some(published)) if self.shutdown.is_none() => {
+                                self.show_recording_done_hud(event_loop, published);
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                tracing::error!(error = %e, "could not copy finished capture");
+                            }
                         }
                         if notify_save_status && let Some(path) = saved_as_path {
                             let msg = i18n::fill(
@@ -1540,6 +1653,50 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                 }
                 RecordingHudOutcome::StopRecording => self.stop_recording_session(),
+            }
+            return;
+        }
+
+        // 1a. Post-recording completion HUD events
+        if self
+            .recording_done
+            .as_ref()
+            .is_some_and(|h| h.window.id() == window_id)
+        {
+            let outcome = if let Some(done) = self.recording_done.as_mut() {
+                match event {
+                    WindowEvent::RedrawRequested => {
+                        let te = self.text_engine.get_or_insert_with(TextEngine::new);
+                        done.render(&gpu, te);
+                        RecordingDoneOutcome::None
+                    }
+                    WindowEvent::Resized(sz) => {
+                        done.resize(&gpu, sz.width, sz.height);
+                        done.window.request_redraw();
+                        RecordingDoneOutcome::None
+                    }
+                    WindowEvent::CursorMoved { position, .. } => {
+                        done.on_cursor_moved(position.x, position.y)
+                    }
+                    WindowEvent::CursorLeft { .. } => done.on_cursor_left(),
+                    WindowEvent::MouseInput { state, button, .. } => {
+                        done.on_mouse_input(state, button)
+                    }
+                    WindowEvent::KeyboardInput { event, .. } => done.on_key_input(&event),
+                    WindowEvent::CloseRequested => RecordingDoneOutcome::Dismiss,
+                    _ => RecordingDoneOutcome::None,
+                }
+            } else {
+                RecordingDoneOutcome::None
+            };
+            match outcome {
+                RecordingDoneOutcome::None => {}
+                RecordingDoneOutcome::Redraw => {
+                    if let Some(done) = &self.recording_done {
+                        done.window.request_redraw();
+                    }
+                }
+                RecordingDoneOutcome::Dismiss => self.dismiss_recording_done_hud(),
             }
             return;
         }
@@ -2327,7 +2484,11 @@ mod output_tests {
     use std::sync::Mutex;
 
     #[derive(Default)]
-    struct Clipboard(Mutex<Vec<u8>>);
+    struct Clipboard {
+        raw: Mutex<Vec<u8>>,
+        file_urls: Mutex<Vec<std::path::PathBuf>>,
+        fail_file_url: bool,
+    }
 
     impl schim_pal::ClipboardProvider for Clipboard {
         fn change_count(&self) -> Option<isize> {
@@ -2336,8 +2497,15 @@ mod output_tests {
         fn copy_text(&self, text: &str) -> Result<(), PalError> {
             self.copy_png_bytes(text.as_bytes())
         }
+        fn copy_file_url(&self, path: &std::path::Path) -> Result<(), PalError> {
+            if self.fail_file_url {
+                return Err(PalError::ClipboardFailed("simulated error".into()));
+            }
+            self.file_urls.lock().unwrap().push(path.to_path_buf());
+            Ok(())
+        }
         fn copy_png_bytes(&self, bytes: &[u8]) -> Result<(), PalError> {
-            *self.0.lock().unwrap() = bytes.to_vec();
+            *self.raw.lock().unwrap() = bytes.to_vec();
             Ok(())
         }
         fn copy_rgba_frame(&self, _: &RgbaFrame) -> Result<(), PalError> {
@@ -2349,24 +2517,85 @@ mod output_tests {
     fn delayed_exports_respect_newer_jobs_and_clipboard_changes() {
         let clipboard = Clipboard::default();
         CaptureOutput::Png(vec![1])
-            .publish(&clipboard, true, Some(2))
+            .publish(&clipboard, true, Some(2), true)
             .unwrap();
         CaptureOutput::File("stale".into())
-            .publish(&clipboard, false, Some(2))
+            .publish(&clipboard, false, Some(2), true)
             .unwrap();
         CaptureOutput::Png(vec![3])
-            .publish(&clipboard, true, Some(1))
+            .publish(&clipboard, true, Some(1), true)
             .unwrap();
-        assert_eq!(*clipboard.0.lock().unwrap(), [1]);
+        assert_eq!(*clipboard.raw.lock().unwrap(), [1]);
         CaptureOutput::File("saved".into())
-            .publish(&clipboard, true, Some(2))
+            .publish(&clipboard, true, Some(2), true)
             .unwrap();
-        assert_eq!(*clipboard.0.lock().unwrap(), b"saved");
+        assert_eq!(*clipboard.raw.lock().unwrap(), b"saved");
         // Save As leaves the clipboard untouched so existing clipboard contents are preserved.
         CaptureOutput::SavedAs("custom.png".into())
-            .publish(&clipboard, true, Some(2))
+            .publish(&clipboard, true, Some(2), true)
             .unwrap();
-        assert_eq!(*clipboard.0.lock().unwrap(), b"saved");
+        assert_eq!(*clipboard.raw.lock().unwrap(), b"saved");
+    }
+
+    #[test]
+    fn recording_output_copies_file_url_only_when_enabled_and_clipboard_unchanged() {
+        use schim_core::recording::RecordingClipboardState;
+
+        let clipboard = Clipboard::default();
+        let path = std::path::PathBuf::from("/tmp/Schim_demo.mp4");
+
+        // Disabled setting: saves without touching clipboard.
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, true, Some(2), false)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::Saved);
+        assert!(clipboard.file_urls.lock().unwrap().is_empty());
+
+        // Clipboard changed during finalization: does not overwrite.
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, true, Some(1), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::Saved);
+        assert!(clipboard.file_urls.lock().unwrap().is_empty());
+
+        // Enabled and clipboard unchanged: writes file URL (not raw text).
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, true, Some(2), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::SavedAndCopied);
+        assert_eq!(*clipboard.file_urls.lock().unwrap(), vec![path.clone()]);
+        assert!(clipboard.raw.lock().unwrap().is_empty());
+
+        // Copy error degrades to CopyFailed while still returning the saved path for retry.
+        let failing = Clipboard {
+            fail_file_url: true,
+            ..Default::default()
+        };
+        let res = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Gif,
+            hud_anchor: None,
+        }
+        .publish(&failing, true, Some(2), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(res.state, RecordingClipboardState::CopyFailed);
+        assert_eq!(res.path, path);
     }
 }
 

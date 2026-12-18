@@ -338,6 +338,7 @@ pub enum DropdownId {
     GifFps,
     SystemAudio,
     Microphone,
+    CopyRecordingToClipboard,
     LogLevel,
     LogToFile,
     LogMaxFileSize,
@@ -441,6 +442,7 @@ pub struct SettingsValuesView<'a> {
     pub gif_fps: u32,
     pub capture_system_audio: bool,
     pub capture_microphone: bool,
+    pub copy_recording_to_clipboard: bool,
     pub shortcuts: &'a ShortcutConfig,
     pub log_bytes: u64,
     pub undo: Option<(Option<SettingsCategory>, bool)>,
@@ -2608,6 +2610,7 @@ fn draw_recording_tab(
     let gif_lbl = format!("{} FPS", view.values.gif_fps);
     let sys_lbl = bool_enabled_label(view.values.capture_system_audio);
     let mic_lbl = bool_enabled_label(view.values.capture_microphone);
+    let copy_rec_lbl = bool_enabled_label(view.values.copy_recording_to_clipboard);
 
     let card2_dd_w = card_dropdown_width(
         text_engine,
@@ -2620,6 +2623,7 @@ fn draw_recording_tab(
             DropdownId::GifFps,
             DropdownId::SystemAudio,
             DropdownId::Microphone,
+            DropdownId::CopyRecordingToClipboard,
         ],
         &view.values,
     );
@@ -2637,7 +2641,13 @@ fn draw_recording_tab(
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_gif_fps_desc, width, card2_dd_w);
     let r4_h = measure_dropdown_row_h(text_engine, t.pref_sys_audio_desc, width, card2_dd_w);
     let r5_h = measure_dropdown_row_h(text_engine, t.pref_mic_audio_desc, width, card2_dd_w);
-    let card2_h = r1_h + r2_h + r3_h + r4_h + r5_h;
+    let r6_h = measure_dropdown_row_h(
+        text_engine,
+        t.pref_rec_copy_clipboard_desc,
+        width,
+        card2_dd_w,
+    );
+    let card2_h = r1_h + r2_h + r3_h + r4_h + r5_h + r6_h;
 
     let card2_y = draw_section_card(
         scene,
@@ -2768,6 +2778,29 @@ fn draw_recording_tab(
         },
         DropdownId::Microphone,
         mic_lbl,
+        None,
+    );
+    ry += r5_h;
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, r6_h),
+        card2_dd_w,
+        RowText {
+            title: t.pref_rec_copy_clipboard,
+            desc: t.pref_rec_copy_clipboard_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::CopyRecordingToClipboard,
+        copy_rec_lbl,
         None,
     );
 
@@ -3501,6 +3534,7 @@ fn draw_dropdown_row_with_enabled(
         ShowCaptureCursor => Some((v.show_capture_cursor, 0)),
         SystemAudio => Some((v.capture_system_audio, 0)),
         Microphone => Some((v.capture_microphone, 0)),
+        CopyRecordingToClipboard => Some((v.copy_recording_to_clipboard, 0)),
         LogToFile => Some((v.log_file_enabled, 0)),
         _ => None,
     };
@@ -4562,6 +4596,14 @@ fn build_dropdown_options(
                 selected: values.capture_microphone == enabled,
             })
             .collect(),
+        DropdownId::CopyRecordingToClipboard => [true, false]
+            .into_iter()
+            .map(|enabled| DropdownOption {
+                label: bool_enabled_label(enabled).to_string(),
+                swatch: None,
+                selected: values.copy_recording_to_clipboard == enabled,
+            })
+            .collect(),
         DropdownId::LogLevel => LogLevel::ALL
             .into_iter()
             .map(|lvl| DropdownOption {
@@ -4823,6 +4865,7 @@ mod tests {
             gif_fps: 10,
             capture_system_audio: true,
             capture_microphone: false,
+            copy_recording_to_clipboard: true,
             shortcuts,
             log_bytes: 0,
             undo: None,

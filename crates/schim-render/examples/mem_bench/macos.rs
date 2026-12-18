@@ -83,6 +83,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         gif_fps: 10,
         capture_system_audio: true,
         capture_microphone: false,
+        copy_recording_to_clipboard: true,
         shortcuts,
         log_bytes: 0,
         undo: None,
