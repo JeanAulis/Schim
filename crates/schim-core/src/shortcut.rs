@@ -389,6 +389,7 @@ pub enum ShortcutSlot {
     GlobalOcr,
     GlobalRecord,
     GlobalUnlockPins,
+    GlobalToggleCursor,
     LocalPin,
     LocalEditPin,
     LocalOcr,
@@ -405,11 +406,12 @@ pub enum ShortcutSlot {
 }
 
 impl ShortcutSlot {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
         Self::GlobalRecord,
         Self::GlobalUnlockPins,
+        Self::GlobalToggleCursor,
         Self::CaptureCopy,
         Self::CaptureSave,
         Self::LocalPin,
@@ -421,11 +423,12 @@ impl ShortcutSlot {
         Self::LocalCopyColor,
     ];
 
-    pub const GLOBAL_SLOTS: [Self; 4] = [
+    pub const GLOBAL_SLOTS: [Self; 5] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
         Self::GlobalRecord,
         Self::GlobalUnlockPins,
+        Self::GlobalToggleCursor,
     ];
 
     /// Every in-app (non-global) slot; one binding may be used by only one of them.
@@ -462,7 +465,11 @@ impl ShortcutSlot {
     pub fn is_global(self) -> bool {
         matches!(
             self,
-            Self::GlobalCapture | Self::GlobalOcr | Self::GlobalRecord | Self::GlobalUnlockPins
+            Self::GlobalCapture
+                | Self::GlobalOcr
+                | Self::GlobalRecord
+                | Self::GlobalUnlockPins
+                | Self::GlobalToggleCursor
         )
     }
 
@@ -480,6 +487,7 @@ impl ShortcutSlot {
             Self::GlobalOcr => t.slot_global_ocr,
             Self::GlobalRecord => t.slot_global_record,
             Self::GlobalUnlockPins => t.slot_global_unlock_pins,
+            Self::GlobalToggleCursor => t.slot_global_toggle_cursor,
             Self::LocalPin => t.slot_local_pin,
             Self::LocalEditPin => t.slot_local_edit_pin,
             Self::LocalOcr => t.slot_local_ocr,
@@ -529,6 +537,7 @@ pub struct ShortcutConfig {
     pub global_ocr: HotkeyBinding,
     pub global_record: HotkeyBinding,
     pub global_unlock_pins: HotkeyBinding,
+    pub global_toggle_cursor: HotkeyBinding,
     pub local_pin: HotkeyBinding,
     pub local_edit_pin: HotkeyBinding,
     pub local_ocr: HotkeyBinding,
@@ -553,6 +562,10 @@ impl Default for ShortcutConfig {
                 ShortcutModifiers::CMD_SHIFT,
                 ShortcutKey::Char('U'),
             ),
+            global_toggle_cursor: HotkeyBinding::new(
+                ShortcutModifiers::CMD_SHIFT,
+                ShortcutKey::Char('M'),
+            ),
             local_pin: HotkeyBinding::key_only(ShortcutKey::Char('T')),
             local_edit_pin: HotkeyBinding::key_only(ShortcutKey::Char('E')),
             local_ocr: HotkeyBinding::key_only(ShortcutKey::Char('O')),
@@ -573,6 +586,7 @@ impl ShortcutConfig {
             ShortcutSlot::GlobalOcr => self.global_ocr,
             ShortcutSlot::GlobalRecord => self.global_record,
             ShortcutSlot::GlobalUnlockPins => self.global_unlock_pins,
+            ShortcutSlot::GlobalToggleCursor => self.global_toggle_cursor,
             ShortcutSlot::LocalPin => self.local_pin,
             ShortcutSlot::LocalEditPin => self.local_edit_pin,
             ShortcutSlot::LocalOcr => self.local_ocr,
@@ -591,6 +605,7 @@ impl ShortcutConfig {
             ShortcutSlot::GlobalOcr => self.global_ocr = binding,
             ShortcutSlot::GlobalRecord => self.global_record = binding,
             ShortcutSlot::GlobalUnlockPins => self.global_unlock_pins = binding,
+            ShortcutSlot::GlobalToggleCursor => self.global_toggle_cursor = binding,
             ShortcutSlot::LocalPin => self.local_pin = binding,
             ShortcutSlot::LocalEditPin => self.local_edit_pin = binding,
             ShortcutSlot::LocalOcr => self.local_ocr = binding,
@@ -900,5 +915,65 @@ capture_copy = "DoubleClickLeft"
             cfg.try_set(ShortcutSlot::LocalOcr, cmd_shift_z),
             Err(ShortcutError::ReservedKey)
         );
+    }
+
+    #[test]
+    fn default_shortcuts_have_no_conflicts_and_toggle_cursor_migrates() {
+        let mut cfg = ShortcutConfig::default();
+        assert_eq!(cfg.global_toggle_cursor, "Cmd+Shift+M".parse().unwrap());
+        assert!(cfg.global_toggle_cursor.is_valid_global());
+
+        // Every default global shortcut is distinct and valid.
+        for (i, &slot_a) in ShortcutSlot::GLOBAL_SLOTS.iter().enumerate() {
+            let bind_a = cfg.get(slot_a);
+            assert!(
+                bind_a.is_valid_global(),
+                "{slot_a:?} should be valid global"
+            );
+            for &slot_b in &ShortcutSlot::GLOBAL_SLOTS[i + 1..] {
+                assert_ne!(
+                    bind_a,
+                    cfg.get(slot_b),
+                    "default global conflict between {slot_a:?} and {slot_b:?}"
+                );
+            }
+        }
+        // Every default local shortcut is distinct.
+        for (i, &slot_a) in ShortcutSlot::LOCAL_SLOTS.iter().enumerate() {
+            let bind_a = cfg.get(slot_a);
+            for &slot_b in &ShortcutSlot::LOCAL_SLOTS[i + 1..] {
+                assert_ne!(
+                    bind_a,
+                    cfg.get(slot_b),
+                    "default local conflict between {slot_a:?} and {slot_b:?}"
+                );
+            }
+        }
+
+        // GlobalToggleCursor rejects bare keys, mouse gestures, and duplicate global bindings.
+        assert_eq!(
+            cfg.try_set(ShortcutSlot::GlobalToggleCursor, "M".parse().unwrap()),
+            Err(ShortcutError::GlobalRequiresModifier)
+        );
+        assert_eq!(
+            cfg.try_set(
+                ShortcutSlot::GlobalToggleCursor,
+                "MouseMiddle".parse().unwrap()
+            ),
+            Err(ShortcutError::MouseNotSupported)
+        );
+        assert_eq!(
+            cfg.try_set(ShortcutSlot::GlobalToggleCursor, cfg.global_capture,),
+            Err(ShortcutError::Conflict {
+                existing: ShortcutSlot::GlobalCapture
+            })
+        );
+        let alt_m: HotkeyBinding = "Alt+Shift+M".parse().unwrap();
+        assert_eq!(cfg.try_set(ShortcutSlot::GlobalToggleCursor, alt_m), Ok(()));
+        assert_eq!(cfg.global_toggle_cursor, alt_m);
+
+        // Legacy TOML missing global_toggle_cursor fills in the default Cmd+Shift+M.
+        let legacy: ShortcutConfig = toml::from_str("global_capture = \"F2\"").unwrap();
+        assert_eq!(legacy.global_toggle_cursor, "Cmd+Shift+M".parse().unwrap());
     }
 }

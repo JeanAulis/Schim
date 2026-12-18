@@ -245,24 +245,40 @@ pub struct MacStatusToast {
 
 impl MacStatusToast {
     pub fn show(message: &str, is_error: bool) -> Result<Self, PalError> {
-        use objc2_app_kit::NSScreen;
+        use objc2_app_kit::{NSEvent, NSScreen};
         use objc2_quartz_core::CALayer;
 
         let mtm = MainThreadMarker::new().ok_or_else(|| {
             PalError::WindowFailed("status toast must be created on main thread".into())
         })?;
 
-        let est_chars = message.chars().count() as f64;
-        let width = (est_chars * 8.0 + 48.0).clamp(200.0, 560.0);
+        let est_text_w: f64 = message
+            .chars()
+            .map(|c| if c.is_ascii() { 7.8 } else { 13.8 })
+            .sum();
+        let width = (est_text_w + 48.0).clamp(200.0, 560.0);
         let height = 36.0;
 
-        let (x, ns_y) = NSScreen::mainScreen(mtm)
-            .or_else(|| NSScreen::screens(mtm).firstObject())
+        let mouse = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let target_screen = (0..screens.count())
+            .map(|i| screens.objectAtIndex(i))
+            .find(|s| {
+                let f = s.frame();
+                mouse.x >= f.origin.x
+                    && mouse.x <= f.origin.x + f.size.width
+                    && mouse.y >= f.origin.y
+                    && mouse.y <= f.origin.y + f.size.height
+            })
+            .or_else(|| NSScreen::mainScreen(mtm))
+            .or_else(|| screens.firstObject());
+
+        let (x, ns_y) = target_screen
             .map(|s| {
                 let vf = s.visibleFrame();
                 (
                     vf.origin.x + (vf.size.width - width) * 0.5,
-                    vf.origin.y + 32.0,
+                    vf.origin.y + 48.0,
                 )
             })
             .unwrap_or((120.0, 64.0));

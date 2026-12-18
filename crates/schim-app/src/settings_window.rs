@@ -443,6 +443,7 @@ impl SettingsWindow {
                 scroll_capture_quality: self.config.scroll_capture_quality,
                 screenshot_format: self.config.screenshot_format,
                 jpeg_quality: self.config.jpeg_quality,
+                show_capture_cursor: self.config.show_capture_cursor,
                 save_dir_display: &save_dir_display,
                 recording_dir_display: &recording_dir_display,
                 default_recording_format: self.config.default_recording_format,
@@ -993,6 +994,13 @@ impl SettingsWindow {
             DropdownId::JpegQuality => {
                 if let Some(&q) = JPEG_QUALITY_PRESETS.get(idx) {
                     self.config.jpeg_quality = q;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::ShowCaptureCursor => {
+                if let Some(&val) = [true, false].get(idx) {
+                    self.config.show_capture_cursor = val;
                 } else {
                     changed = false;
                 }

@@ -46,6 +46,13 @@ pub struct CapturedDisplayFrame {
     pub frame: Arc<RgbaFrame>,
 }
 
+/// Per-shot options for screen capture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaptureOptions {
+    /// Whether to include the OS mouse cursor in captured display frames.
+    pub show_cursor: bool,
+}
+
 /// Cross-platform screen capture & window geometry inspection contract.
 pub trait ScreenCapturer: Send + Sync {
     fn displays(&self) -> Result<MonitorTopology, PalError>;
@@ -55,6 +62,13 @@ pub trait ScreenCapturer: Send + Sync {
         _topology: &MonitorTopology,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         self.capture_all_displays()
+    }
+    fn capture_displays_with_options(
+        &self,
+        topology: &MonitorTopology,
+        _options: CaptureOptions,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        self.capture_displays(topology)
     }
     fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError>;
 }
@@ -145,6 +159,7 @@ pub enum SystemAction {
     StartRecording,
     StopRecording,
     UnlockAllPins,
+    ToggleCaptureCursor,
     CloseAllPins,
     OpenShortcutSettings,
     ReloadConfig,

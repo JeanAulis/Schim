@@ -9,14 +9,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use schim_core::{
     AnnotationNode, ColorRgba, ControlHandleKind, FilterMode, LogicalRect, MonitorInfo, NodeId,
     PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig, TextStyle,
-    ToolKind,
+    ToolKind, ToolStrokeWidths, WheelStepAccumulator,
 };
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     BaseDraw, BaseLayer, FilterPipelineCache, GpuContext, PIN_TOOLBAR_MIN_WIDTH, PinActionKind,
     PinOverlayLayout, PinWindowView, Scene, TextEngine, ToolbarButtonKind, WindowSurface,
-    draw_pin_window, estimate_pin_toolbar_height, export_document_rgba, export_document_screenshot,
-    peniko, pin_base_dest_phys,
+    draw_pin_window, estimate_pin_toolbar_height_for, export_document_rgba,
+    export_document_screenshot, peniko, pin_base_dest_phys,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -85,7 +85,8 @@ pub struct PinWindow {
     active_tool: ToolKind,
     filter_mode: FilterMode,
     active_color: ColorRgba,
-    stroke_width: f32,
+    stroke_widths: ToolStrokeWidths,
+    wheel_accum: WheelStepAccumulator,
     ocr_accurate: bool,
     cursor_view: PointF,
     layout: PinOverlayLayout,
@@ -181,7 +182,8 @@ impl PinWindow {
             active_tool: ToolKind::Select,
             filter_mode: FilterMode::default(),
             active_color: default_color,
-            stroke_width,
+            stroke_widths: ToolStrokeWidths::new(stroke_width),
+            wheel_accum: WheelStepAccumulator::default(),
             ocr_accurate,
             cursor_view: PointF::new(0.0, 0.0),
             layout: PinOverlayLayout::default(),
@@ -277,7 +279,7 @@ impl PinWindow {
             active_tool: self.active_tool,
             filter_mode: self.filter_mode,
             active_color: self.active_color,
-            stroke_width: self.stroke_width,
+            stroke_width: self.active_stroke_width(),
             hidden_text_node,
             show_tooltip: self.is_hovered && self.tooltip.is_visible(),
             shortcuts: &self.shortcuts,
@@ -356,8 +358,12 @@ impl PinWindow {
 
         let brush_preview = self.is_editing
             && !self.ocr_mode
-            && matches!(self.active_tool, ToolKind::Mosaic | ToolKind::Blur)
-            && self.filter_mode == FilterMode::Brush;
+            && matches!(
+                self.active_tool,
+                ToolKind::Pen | ToolKind::Highlighter | ToolKind::Mosaic | ToolKind::Blur
+            )
+            && (self.filter_mode == FilterMode::Brush
+                || matches!(self.active_tool, ToolKind::Pen | ToolKind::Highlighter));
 
         match &mut self.drag_mode {
             // Idle moves only repaint when the button highlight or brush cursor moves.
@@ -406,7 +412,37 @@ impl PinWindow {
         }
     }
 
+    fn active_stroke_width(&self) -> f32 {
+        self.stroke_widths.width_for(self.active_tool)
+    }
+
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> PinEventOutcome {
+        // Keep Pin canvas wheel gestures intact (zoom, Alt+wheel opacity); only adjust
+        // stroke width when scrolling directly over the editing toolbar for a thickness tool.
+        if self.is_editing
+            && !self.ocr_mode
+            && self.ime_edit.is_none()
+            && !self.modifiers.alt_key()
+            && self.active_tool.supports_stroke_width(self.filter_mode)
+            && self.layout.toolbar.contains(self.cursor_view)
+        {
+            let steps = match delta {
+                MouseScrollDelta::LineDelta(_, y) => self.wheel_accum.push_line_delta(y),
+                MouseScrollDelta::PixelDelta(pos) => {
+                    self.wheel_accum.push_pixel_delta(pos.y, self.scale_factor)
+                }
+            };
+            if steps != 0
+                && self
+                    .stroke_widths
+                    .step_for(self.active_tool, self.filter_mode, steps)
+                    .is_some()
+            {
+                return PinEventOutcome::Redraw;
+            }
+            return PinEventOutcome::None;
+        }
+
         let dy = match delta {
             MouseScrollDelta::LineDelta(_, y) => y * 12.0,
             MouseScrollDelta::PixelDelta(pos) => pos.y as f32 * 0.25,
@@ -585,8 +621,9 @@ impl PinWindow {
                             self.open_ime_at(Some(hit_id), origin, &content, font);
                             return PinEventOutcome::Redraw;
                         }
+                        let stroke_w = self.active_stroke_width();
                         let style = TextStyle {
-                            font_size: (self.stroke_width * 4.0 + 8.0).clamp(14.0, 48.0),
+                            font_size: (stroke_w * 4.0 + 8.0).clamp(14.0, 48.0),
                             color: self.active_color,
                             ..Default::default()
                         };
@@ -594,7 +631,7 @@ impl PinWindow {
                         PinEventOutcome::Redraw
                     }
                     ToolKind::StepCounter => {
-                        let radius = (self.stroke_width * 3.0 + 6.0).clamp(11.0, 24.0);
+                        let radius = (self.active_stroke_width() * 3.0 + 6.0).clamp(11.0, 24.0);
                         self.doc.add_node(AnnotationNode::StepCounter {
                             id: 0,
                             center: pt_doc,
@@ -609,7 +646,7 @@ impl PinWindow {
                             tool,
                             pt_doc,
                             self.active_color,
-                            self.stroke_width,
+                            self.active_stroke_width(),
                             self.filter_mode,
                         );
                         let id = self.doc.add_node(node);
@@ -777,16 +814,43 @@ impl PinWindow {
             ToolbarButtonKind::Tool(t) => {
                 self.exit_ocr_mode();
                 self.active_tool = t;
+                self.wheel_accum.reset();
+                self.sync_window_size();
                 PinEventOutcome::Redraw
             }
             ToolbarButtonKind::FilterMode(mode) => {
                 self.filter_mode = mode;
+                self.wheel_accum.reset();
+                self.sync_window_size();
                 PinEventOutcome::Redraw
             }
             ToolbarButtonKind::ColorSwatch(c) => {
                 self.active_color = c;
                 self.doc.set_selected_color(c);
                 PinEventOutcome::Redraw
+            }
+            ToolbarButtonKind::StrokeDecrease => {
+                if self
+                    .stroke_widths
+                    .step_for(self.active_tool, self.filter_mode, -1)
+                    .is_some()
+                {
+                    PinEventOutcome::Redraw
+                } else {
+                    PinEventOutcome::None
+                }
+            }
+            ToolbarButtonKind::StrokeIndicator => PinEventOutcome::None,
+            ToolbarButtonKind::StrokeIncrease => {
+                if self
+                    .stroke_widths
+                    .step_for(self.active_tool, self.filter_mode, 1)
+                    .is_some()
+                {
+                    PinEventOutcome::Redraw
+                } else {
+                    PinEventOutcome::None
+                }
             }
             ToolbarButtonKind::Undo => {
                 self.doc.undo();
@@ -935,7 +999,9 @@ impl PinWindow {
         let (img_w, img_h) = self.image_logical_size();
         if self.is_editing {
             let w = img_w.max(PIN_TOOLBAR_MIN_WIDTH);
-            let h = img_h + estimate_pin_toolbar_height(w) + 12.0;
+            let h = img_h
+                + estimate_pin_toolbar_height_for(w, self.active_tool, self.filter_mode)
+                + 12.0;
             (w, h)
         } else {
             (img_w, img_h)

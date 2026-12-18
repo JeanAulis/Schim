@@ -30,7 +30,7 @@ use schim_core::{
 };
 
 use crate::macos::permissions;
-use crate::{CapturedDisplayFrame, PalError, RegionCapturer, ScreenCapturer};
+use crate::{CaptureOptions, CapturedDisplayFrame, PalError, RegionCapturer, ScreenCapturer};
 
 #[derive(Debug, Default)]
 pub struct MacScreenCapturer;
@@ -64,6 +64,14 @@ impl ScreenCapturer for MacScreenCapturer {
         &self,
         topology: &MonitorTopology,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        self.capture_displays_with_options(topology, CaptureOptions::default())
+    }
+
+    fn capture_displays_with_options(
+        &self,
+        topology: &MonitorTopology,
+        options: CaptureOptions,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         if !permissions::has_screen_capture_permission() {
             let _ = permissions::request_screen_capture_permission();
             if !permissions::has_screen_capture_permission() {
@@ -94,7 +102,13 @@ impl ScreenCapturer for MacScreenCapturer {
                 }
             };
 
-            let cg_img = capture_sc_display_image(&sc_disp, &empty_windows, phys_w, phys_h)?;
+            let cg_img = capture_sc_display_image(
+                &sc_disp,
+                &empty_windows,
+                phys_w,
+                phys_h,
+                options.show_cursor,
+            )?;
             let frame = cg_image_to_rgba_frame(&cg_img, scale_factor)?;
             captured.push(CapturedDisplayFrame {
                 display_id: DisplayId(display_id),
@@ -219,6 +233,9 @@ impl MacRegionCapturer {
             config.setWidth(phys_w as usize);
             config.setHeight(phys_h as usize);
             config.setCaptureResolution(SCCaptureResolutionType::Best);
+            // Always hide the cursor during scrolling capture: the user keeps the pointer
+            // inside the capture region to scroll, so including it would break row-overlap
+            // stitching and stamp repeated ghost cursors down the long image.
             config.setShowsCursor(false);
             config.setScalesToFit(false);
             config.setPreservesAspectRatio(true);
@@ -513,6 +530,7 @@ pub(crate) fn capture_sc_display_image(
     excluded_windows: &NSArray<SCWindow>,
     phys_w: u32,
     phys_h: u32,
+    show_cursor: bool,
 ) -> Result<CFRetained<CGImage>, PalError> {
     let filter = unsafe {
         SCContentFilter::initWithDisplay_excludingWindows(
@@ -526,7 +544,7 @@ pub(crate) fn capture_sc_display_image(
         config.setWidth(phys_w as usize);
         config.setHeight(phys_h as usize);
         config.setCaptureResolution(SCCaptureResolutionType::Best);
-        config.setShowsCursor(false);
+        config.setShowsCursor(show_cursor);
         config.setScalesToFit(false);
         config.setPreservesAspectRatio(true);
     }

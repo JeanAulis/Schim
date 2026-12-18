@@ -73,6 +73,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         scroll_capture_quality: schim_core::ScrollCaptureQuality::default(),
         screenshot_format: schim_core::ScreenshotFormat::default(),
         jpeg_quality: schim_core::DEFAULT_JPEG_QUALITY,
+        show_capture_cursor: false,
         save_dir_display: "~/Pictures/Schim",
         recording_dir_display: "~/Movies/Schim",
         default_recording_format: RecordingFormatPref::default(),
@@ -323,6 +324,7 @@ pub fn run() {
                         ocr_mode: false,
                         ocr_selected_rects: &[],
                         show_tooltip: false,
+                        show_stroke_hud: false,
                         shortcuts: &ShortcutConfig::default(),
                     };
                     draw_capture_overlay(&mut s.scene, &view, &mut te);

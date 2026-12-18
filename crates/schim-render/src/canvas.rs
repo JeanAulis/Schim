@@ -3,7 +3,8 @@
 use schim_core::i18n;
 use schim_core::{
     AnnotationNode, ColorFormat, ColorRgba, FilterMode, NodeId, PointF, RectF, RgbaFrame,
-    SchimDocument, ShortcutConfig, ToolKind, WindowRectInfo, filter_brush_radius,
+    STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, SchimDocument, ShortcutConfig, ToolKind, WindowRectInfo,
+    filter_brush_radius, format_stroke_width,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, BezPath, Cap, Circle, Ellipse, Join, Rect, RoundedRect, Stroke};
@@ -39,6 +40,8 @@ pub struct CaptureOverlayView<'a> {
     pub ocr_selected_rects: &'a [RectF],
     /// Label the toolbar button under the cursor (the hover delay has elapsed).
     pub show_tooltip: bool,
+    /// Briefly show a floating thickness pill next to the cursor after adjusting width.
+    pub show_stroke_hud: bool,
     /// Bindings named in toolbar tooltips.
     pub shortcuts: &'a ShortcutConfig,
 }
@@ -546,20 +549,37 @@ pub fn draw_capture_overlay(
             view.active_tool,
             view.filter_mode,
             view.active_color,
+            view.stroke_width,
             view.ocr_mode,
             Some(view.cursor_logical),
         );
-        let layout =
-            draw_capture_toolbar(scene, (vw, vh), sel.normalized(), &state, logical_to_phys);
+        let layout = draw_capture_toolbar(
+            scene,
+            (vw, vh),
+            sel.normalized(),
+            &state,
+            text_engine,
+            logical_to_phys,
+        );
         if !view.ocr_mode
-            && matches!(view.active_tool, ToolKind::Mosaic | ToolKind::Blur)
-            && view.filter_mode == FilterMode::Brush
             && !layout.contains(view.cursor_logical)
+            && let Some(radius) =
+                active_brush_preview_radius(view.active_tool, view.filter_mode, view.stroke_width)
         {
-            draw_brush_cursor_ring(
+            draw_brush_cursor_ring(scene, view.cursor_logical, radius, logical_to_phys);
+        }
+        if view.show_stroke_hud
+            && !view.ocr_mode
+            && view.active_tool.supports_stroke_width(view.filter_mode)
+        {
+            draw_stroke_hud_pill(
                 scene,
+                text_engine,
                 view.cursor_logical,
-                filter_brush_radius(view.stroke_width),
+                (vw, vh),
+                view.active_tool,
+                view.active_color,
+                view.stroke_width,
                 logical_to_phys,
             );
         }
@@ -584,6 +604,93 @@ pub fn draw_capture_overlay(
     }
 
     ToolbarLayout::default()
+}
+
+pub(crate) fn active_brush_preview_radius(
+    tool: ToolKind,
+    filter_mode: FilterMode,
+    stroke_width: f32,
+) -> Option<f32> {
+    match tool {
+        ToolKind::Mosaic | ToolKind::Blur if filter_mode == FilterMode::Brush => {
+            Some(filter_brush_radius(stroke_width))
+        }
+        ToolKind::Pen => Some((stroke_width * 0.5).max(2.0)),
+        ToolKind::Highlighter => Some(((stroke_width * 5.0).max(16.0)) * 0.5),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_stroke_hud_pill(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    cursor: PointF,
+    viewport: (f32, f32),
+    active_tool: ToolKind,
+    active_color: ColorRgba,
+    stroke_width: f32,
+    transform: Affine,
+) {
+    let label = format!("{} px", format_stroke_width(stroke_width));
+    let (tw, th) = text_engine.measure_text(&label, 11.0, None);
+    let pill_w = 24.0 + tw + 10.0;
+    let pill_h = 22.0f32;
+    let (vw, vh) = viewport;
+    let x = (cursor.x + 16.0).min((vw - pill_w - 8.0).max(8.0)).max(8.0);
+    let y = if cursor.y - pill_h - 14.0 >= 8.0 {
+        cursor.y - pill_h - 14.0
+    } else {
+        (cursor.y + 18.0).min((vh - pill_h - 8.0).max(8.0))
+    };
+    let pill = RoundedRect::new(
+        f64::from(x),
+        f64::from(y),
+        f64::from(x + pill_w),
+        f64::from(y + pill_h),
+        6.0,
+    );
+    scene.fill(
+        Fill::NonZero,
+        transform,
+        Color::from_rgba8(24, 24, 27, 232),
+        None,
+        &pill,
+    );
+    scene.stroke(
+        &Stroke::new(1.0),
+        transform,
+        Color::from_rgba8(255, 255, 255, 48),
+        None,
+        &pill,
+    );
+    let ratio =
+        ((stroke_width - STROKE_WIDTH_MIN) / (STROKE_WIDTH_MAX - STROKE_WIDTH_MIN)).clamp(0.0, 1.0);
+    let dot_r = 2.0 + 4.5 * ratio.sqrt();
+    let dot_color = if matches!(active_tool, ToolKind::Mosaic | ToolKind::Blur) {
+        Color::from_rgba8(255, 255, 255, 235)
+    } else {
+        to_peniko(active_color)
+    };
+    scene.fill(
+        Fill::NonZero,
+        transform,
+        dot_color,
+        None,
+        &Circle::new(
+            (f64::from(x + 12.0), f64::from(y + pill_h * 0.5)),
+            f64::from(dot_r),
+        ),
+    );
+    text_engine.draw_text(
+        scene,
+        &label,
+        PointF::new(x + 22.0, y + (pill_h - th) * 0.5),
+        11.0,
+        ColorRgba::WHITE,
+        None,
+        transform,
+    );
 }
 
 pub(crate) fn draw_brush_cursor_ring(

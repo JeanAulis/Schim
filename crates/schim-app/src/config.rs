@@ -88,6 +88,9 @@ pub struct AppConfig {
     pub screenshot_format: ScreenshotFormat,
     #[serde(default = "default_jpeg_quality")]
     pub jpeg_quality: u8,
+    /// Whether standard screenshots include the OS mouse cursor (scrolling capture always hides it).
+    #[serde(default)]
+    pub show_capture_cursor: bool,
     #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
@@ -125,6 +128,7 @@ impl Default for AppConfig {
             scroll_capture_quality: ScrollCaptureQuality::Original,
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
+            show_capture_cursor: false,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             default_recording_format: RecordingFormatPref::Mp4,
@@ -175,6 +179,7 @@ impl AppConfig {
                 self.scroll_capture_quality = source.scroll_capture_quality;
                 self.screenshot_format = source.screenshot_format;
                 self.jpeg_quality = source.jpeg_quality;
+                self.show_capture_cursor = source.show_capture_cursor;
             }
             SettingsCategory::Recording => {
                 self.save_directory = source.save_directory;
@@ -334,14 +339,17 @@ mod tests {
     fn undo_page_preserves_later_edits() {
         let mut cfg = AppConfig {
             stroke_width: 8.,
+            show_capture_cursor: true,
             ..Default::default()
         };
         let old = cfg.clone();
         cfg.reset_page(SettingsCategory::Capture);
+        assert!(!cfg.show_capture_cursor);
         cfg.gif_fps = 15;
         cfg.save_directory = PathBuf::from("later");
         cfg.restore_page(SettingsCategory::Capture, old);
         assert_eq!(cfg.stroke_width, 8.);
+        assert!(cfg.show_capture_cursor);
         assert_eq!(cfg.gif_fps, 15);
         assert_eq!(cfg.save_directory, PathBuf::from("later"));
         let before = cfg.clone();
@@ -361,6 +369,7 @@ mod tests {
             last_update_check_epoch_secs: Some(123),
             screenshot_format: ScreenshotFormat::Jpeg,
             jpeg_quality: 75,
+            show_capture_cursor: true,
             stroke_width: 8.,
             gif_fps: 15,
             ..Default::default()
@@ -379,6 +388,7 @@ mod tests {
             };
             assert_eq!(reset.screenshot_format, export.screenshot_format);
             assert_eq!(reset.jpeg_quality, export.jpeg_quality);
+            assert_eq!(reset.show_capture_cursor, export.show_capture_cursor);
             let expected = if page == SettingsCategory::General {
                 &defaults
             } else {
@@ -437,6 +447,7 @@ mod tests {
         cfg.ocr_accuracy = OcrAccuracy::Fast;
         cfg.screenshot_format = ScreenshotFormat::Jpeg;
         cfg.jpeg_quality = 75;
+        cfg.show_capture_cursor = true;
         cfg.default_recording_format = RecordingFormatPref::Gif;
         cfg.mp4_fps = 30;
         cfg.mp4.quality = schim_core::recording::Quality::High;
@@ -463,6 +474,7 @@ mod tests {
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Fast);
         assert_eq!(parsed.screenshot_format, ScreenshotFormat::Jpeg);
         assert_eq!(parsed.jpeg_quality, 75);
+        assert!(parsed.show_capture_cursor);
         assert_eq!(parsed.default_recording_format, RecordingFormatPref::Gif);
         assert_eq!(parsed.mp4_fps, 30);
         assert_eq!(parsed.mp4, cfg.mp4);
@@ -493,6 +505,7 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.ocr_accuracy, OcrAccuracy::Accurate);
         assert_eq!(parsed.screenshot_format, ScreenshotFormat::Png);
         assert_eq!(parsed.jpeg_quality, DEFAULT_JPEG_QUALITY);
+        assert!(!parsed.show_capture_cursor);
         assert_eq!(parsed.logging.level, LogLevel::Info);
         assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
@@ -502,6 +515,10 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.shortcuts.capture_cancel, "Escape".parse().unwrap());
         assert_eq!(parsed.shortcuts.local_pin, "T".parse().unwrap());
         assert_eq!(parsed.shortcuts.local_ocr, "O".parse().unwrap());
+        assert_eq!(
+            parsed.shortcuts.global_toggle_cursor,
+            "Cmd+Shift+M".parse().unwrap()
+        );
     }
 
     #[test]

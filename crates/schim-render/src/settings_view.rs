@@ -329,6 +329,7 @@ pub enum DropdownId {
     ScrollCaptureQuality,
     ScreenshotFormat,
     JpegQuality,
+    ShowCaptureCursor,
     DefaultRecordingFormat,
     Mp4Resolution,
     Mp4Quality,
@@ -430,6 +431,7 @@ pub struct SettingsValuesView<'a> {
     pub scroll_capture_quality: ScrollCaptureQuality,
     pub screenshot_format: ScreenshotFormat,
     pub jpeg_quality: u8,
+    pub show_capture_cursor: bool,
     pub save_dir_display: &'a str,
     pub recording_dir_display: &'a str,
     pub default_recording_format: RecordingFormatPref,
@@ -2404,9 +2406,14 @@ fn draw_capture_tab(
     let export_fmt_lbl = screenshot_format_label(view.values.screenshot_format);
     let jpeg_enabled = view.values.screenshot_format == ScreenshotFormat::Jpeg;
     let jpeg_quality_lbl = jpeg_quality_label(view.values.jpeg_quality);
+    let cursor_lbl = bool_enabled_label(view.values.show_capture_cursor);
     let card4_dd_w = card_dropdown_width(
         text_engine,
-        &[DropdownId::ScreenshotFormat, DropdownId::JpegQuality],
+        &[
+            DropdownId::ScreenshotFormat,
+            DropdownId::JpegQuality,
+            DropdownId::ShowCaptureCursor,
+        ],
         &view.values,
     );
     let r7_h = measure_dropdown_row_h(
@@ -2416,6 +2423,12 @@ fn draw_capture_tab(
         card4_dd_w,
     );
     let r8_h = measure_dropdown_row_h(text_engine, t.pref_jpeg_quality_desc, width, card4_dd_w);
+    let r9_h = measure_dropdown_row_h(
+        text_engine,
+        t.pref_show_capture_cursor_desc,
+        width,
+        card4_dd_w,
+    );
 
     let card4_y = draw_section_card(
         scene,
@@ -2426,7 +2439,7 @@ fn draw_capture_tab(
         y,
         width,
         t.sec_screenshot_export,
-        r7_h + r8_h,
+        r7_h + r8_h + r9_h,
     );
 
     draw_dropdown_row(
@@ -2472,8 +2485,30 @@ fn draw_capture_tab(
         None,
         jpeg_enabled,
     );
+    draw_row_sep(scene, pal, ui_to_phys, x, card4_y + r7_h + r8_h, width);
 
-    card4_y + r7_h + r8_h
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, card4_y + r7_h + r8_h, width, r9_h),
+        card4_dd_w,
+        RowText {
+            title: t.pref_show_capture_cursor,
+            desc: t.pref_show_capture_cursor_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::ShowCaptureCursor,
+        cursor_lbl,
+        None,
+    );
+
+    card4_y + r7_h + r8_h + r9_h
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3463,6 +3498,7 @@ fn draw_dropdown_row_with_enabled(
     let toggle = match dd_id {
         DockVisibility => Some((v.show_in_dock, 1)),
         UpdateChannel => Some((v.include_prereleases, 0)),
+        ShowCaptureCursor => Some((v.show_capture_cursor, 0)),
         SystemAudio => Some((v.capture_system_audio, 0)),
         Microphone => Some((v.capture_microphone, 0)),
         LogToFile => Some((v.log_file_enabled, 0)),
@@ -4444,6 +4480,14 @@ fn build_dropdown_options(
                 selected: values.jpeg_quality == q,
             })
             .collect(),
+        DropdownId::ShowCaptureCursor => [true, false]
+            .into_iter()
+            .map(|enabled| DropdownOption {
+                label: bool_enabled_label(enabled).to_string(),
+                swatch: None,
+                selected: values.show_capture_cursor == enabled,
+            })
+            .collect(),
         DropdownId::DefaultRecordingFormat => RecordingFormatPref::ALL
             .into_iter()
             .map(|fmt| DropdownOption {
@@ -4769,6 +4813,7 @@ mod tests {
             scroll_capture_quality: ScrollCaptureQuality::Original,
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
+            show_capture_cursor: false,
             save_dir_display: "~/Pictures/Schim",
             recording_dir_display: "~/Movies/Schim",
             default_recording_format: RecordingFormatPref::Mp4,
@@ -5327,6 +5372,53 @@ mod tests {
                 expected_clickable,
                 "unexpected OpenWhatsNew button state for range {range:?}"
             );
+        }
+    }
+
+    #[test]
+    fn show_capture_cursor_toggle_renders_in_capture_tab_and_flips_target_index() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+
+        for (enabled, expected_next_idx) in [(false, 0usize), (true, 1usize)] {
+            let mut values = sample_values(&shortcuts);
+            values.show_capture_cursor = enabled;
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, 900.0),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::Capture,
+                values,
+                app_version: "0.5.3",
+                update_status: &UpdateStatus::Idle,
+                update_notes_range: None,
+                optional_components: &[],
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_saved: false,
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            let expected = SettingsButtonKind::DropdownOption(
+                DropdownId::ShowCaptureCursor,
+                expected_next_idx,
+            );
+            let (_, rect) = layout
+                .buttons
+                .iter()
+                .find(|(k, _)| *k == expected)
+                .expect("missing ShowCaptureCursor toggle");
+            assert_eq!(layout.hit_test(rect.center()), Some(expected));
         }
     }
 }
