@@ -260,6 +260,55 @@ pub struct MacStatusToast {
     window: Retained<NSWindow>,
 }
 
+/// Computes wrapped pill dimensions and bounded display text for `MacStatusToast` so long paths
+/// or error messages expand cleanly up to 3 lines (with ellipsis beyond) instead of clipping.
+fn toast_layout_for_message(message: &str) -> (String, f64, f64) {
+    const MIN_WIDTH: f64 = 200.0;
+    const MAX_WIDTH: f64 = 560.0;
+    const HORIZ_CHROME: f64 = 48.0;
+    const MAX_TEXT_W: f64 = MAX_WIDTH - HORIZ_CHROME;
+    const MAX_LINES: usize = 3;
+    const LINE_H: f64 = 18.0;
+    const VERT_PAD: f64 = 18.0;
+
+    let char_w = |c: char| -> f64 { if c.is_ascii() { 7.8 } else { 13.8 } };
+    let est_w: f64 = message.chars().map(char_w).sum();
+    let max_budget = MAX_TEXT_W * (MAX_LINES as f64) * 0.92;
+    let display = if est_w <= max_budget {
+        message.to_string()
+    } else {
+        let mut out = String::new();
+        let mut used = 0.0;
+        let cap = (max_budget - 14.0).max(40.0);
+        for c in message.chars() {
+            let cw = char_w(c);
+            if used + cw > cap {
+                break;
+            }
+            out.push(c);
+            used += cw;
+        }
+        out.push('…');
+        out
+    };
+
+    let display_w: f64 = display.chars().map(char_w).sum();
+    let width = (display_w + HORIZ_CHROME).clamp(MIN_WIDTH, MAX_WIDTH);
+    let inner_w = (width - HORIZ_CHROME).max(80.0);
+    let explicit_lines = display.lines().count().max(1);
+    let wrapped_lines = display
+        .lines()
+        .map(|line| {
+            let lw: f64 = line.chars().map(char_w).sum();
+            ((lw / inner_w).ceil() as usize).max(1)
+        })
+        .sum::<usize>()
+        .max(explicit_lines)
+        .min(MAX_LINES);
+    let height = (VERT_PAD + LINE_H * (wrapped_lines as f64)).clamp(36.0, 72.0);
+    (display, width, height)
+}
+
 impl MacStatusToast {
     pub fn show(message: &str, is_error: bool) -> Result<Self, PalError> {
         use objc2_app_kit::{NSEvent, NSScreen};
@@ -269,12 +318,7 @@ impl MacStatusToast {
             PalError::WindowFailed("status toast must be created on main thread".into())
         })?;
 
-        let est_text_w: f64 = message
-            .chars()
-            .map(|c| if c.is_ascii() { 7.8 } else { 13.8 })
-            .sum();
-        let width = (est_text_w + 48.0).clamp(200.0, 560.0);
-        let height = 36.0;
+        let (display_msg, width, height) = toast_layout_for_message(message);
 
         let mouse = NSEvent::mouseLocation();
         let screens = NSScreen::screens(mtm);
@@ -317,7 +361,9 @@ impl MacStatusToast {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         window.setHasShadow(true);
         window.setIgnoresMouseEvents(true);
-        window.setLevel(1000);
+        // One level above capture overlay (1000) so non-blocking error toasts remain visible
+        // even during an active capture session without blocking input or appearing in captures.
+        window.setLevel(1001);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -374,7 +420,7 @@ impl MacStatusToast {
             tv.setTextColor(Some(&fg));
             let font = NSFont::systemFontOfSize(12.5);
             tv.setFont(Some(&font));
-            tv.setString(&NSString::from_str(message));
+            tv.setString(&NSString::from_str(&display_msg));
             view.addSubview(&tv);
         }
 
@@ -453,7 +499,9 @@ impl MacScrollFrameOverlay {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         window.setHasShadow(false);
         window.setIgnoresMouseEvents(true);
-        window.setLevel(1000);
+        // One level above capture overlay (1000) so non-blocking error toasts remain visible
+        // even during an active capture session without blocking input or appearing in captures.
+        window.setLevel(1001);
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::FullScreenAuxiliary
@@ -607,5 +655,29 @@ mod tests {
             Some(LogicalRect::new(-83., 37., 83., 63.))
         );
         assert_eq!(recording_frame_rect(display, None), Some(display));
+    }
+
+    #[test]
+    fn toast_layout_expands_for_long_messages_and_ellipsizes_overflow() {
+        let (short, sw, sh) = toast_layout_for_message("Saved");
+        assert_eq!(short, "Saved");
+        assert!((200.0..=560.0).contains(&sw));
+        assert!((sh - 36.0).abs() < f64::EPSILON);
+
+        let two_line = format!(
+            "Saved to /Users/example/Documents/Projects/{}",
+            "a".repeat(60)
+        );
+        let (mid, mw, mh) = toast_layout_for_message(&two_line);
+        assert_eq!(mid, two_line);
+        assert!((mw - 560.0).abs() < f64::EPSILON);
+        assert!((54.0..=72.0).contains(&mh));
+
+        let huge = "很长的自动保存错误路径提示信息".repeat(30);
+        let (clamped, cw, ch) = toast_layout_for_message(&huge);
+        assert!(clamped.ends_with('…'));
+        assert!(clamped.len() < huge.len());
+        assert!((cw - 560.0).abs() < f64::EPSILON);
+        assert!((ch - 72.0).abs() < f64::EPSILON);
     }
 }

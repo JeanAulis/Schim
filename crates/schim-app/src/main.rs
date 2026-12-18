@@ -45,7 +45,7 @@ use schim_pal::platform::{
     PlatformGlobalHotkeys, PlatformStatusBar, PlatformStatusToast, choose_directory_dialog,
     choose_save_file_dialog, configure_capture_overlay_window, default_capturer, default_clipboard,
     has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-    open_url_in_browser, release_free_heap_memory, show_warning_alert,
+    open_url_in_browser, release_free_heap_memory,
 };
 use schim_pal::{
     CaptureOptions, OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction,
@@ -949,7 +949,9 @@ impl SchimApp {
                     sw.refresh_auto_save_summary();
                     sw.set_status(msg, true);
                 } else {
-                    show_warning_alert(t.auto_save_alert_title, &msg);
+                    self.status_toast = PlatformStatusToast::show(&msg, true)
+                        .ok()
+                        .map(|toast| (toast, Instant::now() + Duration::from_secs(5)));
                 }
             }
             auto_save::AutoSaveEvent::Failed {
@@ -968,7 +970,9 @@ impl SchimApp {
                 if let Some(sw) = &mut self.settings_win {
                     sw.set_status(msg, true);
                 } else {
-                    show_warning_alert(t.auto_save_alert_title, &msg);
+                    self.status_toast = PlatformStatusToast::show(&msg, true)
+                        .ok()
+                        .map(|toast| (toast, Instant::now() + Duration::from_secs(5)));
                 }
             }
             auto_save::AutoSaveEvent::StartupCleanupDone {
