@@ -33,8 +33,9 @@ pub use updater::{
     fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable, schedule_relaunch_app,
 };
 pub use window::{
-    MacScrollFrameOverlay, RecordingFrame, appkit_view_and_window, choose_directory_dialog,
-    configure_capture_overlay_window, configure_pin_window, double_click_interval_secs,
-    focus_regular_window, open_file_in_default_app, open_url_in_browser,
-    place_and_configure_pin_window, set_window_top_left_frame,
+    MacScrollFrameOverlay, MacStatusToast, RecordingFrame, appkit_view_and_window,
+    choose_directory_dialog, choose_save_file_dialog, configure_capture_overlay_window,
+    configure_pin_window, double_click_interval_secs, focus_regular_window,
+    open_file_in_default_app, open_url_in_browser, place_and_configure_pin_window,
+    set_window_top_left_frame,
 };

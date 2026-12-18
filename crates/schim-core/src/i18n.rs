@@ -497,6 +497,8 @@ catalog! {
     tip_record_gif => { zh: "录制 GIF", en: "Record GIF" },
     tip_scroll_capture => { zh: "滚动长截图  {}", en: "Scrolling Capture  {}" },
     tip_save => { zh: "保存  {}", en: "Save  {}" },
+    tip_save_as => { zh: "另存为…  {}", en: "Save As…  {}" },
+    tip_save_as_no_key => { zh: "另存为…", en: "Save As…" },
     tip_confirm => { zh: "复制并完成  {}", en: "Copy and Finish  {}" },
     tip_cancel => { zh: "取消  {}", en: "Cancel  {}" },
     tip_copy => { zh: "复制  {}", en: "Copy  {}" },
@@ -519,8 +521,13 @@ catalog! {
     scroll_hud_hint => { zh: "请向下滚动选区内容…", en: "Scroll down inside frame…" },
     scroll_hud_nomatch => { zh: "滚动过快，请慢一点", en: "Too fast — scroll slower" },
     scroll_hud_save => { zh: "保存", en: "Save" },
+    scroll_hud_save_as => { zh: "另存为…", en: "Save As…" },
     scroll_hud_copy => { zh: "复制", en: "Copy" },
     scroll_hud_cancel => { zh: "取消", en: "Cancel" },
+
+    // ── Capture output status feedback ──────────────────────────────────────
+    capture_status_saved => { zh: "已保存至 {}", en: "Saved to {}" },
+    capture_status_save_failed => { zh: "保存失败：{}", en: "Save failed: {}" },
 }
 
 #[cfg(test)]

@@ -4,7 +4,10 @@
 //! language or shortcut change shows up on the next hover without any cache to reset.
 
 use schim_core::i18n::{self, Strings};
-use schim_core::{ColorRgba, FilterMode, PointF, RectF, ShortcutConfig, ToolKind};
+use schim_core::{
+    ColorRgba, FilterMode, HotkeyBinding, PointF, RectF, ShortcutConfig, ShortcutKey,
+    ShortcutModifiers, ToolKind,
+};
 use vello::Scene;
 use vello::kurbo::{Affine, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -24,6 +27,7 @@ pub enum ToolbarSurface {
 const UNDO: &str = "⌘Z";
 const REDO: &str = "⇧⌘Z";
 const SAVE: &str = "⌘S";
+const SAVE_AS: &str = "⇧⌘S";
 const COPY: &str = "⌘C";
 const ESCAPE: &str = "Esc";
 
@@ -87,6 +91,17 @@ pub fn toolbar_tooltip(
             }
             ToolbarSurface::Pin => with_key(t.tip_save, SAVE),
         },
+        ToolbarButtonKind::SaveAs => {
+            let save_as_binding =
+                HotkeyBinding::new(ShortcutModifiers::CMD_SHIFT, ShortcutKey::Char('S'));
+            if surface == ToolbarSurface::Capture
+                && shortcuts.capture_action_for(save_as_binding).is_some()
+            {
+                t.tip_save_as_no_key.to_owned()
+            } else {
+                with_key(t.tip_save_as, SAVE_AS)
+            }
+        }
         ToolbarButtonKind::Copy => match surface {
             ToolbarSurface::Capture => {
                 with_key(t.tip_confirm, &shortcuts.capture_copy.display_macos())
@@ -250,6 +265,7 @@ mod tests {
             ToolbarButtonKind::RecordMp4,
             ToolbarButtonKind::RecordGif,
             ToolbarButtonKind::Save,
+            ToolbarButtonKind::SaveAs,
             ToolbarButtonKind::Copy,
             ToolbarButtonKind::Cancel,
         ];
@@ -292,5 +308,20 @@ mod tests {
             )
             .is_none()
         );
+
+        // Save As omits the built-in ⇧⌘S hint if the user bound ⇧⌘S to another capture action.
+        let mut custom = ShortcutConfig::default();
+        custom
+            .try_set(
+                schim_core::ShortcutSlot::CaptureSave,
+                "Cmd+Shift+S".parse().unwrap(),
+            )
+            .unwrap();
+        set_locale(Locale::En);
+        assert_eq!(
+            toolbar_tooltip(ToolbarButtonKind::SaveAs, ToolbarSurface::Capture, &custom).as_deref(),
+            Some("Save As…")
+        );
+        set_locale(previous);
     }
 }

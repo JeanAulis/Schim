@@ -1,5 +1,8 @@
 //! Platform-independent settings categories, enum preferences, preset tables, and log entries.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::color::{ColorFormat, ColorRgba};
@@ -270,6 +273,58 @@ impl ScreenshotFormat {
             Self::Jpeg => "jpg",
         }
     }
+
+    /// File extensions accepted by native Save As panels for this format.
+    pub const fn allowed_extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Png => &["png"],
+            Self::Jpeg => &["jpg", "jpeg"],
+        }
+    }
+}
+
+/// Capture workflow kind used to build consistent default screenshot filenames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotSaveKind {
+    Standard,
+    Long,
+    Pin,
+}
+
+/// Builds the default screenshot filename following Schim's naming convention.
+pub fn default_screenshot_filename(
+    kind: ScreenshotSaveKind,
+    timestamp: u128,
+    format: ScreenshotFormat,
+) -> String {
+    let ext = format.extension();
+    match kind {
+        ScreenshotSaveKind::Standard => format!("Schim_{timestamp}.{ext}"),
+        ScreenshotSaveKind::Long => format!("Schim_long_{timestamp}.{ext}"),
+        ScreenshotSaveKind::Pin => format!("Schim_Pin_{timestamp}.{ext}"),
+    }
+}
+
+/// Ensures a Save As destination path carries a file extension, appending `format.extension()`
+/// when the user omitted one while preserving explicit extensions chosen in the save panel.
+pub fn ensure_screenshot_extension(path: &Path, format: ScreenshotFormat) -> PathBuf {
+    if path.extension().is_some_and(|e| !e.is_empty()) {
+        return path.to_path_buf();
+    }
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".");
+    os.push(format.extension());
+    PathBuf::from(os)
+}
+
+/// Writes encoded screenshot bytes to `path`, creating missing parent directories if needed.
+pub fn write_screenshot_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes)
 }
 
 /// Default JPEG quality (1–100) for saved screenshots.
@@ -402,3 +457,87 @@ pub const GIF_FPS_PRESETS: [u32; 3] = [10, 15, 20];
 
 pub const LOG_RETENTION_DAYS: [u32; 5] = [1, 3, 7, 14, 30];
 pub const LOG_MAX_KB_PRESETS: [u32; 4] = [256, 512, 1024, 2048];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_screenshot_filenames_follow_existing_naming_rules() {
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Standard,
+                1_700_000_000,
+                ScreenshotFormat::Png,
+            ),
+            "Schim_1700000000.png"
+        );
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Standard,
+                1_700_000_000,
+                ScreenshotFormat::Jpeg,
+            ),
+            "Schim_1700000000.jpg"
+        );
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Long,
+                1_700_000_000_123_456_789,
+                ScreenshotFormat::Png,
+            ),
+            "Schim_long_1700000000123456789.png"
+        );
+        assert_eq!(
+            default_screenshot_filename(
+                ScreenshotSaveKind::Pin,
+                1_700_000_000,
+                ScreenshotFormat::Jpeg,
+            ),
+            "Schim_Pin_1700000000.jpg"
+        );
+    }
+
+    #[test]
+    fn ensure_screenshot_extension_appends_only_when_missing() {
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/v1.0/my_shot"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/v1.0/my_shot.png")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/my_shot.jpg")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot.JPG"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/my_shot.JPG")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot.jpeg"), ScreenshotFormat::Jpeg),
+            PathBuf::from("/tmp/my_shot.jpeg")
+        );
+        assert_eq!(
+            ensure_screenshot_extension(Path::new("/tmp/my_shot.png"), ScreenshotFormat::Png),
+            PathBuf::from("/tmp/my_shot.png")
+        );
+    }
+
+    #[test]
+    fn write_screenshot_bytes_creates_parents_and_overwrites_target() {
+        let dir = std::env::temp_dir().join(format!(
+            "schim_save_as_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("shot.png");
+        write_screenshot_bytes(&path, b"first").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        write_screenshot_bytes(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        // Writing onto a directory path fails cleanly instead of panicking.
+        assert!(write_screenshot_bytes(&dir, b"fail").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

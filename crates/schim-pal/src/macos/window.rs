@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
+    NSApplication, NSBackingStoreType, NSColor, NSFont, NSModalResponseOK, NSOpenPanel,
+    NSSavePanel, NSTextView, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_foundation::{MainThreadMarker, NSString, NSURL};
+use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use schim_core::LogicalRect;
 
@@ -189,6 +190,170 @@ pub fn choose_directory_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
             .and_then(|url| url.path().map(|p| PathBuf::from(p.to_string())))
     } else {
         None
+    }
+}
+
+/// Displays a native macOS Save panel (`NSSavePanel`) pre-filled with `default_name` and
+/// optional `initial_dir` / `allowed_extensions`, returning the chosen destination path.
+pub fn choose_save_file_dialog(
+    initial_dir: Option<&Path>,
+    default_name: &str,
+    allowed_extensions: &[&str],
+) -> Option<PathBuf> {
+    let mtm = MainThreadMarker::new()?;
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+
+    let panel = NSSavePanel::savePanel(mtm);
+    panel.setCanCreateDirectories(true);
+    panel.setExtensionHidden(false);
+    panel.setCanSelectHiddenExtension(true);
+    panel.setNameFieldStringValue(&NSString::from_str(default_name));
+    // Above NSFloatingWindowLevel (3) used by the Settings window.
+    panel.setLevel(8);
+    if !allowed_extensions.is_empty() {
+        let exts: Vec<Retained<NSString>> = allowed_extensions
+            .iter()
+            .map(|ext| NSString::from_str(ext))
+            .collect();
+        let arr = NSArray::from_retained_slice(&exts);
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&arr));
+    }
+    if let Some(dir) = initial_dir
+        && dir.exists()
+    {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
+        panel.setDirectoryURL(Some(&url));
+    }
+
+    if panel.runModal() == NSModalResponseOK {
+        panel
+            .URL()
+            .and_then(|url| url.path().map(|p| PathBuf::from(p.to_string())))
+    } else {
+        None
+    }
+}
+
+/// Lightweight, zero-GPU-swapchain native status pill matching Schim's green (success) and
+/// red (error) status feedback palette. Click-through and excluded from screen capture.
+pub struct MacStatusToast {
+    window: Retained<NSWindow>,
+}
+
+impl MacStatusToast {
+    pub fn show(message: &str, is_error: bool) -> Result<Self, PalError> {
+        use objc2_app_kit::NSScreen;
+        use objc2_quartz_core::CALayer;
+
+        let mtm = MainThreadMarker::new().ok_or_else(|| {
+            PalError::WindowFailed("status toast must be created on main thread".into())
+        })?;
+
+        let est_chars = message.chars().count() as f64;
+        let width = (est_chars * 8.0 + 48.0).clamp(200.0, 560.0);
+        let height = 36.0;
+
+        let (x, ns_y) = NSScreen::mainScreen(mtm)
+            .or_else(|| NSScreen::screens(mtm).firstObject())
+            .map(|s| {
+                let vf = s.visibleFrame();
+                (
+                    vf.origin.x + (vf.size.width - width) * 0.5,
+                    vf.origin.y + 32.0,
+                )
+            })
+            .unwrap_or((120.0, 64.0));
+
+        let frame = CGRect::new(CGPoint::new(x, ns_y), CGSize::new(width, height));
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe {
+            window.setReleasedWhenClosed(false);
+        }
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(true);
+        window.setIgnoresMouseEvents(true);
+        window.setLevel(1000);
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary,
+        );
+        window.setSharingType(NSWindowSharingType::None);
+
+        let (accent_r, accent_g, accent_b) = if is_error {
+            (224.0 / 255.0, 108.0 / 255.0, 108.0 / 255.0)
+        } else {
+            (83.0 / 255.0, 208.0 / 255.0, 133.0 / 255.0)
+        };
+
+        if let Some(view) = window.contentView() {
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                layer.setCornerRadius(10.0);
+                layer.setMasksToBounds(true);
+                let bg = NSColor::colorWithSRGBRed_green_blue_alpha(
+                    24.0 / 255.0,
+                    24.0 / 255.0,
+                    27.0 / 255.0,
+                    0.94,
+                );
+                layer.setBackgroundColor(Some(&bg.CGColor()));
+                layer.setBorderWidth(1.0);
+                let border =
+                    NSColor::colorWithSRGBRed_green_blue_alpha(accent_r, accent_g, accent_b, 0.55);
+                layer.setBorderColor(Some(&border.CGColor()));
+
+                let dot = CALayer::layer();
+                dot.setFrame(CGRect::new(
+                    CGPoint::new(14.0, (height - 8.0) * 0.5),
+                    CGSize::new(8.0, 8.0),
+                ));
+                dot.setCornerRadius(4.0);
+                let dot_color =
+                    NSColor::colorWithSRGBRed_green_blue_alpha(accent_r, accent_g, accent_b, 1.0);
+                dot.setBackgroundColor(Some(&dot_color.CGColor()));
+                layer.addSublayer(&dot);
+            }
+
+            let text_rect = CGRect::new(
+                CGPoint::new(28.0, 6.0),
+                CGSize::new((width - 38.0).max(80.0), height - 12.0),
+            );
+            let tv = NSTextView::initWithFrame(NSTextView::alloc(mtm), text_rect);
+            tv.setEditable(false);
+            tv.setSelectable(false);
+            tv.setDrawsBackground(false);
+            tv.setBackgroundColor(&NSColor::clearColor());
+            tv.setRichText(false);
+            let fg = NSColor::colorWithSRGBRed_green_blue_alpha(accent_r, accent_g, accent_b, 1.0);
+            tv.setTextColor(Some(&fg));
+            let font = NSFont::systemFontOfSize(12.5);
+            tv.setFont(Some(&font));
+            tv.setString(&NSString::from_str(message));
+            view.addSubview(&tv);
+        }
+
+        window.orderFrontRegardless();
+        Ok(Self { window })
+    }
+}
+
+impl Drop for MacStatusToast {
+    fn drop(&mut self) {
+        self.window.orderOut(None);
+        self.window.close();
     }
 }
 

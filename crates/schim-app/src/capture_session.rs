@@ -9,9 +9,11 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use schim_core::{
     AnnotationNode, ClickButton, ClickTracker, ColorFormat, ColorRgba, ControlHandleKind,
     DOUBLE_CLICK_SLOP, FilterMode, HotkeyBinding, LogicalRect, MonitorInfo, MouseGesture, NodeId,
-    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions, ShortcutConfig,
-    ShortcutKey, ShortcutSlot, TextStyle, ToolKind, WindowRectInfo,
+    PhysicalRect, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions,
+    ScreenshotFormat, ScreenshotSaveKind, ShortcutConfig, ShortcutKey, ShortcutSlot, TextStyle,
+    ToolKind, WindowRectInfo,
     annotation::{drag_rect_handle, hit_test_rect_resize},
+    default_screenshot_filename,
 };
 use schim_pal::RecordingFormat;
 use schim_pal::platform::{default_clipboard, double_click_interval};
@@ -60,6 +62,12 @@ pub enum SessionAction {
         monitor: MonitorInfo,
         region_local: LogicalRect,
     },
+    SaveAs {
+        bytes: Vec<u8>,
+        default_name: String,
+        format: ScreenshotFormat,
+    },
+    SaveAsFailed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -1002,6 +1010,10 @@ impl CaptureSession {
                     self.copy_selection_to_clipboard(gpu, filters, text_engine);
                     return SessionAction::CloseAll;
                 }
+                // ⇧⌘S opens Save As… unless the user bound ⇧⌘S to another capture action above.
+                if cmd && shift && lower == "s" && self.selection_confirmed {
+                    return self.prepare_save_as(gpu, filters, text_engine);
+                }
                 if cmd && lower == "z" {
                     if shift {
                         self.doc.redo();
@@ -1061,6 +1073,7 @@ impl CaptureSession {
                 self.save_selection_to_disk(gpu, filters, text_engine);
                 SessionAction::CloseAll
             }
+            ToolbarButtonKind::SaveAs => self.prepare_save_as(gpu, filters, text_engine),
             ToolbarButtonKind::Copy => {
                 self.copy_selection_to_clipboard(gpu, filters, text_engine);
                 SessionAction::CloseAll
@@ -1268,8 +1281,12 @@ impl CaptureSession {
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let ext = self.screenshot_export.format.extension();
-                let out_path = self.save_dir.join(format!("Schim_{ts}.{ext}"));
+                let filename = default_screenshot_filename(
+                    ScreenshotSaveKind::Standard,
+                    u128::from(ts),
+                    self.screenshot_export.format,
+                );
+                let out_path = self.save_dir.join(filename);
                 if let Err(e) = fs::write(&out_path, &bytes) {
                     tracing::error!(error = %e, path = %out_path.display(), "save failed");
                 } else {
@@ -1282,6 +1299,46 @@ impl CaptureSession {
                 }
             }
             Err(e) => tracing::error!(error = %e, "offscreen screenshot export failed"),
+        }
+    }
+
+    fn prepare_save_as(
+        &mut self,
+        gpu: &GpuContext,
+        filters: &mut FilterPipelineCache,
+        text_engine: &mut TextEngine,
+    ) -> SessionAction {
+        if let Some(ime) = self.ime_edit.take() {
+            commit_ime_edit(ime, &mut self.doc);
+        }
+        match export_document_screenshot(
+            gpu,
+            filters,
+            text_engine,
+            &mut self.doc,
+            Some(&self.base_layer),
+            self.screenshot_export,
+        ) {
+            Ok(bytes) => {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let default_name = default_screenshot_filename(
+                    ScreenshotSaveKind::Standard,
+                    u128::from(ts),
+                    self.screenshot_export.format,
+                );
+                SessionAction::SaveAs {
+                    bytes,
+                    default_name,
+                    format: self.screenshot_export.format,
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "offscreen screenshot export failed for Save As");
+                SessionAction::SaveAsFailed(e.to_string())
+            }
         }
     }
 }

@@ -44,8 +44,9 @@ pub use settings::{
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference,
     JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, LOG_RETENTION_DAYS, LogEntry, LogLevel,
     MP4_FPS_PRESETS, OcrAccuracy, RecordingFormatPref, STROKE_WIDTH_PRESETS,
-    ScreenshotExportOptions, ScreenshotFormat, ScrollCaptureQuality, ScrollCaptureRateMode,
-    ScrollCaptureSpeed, SettingsCategory, ThemeMode,
+    ScreenshotExportOptions, ScreenshotFormat, ScreenshotSaveKind, ScrollCaptureQuality,
+    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ThemeMode,
+    default_screenshot_filename, ensure_screenshot_extension, write_screenshot_bytes,
 };
 pub use shortcut::{
     HotkeyBinding, MouseGesture, ShortcutConfig, ShortcutError, ShortcutKey, ShortcutModifiers,

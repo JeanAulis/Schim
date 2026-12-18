@@ -408,6 +408,7 @@ pub fn draw_recording_hud(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollHudButtonKind {
     Save,
+    SaveAs,
     Copy,
     Cancel,
 }
@@ -451,7 +452,7 @@ pub fn draw_scroll_capture_hud(
 
     let pad = 8.0;
     let header_h = 34.0;
-    let footer_h = 44.0;
+    let footer_h = 74.0;
     let preview_rect = RectF::new(
         pad,
         header_h,
@@ -555,20 +556,28 @@ pub fn draw_scroll_capture_hud(
 
     let mut buttons = Vec::new();
     let btn_h = 28.0;
-    let btn_y = vh - footer_h + (footer_h - btn_h) * 0.5;
     let gap = 6.0;
+    let top_row_y = vh - footer_h + (footer_h - (btn_h * 2.0 + gap)) * 0.5;
+    let bottom_row_y = top_row_y + btn_h + gap;
     let inner_w = vw - pad * 2.0;
-    let btn_w = ((inner_w - gap * 2.0) / 3.0).max(44.0);
+    let btn_w = ((inner_w - gap) / 2.0).max(52.0);
 
-    let save_rect = RectF::new(pad, btn_y, btn_w, btn_h);
-    let copy_rect = RectF::new(save_rect.right() + gap, btn_y, btn_w, btn_h);
-    let cancel_rect = RectF::new(copy_rect.right() + gap, btn_y, btn_w, btn_h);
+    let save_rect = RectF::new(pad, top_row_y, btn_w, btn_h);
+    let save_as_rect = RectF::new(save_rect.right() + gap, top_row_y, btn_w, btn_h);
+    let copy_rect = RectF::new(pad, bottom_row_y, btn_w, btn_h);
+    let cancel_rect = RectF::new(copy_rect.right() + gap, bottom_row_y, btn_w, btn_h);
 
     let specs = [
         (
             ScrollHudButtonKind::Save,
             save_rect,
             t.scroll_hud_save,
+            Color::from_rgba8(63, 63, 70, 235),
+        ),
+        (
+            ScrollHudButtonKind::SaveAs,
+            save_as_rect,
+            t.scroll_hud_save_as,
             Color::from_rgba8(63, 63, 70, 235),
         ),
         (
@@ -604,5 +613,50 @@ pub fn draw_scroll_capture_hud(
     ScrollHudLayout {
         buttons,
         preview_rect,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scroll_capture_hud_lays_out_and_hit_tests_save_save_as_copy_and_cancel() {
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let view = ScrollHudView {
+            viewport_logical: (224.0, 340.0),
+            scale_factor: 2.0,
+            stitched_width: 800,
+            stitched_height: 2400,
+            frame_count: 6,
+            preview_aspect: Some(0.5),
+            warning_too_fast: false,
+        };
+        let layout = draw_scroll_capture_hud(&mut scene, &view, &mut text_engine);
+        assert_eq!(layout.buttons.len(), 4);
+        for kind in [
+            ScrollHudButtonKind::Save,
+            ScrollHudButtonKind::SaveAs,
+            ScrollHudButtonKind::Copy,
+            ScrollHudButtonKind::Cancel,
+        ] {
+            let (_, rect) = layout
+                .buttons
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .unwrap_or_else(|| panic!("missing scroll HUD button {kind:?}"));
+            assert!(rect.x >= 0.0 && rect.right() <= 224.0);
+            assert!(rect.y >= layout.preview_rect.bottom() && rect.bottom() <= 340.0);
+            assert_eq!(layout.hit_test(rect.center()), Some(kind));
+        }
+        // Buttons must not overlap one another.
+        for (i, (_, a)) in layout.buttons.iter().enumerate() {
+            for (_, b) in &layout.buttons[i + 1..] {
+                let overlaps =
+                    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+                assert!(!overlaps, "scroll HUD buttons overlap: {a:?} vs {b:?}");
+            }
+        }
     }
 }

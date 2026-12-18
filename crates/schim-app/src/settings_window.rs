@@ -327,6 +327,14 @@ impl SettingsWindow {
         self.window.request_redraw();
     }
 
+    /// Shows a green saved confirmation in the Settings footer for 5 seconds.
+    pub fn set_saved_status(&mut self, msg: String) {
+        self.status_message = msg;
+        self.status_is_error = false;
+        self.saved_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+        self.window.request_redraw();
+    }
+
     pub fn sync_from_app(
         &mut self,
         config: AppConfig,
