@@ -148,7 +148,11 @@ mod tests {
 
         let types: Vec<String> = pb
             .types()
-            .map(|arr| arr.iter().map(|t| t.to_string()).collect())
+            .map(|arr| {
+                (0..arr.count())
+                    .map(|i| arr.objectAtIndex(i).to_string())
+                    .collect()
+            })
             .unwrap_or_default();
         assert!(
             types.iter().any(|t| t == "public.file-url"),
@@ -167,7 +171,7 @@ mod tests {
         assert!(write_file_url_to_pasteboard(&pb, &dir.join("missing.mp4")).is_err());
         assert!(write_file_url_to_pasteboard(&pb, Path::new("")).is_err());
 
-        pb.releaseGlobally();
+        pb.clearContents();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
