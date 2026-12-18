@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSModalResponseOK, NSOpenPanel, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
+    NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSColor, NSModalResponseOK,
+    NSOpenPanel, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowSharingType,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSString, NSURL};
@@ -190,6 +191,23 @@ pub fn choose_directory_dialog(initial_dir: Option<&Path>) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// Shows a native macOS warning alert on the main thread when a background operation fails
+/// and no Settings window is open to display the status banner.
+pub fn show_warning_alert(title: &str, message: &str) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+
+    let alert = NSAlert::new(mtm);
+    alert.setAlertStyle(NSAlertStyle::Warning);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    let _ = alert.runModal();
 }
 
 /// The user's double-click interval from System Settings (`NSEvent.doubleClickInterval`),

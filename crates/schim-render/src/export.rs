@@ -154,25 +154,49 @@ pub fn encode_screenshot(
     }
 }
 
+/// Streams `frame` directly to `writer` as either PNG or JPEG without allocating an intermediate
+/// encoded byte buffer.
+pub fn encode_screenshot_to_writer<W: Write>(
+    frame: &RgbaFrame,
+    options: ScreenshotExportOptions,
+    writer: W,
+) -> Result<(), RenderError> {
+    match options.format {
+        ScreenshotFormat::Png => encode_png_to_writer(frame, writer),
+        ScreenshotFormat::Jpeg => encode_jpeg_rgba_to_writer(
+            writer,
+            frame.width,
+            frame.height,
+            frame.scale_factor,
+            &frame.data,
+            options.jpeg_quality,
+        ),
+    }
+}
+
+/// Streams `frame` directly into `writer` as a Retina-aware PNG.
+pub fn encode_png_to_writer<W: Write>(frame: &RgbaFrame, writer: W) -> Result<(), RenderError> {
+    let mut encoder = png::Encoder::new(writer, frame.width, frame.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let ppm = ((72.0 * frame.scale_factor) / 0.0254).round().max(1.0) as u32;
+    encoder.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: ppm,
+        yppu: ppm,
+        unit: png::Unit::Meter,
+    }));
+    let mut png_writer = encoder
+        .write_header()
+        .map_err(|e| RenderError::Export(e.to_string()))?;
+    png_writer
+        .write_image_data(&frame.data)
+        .map_err(|e| RenderError::Export(e.to_string()))?;
+    Ok(())
+}
+
 pub fn encode_png(frame: &RgbaFrame) -> Result<Vec<u8>, RenderError> {
     let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, frame.width, frame.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let ppm = ((72.0 * frame.scale_factor) / 0.0254).round().max(1.0) as u32;
-        encoder.set_pixel_dims(Some(png::PixelDimensions {
-            xppu: ppm,
-            yppu: ppm,
-            unit: png::Unit::Meter,
-        }));
-        let mut writer = encoder
-            .write_header()
-            .map_err(|e| RenderError::Export(e.to_string()))?;
-        writer
-            .write_image_data(&frame.data)
-            .map_err(|e| RenderError::Export(e.to_string()))?;
-    }
+    encode_png_to_writer(frame, &mut out)?;
     Ok(out)
 }
 

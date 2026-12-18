@@ -182,6 +182,8 @@ pub fn choose_directory_dialog(_initial_dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+pub fn show_warning_alert(_title: &str, _message: &str) {}
+
 pub fn has_screen_capture_permission() -> bool {
     true
 }
