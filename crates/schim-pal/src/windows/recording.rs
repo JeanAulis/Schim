@@ -154,7 +154,32 @@ impl Drop for Runtime {
         }
     }
 }
-fn run(c: RecordingConfig, rx: Receiver<bool>, ready: Sender<()>) -> Outcome {
+fn run(mut c: RecordingConfig, rx: Receiver<bool>, ready: Sender<()>) -> Outcome {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let target = c.output_path.clone();
+    let dir = target.with_file_name(format!(
+        ".schim-record-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&dir).map_err(error)?;
+    let temp = dir.join(if c.format == RecordingFormat::Mp4 {
+        "capture.mp4"
+    } else {
+        "capture.gif"
+    });
+    c.output_path = temp.clone();
+    // Return from encode first so every encoder and file handle has been dropped.
+    let result = encode(c, rx, ready).and_then(|mut summary| {
+        std::fs::rename(&temp, &target).map_err(error)?;
+        summary.output_path = target;
+        Ok(summary)
+    });
+    let _ = std::fs::remove_file(temp);
+    let _ = std::fs::remove_dir(dir);
+    result
+}
+fn encode(c: RecordingConfig, rx: Receiver<bool>, ready: Sender<()>) -> Outcome {
     let b = area(c.display_id, c.region_logical)?;
     let size = ((b.right - b.left) as u32, (b.bottom - b.top) as u32);
     let (w, h) = if c.format == RecordingFormat::Mp4 {
