@@ -29,33 +29,34 @@ mod imp {
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
-    pub use crate::stubs::{
-        RecordingFrame, StubRegionCapturer as PlatformRegionCapturer,
-        StubScrollFrameOverlay as PlatformScrollFrameOverlay,
-        StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
-        configure_recording_done_hud, current_app_bundle_path, current_bundle_short_version,
-        download_file_with_progress, fetch_text_url, install_dmg_into_app_bundle,
-        install_optional_component, is_update_target_writable, open_url_in_browser,
-        probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
-        show_warning_alert,
-    };
     #[cfg(not(windows))]
     pub use crate::stubs::{
-        StubGlobalHotkeys as PlatformGlobalHotkeys, StubImeSession as PlatformImeSession,
-        StubPlatform as PlatformCapturer, StubPlatform as PlatformClipboard,
-        StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
-        StubStatusBar as PlatformStatusBar, configure_capture_overlay_window, focus_regular_window,
+        RecordingFrame, StubGlobalHotkeys as PlatformGlobalHotkeys,
+        StubImeSession as PlatformImeSession, StubPlatform as PlatformCapturer,
+        StubPlatform as PlatformClipboard, StubPlatform as PlatformOcr,
+        StubPlatform as PlatformRecorder, StubStatusBar as PlatformStatusBar,
+        configure_capture_overlay_window, configure_recording_done_hud, focus_regular_window,
         has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
         place_and_configure_pin_window,
     };
+    pub use crate::stubs::{
+        StubRegionCapturer as PlatformRegionCapturer,
+        StubScrollFrameOverlay as PlatformScrollFrameOverlay,
+        StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
+        current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
+        fetch_text_url, install_dmg_into_app_bundle, install_optional_component,
+        is_update_target_writable, open_url_in_browser, probe_optional_component,
+        schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
+    };
     #[cfg(windows)]
     pub use crate::windows::{
-        WindowsClipboard as PlatformClipboard, WindowsGlobalHotkeys as PlatformGlobalHotkeys,
-        WindowsImeSession as PlatformImeSession, WindowsMediaRecorder as PlatformRecorder,
-        WindowsOcrProvider as PlatformOcr, WindowsScreenCapturer as PlatformCapturer,
-        WindowsStatusBar as PlatformStatusBar, configure_capture_overlay_window,
-        focus_regular_window, has_screen_capture_permission, open_file_in_default_app,
-        open_screen_recording_settings, place_and_configure_pin_window,
+        RecordingFrame, WindowsClipboard as PlatformClipboard,
+        WindowsGlobalHotkeys as PlatformGlobalHotkeys, WindowsImeSession as PlatformImeSession,
+        WindowsMediaRecorder as PlatformRecorder, WindowsOcrProvider as PlatformOcr,
+        WindowsScreenCapturer as PlatformCapturer, WindowsStatusBar as PlatformStatusBar,
+        configure_capture_overlay_window, configure_recording_done_hud, focus_regular_window,
+        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
+        place_and_configure_pin_window,
     };
 }
 
@@ -226,6 +227,6 @@ pub fn local_timestamp_now() -> String {
     format!("{hh:02}:{mm:02}:{ss:02}")
 }
 
-#[cfg(all(test,not(windows)))]
-#[path="windows/recording_data.rs"]
+#[cfg(all(test, not(windows)))]
+#[path = "windows/recording_data.rs"]
 mod recording_data;

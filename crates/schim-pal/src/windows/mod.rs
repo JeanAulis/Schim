@@ -3,6 +3,8 @@
 mod capture;
 mod clipboard;
 mod recording_data;
+mod recording_frame;
+pub use recording_frame::{RecordingFrame, configure_recording_done_hud};
 mod hotkey;
 mod icon;
 mod ime;
