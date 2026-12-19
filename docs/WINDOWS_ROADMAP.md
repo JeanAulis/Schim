@@ -42,3 +42,7 @@ Apple Silicon macOS 上通过以下检查。交叉检查未链接或执行 Windo
 - `cargo check --workspace --all-targets --locked --target x86_64-pc-windows-msvc`，无警告。
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - `cargo test --workspace --locked -- --skip vision_ocr`，沙箱内显示器列表为空、NSPasteboard 返回 NULL，沙箱外复跑 181 通过、0 失败、1 忽略、1 过滤。包含组件模拟下载、几何、录制数据等测试。
+
+## Windows 设置与 OCR 语言
+
+设置页隐藏 Dock 和 Vision 精度选项，WinRT 不提供同等精度开关。默认优先使用系统用户语言，失败时尝试首个已安装的 OCR 语言。调用方明确指定语言列表时只按列表顺序尝试，全部不可用或系统无识别语言时提示打开 Windows 语言设置。单次识别使用一个引擎。

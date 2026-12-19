@@ -91,19 +91,20 @@ mod native {
                     "Invalid OCR frame {w}x{h}, maximum dimension {max}"
                 )));
             }
-            let engine = hints
-                .language_codes
-                .iter()
-                .find_map(|tag| {
-                    let lang = Language::CreateLanguage(&HSTRING::from(tag.as_str())).ok()?;
-                    OcrEngine::TryCreateFromLanguage(&lang).ok()
-                })
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    OcrEngine::TryCreateFromUserProfileLanguages()
-                        .or_else(|_| OcrEngine::TryCreateFromLanguage(&languages.GetAt(0)?))
-                })
-                .map_err(failed)?;
+            let engine = if hints.language_codes.is_empty() {
+                OcrEngine::TryCreateFromUserProfileLanguages()
+                    .or_else(|_| OcrEngine::TryCreateFromLanguage(&languages.GetAt(0)?))
+                    .map_err(failed)?
+            } else {
+                hints
+                    .language_codes
+                    .iter()
+                    .find_map(|tag| {
+                        let lang = Language::CreateLanguage(&HSTRING::from(tag.as_str())).ok()?;
+                        OcrEngine::TryCreateFromLanguage(&lang).ok()
+                    })
+                    .ok_or_else(|| PalError::OcrFailed(MISSING_PACK.into()))?
+            };
             recognize(&engine, frame).map_err(failed)
         }
     }

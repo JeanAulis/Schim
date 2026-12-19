@@ -855,7 +855,11 @@ fn draw_sidebar(
         None,
         ui_to_phys,
     );
-    let version_line = format!("macOS · v{}", view.app_version);
+    let version_line = format!(
+        "{} · v{}",
+        if cfg!(windows) { "Windows" } else { "macOS" },
+        view.app_version
+    );
     text_engine.draw_styled_text(
         scene,
         &version_line,
@@ -1196,6 +1200,7 @@ fn draw_general_tab(
             DropdownId::Language,
             DropdownId::Appearance,
             DropdownId::MenuClick,
+            #[cfg(not(windows))]
             DropdownId::DockVisibility,
             DropdownId::GpuPower,
         ],
@@ -1204,7 +1209,11 @@ fn draw_general_tab(
 
     let r1_h = measure_dropdown_row_h(text_engine, t.pref_language_desc, width, card1_dd_w);
     let r2_h = measure_dropdown_row_h(text_engine, t.pref_appearance_desc, width, card1_dd_w);
-    let r3_h = measure_dropdown_row_h(text_engine, t.pref_dock_desc, width, card1_dd_w);
+    let r3_h = if cfg!(windows) {
+        0.0
+    } else {
+        measure_dropdown_row_h(text_engine, t.pref_dock_desc, width, card1_dd_w)
+    };
     let click_h = measure_dropdown_row_h(text_engine, t.click_detail, width, card1_dd_w);
     let r4_h = measure_dropdown_row_h(text_engine, t.pref_gpu_desc, width, card1_dd_w);
 
@@ -1267,29 +1276,30 @@ fn draw_general_tab(
     ry += r2_h;
     draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
 
-    draw_dropdown_row(
-        scene,
-        text_engine,
-        view,
-        pal,
-        layout,
-        triggers,
-        ui_to_phys,
-        RectF::new(x, ry, width, r3_h),
-        card1_dd_w,
-        RowText {
-            title: t.pref_dock,
-            desc: t.pref_dock_desc,
-            restart_badge: true,
-            restart_pending: view.dock_restart_pending,
-        },
-        DropdownId::DockVisibility,
-        dock_label,
-        None,
-    );
-    ry += r3_h;
-    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
-
+    if !cfg!(windows) {
+        draw_dropdown_row(
+            scene,
+            text_engine,
+            view,
+            pal,
+            layout,
+            triggers,
+            ui_to_phys,
+            RectF::new(x, ry, width, r3_h),
+            card1_dd_w,
+            RowText {
+                title: t.pref_dock,
+                desc: t.pref_dock_desc,
+                restart_badge: true,
+                restart_pending: view.dock_restart_pending,
+            },
+            DropdownId::DockVisibility,
+            dock_label,
+            None,
+        );
+        ry += r3_h;
+        draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    }
     draw_dropdown_row(
         scene,
         text_engine,
@@ -2309,11 +2319,19 @@ fn draw_capture_tab(
     let ocr_lbl = ocr_accuracy_label(view.values.ocr_accuracy);
     let card2_dd_w = card_dropdown_width(
         text_engine,
-        &[DropdownId::ColorFormat, DropdownId::OcrAccuracy],
+        &[
+            DropdownId::ColorFormat,
+            #[cfg(not(windows))]
+            DropdownId::OcrAccuracy,
+        ],
         &view.values,
     );
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_color_format_desc, width, card2_dd_w);
-    let r4_h = measure_dropdown_row_h(text_engine, t.pref_ocr_accuracy_desc, width, card2_dd_w);
+    let r4_h = if cfg!(windows) {
+        0.0
+    } else {
+        measure_dropdown_row_h(text_engine, t.pref_ocr_accuracy_desc, width, card2_dd_w)
+    };
 
     let card2_y = draw_section_card(
         scene,
@@ -2347,29 +2365,30 @@ fn draw_capture_tab(
         fmt_lbl,
         None,
     );
-    draw_row_sep(scene, pal, ui_to_phys, x, card2_y + r3_h, width);
+    if !cfg!(windows) {
+        draw_row_sep(scene, pal, ui_to_phys, x, card2_y + r3_h, width);
 
-    draw_dropdown_row(
-        scene,
-        text_engine,
-        view,
-        pal,
-        layout,
-        triggers,
-        ui_to_phys,
-        RectF::new(x, card2_y + r3_h, width, r4_h),
-        card2_dd_w,
-        RowText {
-            title: t.pref_ocr_accuracy,
-            desc: t.pref_ocr_accuracy_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        DropdownId::OcrAccuracy,
-        ocr_lbl,
-        None,
-    );
-
+        draw_dropdown_row(
+            scene,
+            text_engine,
+            view,
+            pal,
+            layout,
+            triggers,
+            ui_to_phys,
+            RectF::new(x, card2_y + r3_h, width, r4_h),
+            card2_dd_w,
+            RowText {
+                title: t.pref_ocr_accuracy,
+                desc: t.pref_ocr_accuracy_desc,
+                restart_badge: false,
+                restart_pending: false,
+            },
+            DropdownId::OcrAccuracy,
+            ocr_lbl,
+            None,
+        );
+    }
     y = card2_y + r3_h + r4_h + SECTION_GAP;
 
     let scroll_mode_lbl = scroll_rate_mode_label(view.values.scroll_capture_rate_mode);

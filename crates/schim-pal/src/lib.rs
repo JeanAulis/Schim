@@ -149,6 +149,9 @@ pub struct OcrHints {
 impl Default for OcrHints {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            language_codes: Vec::new(),
+            #[cfg(not(windows))]
             language_codes: vec!["zh-Hans".into(), "zh-Hant".into(), "en-US".into()],
             accurate: true,
         }

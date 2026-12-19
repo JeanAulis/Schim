@@ -143,9 +143,9 @@ pub fn show_optional_component_prompt(
 #[cfg(windows)]
 pub fn prompt_ocr_language() -> Result<(), PalError> {
     let message = if i18n::locale() == i18n::Locale::ZhHans {
-        "尚未安装 Windows OCR 语言包。是否打开语言设置？请在所需语言的语言选项中安装基本键入和文字识别功能，然后重试。"
+        "未找到适用的 Windows OCR 语言包。是否打开语言设置？请在所需语言的语言选项中安装基本键入和文字识别功能，然后重试。"
     } else {
-        "No Windows OCR language pack is installed. Open Language settings? Install Basic typing and OCR in your language options, then retry."
+        "No matching Windows OCR language pack is installed. Open Language settings? Install Basic typing and OCR in your language options, then retry."
     };
     if dialog("Schim OCR", message, MB_YESNO | MB_DEFBUTTON2)? == IDYES {
         let uri = windows_sys::w!("ms-settings:regionlanguage");
