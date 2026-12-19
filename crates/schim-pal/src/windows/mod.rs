@@ -2,6 +2,7 @@
 
 mod capture;
 mod clipboard;
+pub mod dialogs;
 mod hotkey;
 mod icon;
 mod ime;

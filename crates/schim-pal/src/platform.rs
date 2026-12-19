@@ -31,13 +31,10 @@ mod imp {
 mod imp {
     pub use crate::stubs::{
         RecordingFrame, StubRegionCapturer as PlatformRegionCapturer,
-        StubScrollFrameOverlay as PlatformScrollFrameOverlay,
-        StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
-        configure_recording_done_hud, current_app_bundle_path, current_bundle_short_version,
-        download_file_with_progress, fetch_text_url, install_dmg_into_app_bundle,
-        install_optional_component, is_update_target_writable, open_url_in_browser,
-        probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
-        show_warning_alert,
+        StubScrollFrameOverlay as PlatformScrollFrameOverlay, configure_recording_done_hud,
+        current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
+        fetch_text_url, install_dmg_into_app_bundle, install_optional_component,
+        is_update_target_writable, probe_optional_component, schedule_relaunch_app,
     };
     #[cfg(not(windows))]
     pub use crate::stubs::{
@@ -47,6 +44,17 @@ mod imp {
         StubStatusBar as PlatformStatusBar, configure_capture_overlay_window, focus_regular_window,
         has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
         place_and_configure_pin_window,
+    };
+    #[cfg(not(windows))]
+    pub use crate::stubs::{
+        StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
+        open_url_in_browser, show_optional_component_prompt, show_warning_alert,
+    };
+    #[cfg(windows)]
+    pub use crate::windows::dialogs::{
+        PlatformStatusToast, choose_directory_dialog, choose_open_file_dialog,
+        choose_save_file_dialog, open_url_in_browser, show_optional_component_prompt,
+        show_warning_alert,
     };
     #[cfg(windows)]
     pub use crate::windows::{
@@ -111,6 +119,17 @@ pub fn preferred_languages() -> Vec<String> {
             return langs;
         }
     }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::*;
+        for lang in unsafe { [GetUserDefaultUILanguage(), GetSystemDefaultUILanguage()] } {
+            let mut buf = [0u16; 85];
+            let n = unsafe { LCIDToLocaleName(lang.into(), buf.as_mut_ptr(), 85, 0) };
+            if n > 1 {
+                return vec![String::from_utf16_lossy(&buf[..n as usize - 1])];
+            }
+        }
+    }
     // POSIX precedence.
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
@@ -127,6 +146,13 @@ pub fn double_click_interval() -> std::time::Duration {
         let secs = crate::macos::double_click_interval_secs();
         if secs.is_finite() && secs > 0.0 {
             return std::time::Duration::from_secs_f64(secs.clamp(0.15, 2.0));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let ms = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDoubleClickTime() };
+        if ms > 0 {
+            return std::time::Duration::from_millis(ms.clamp(150, 2000).into());
         }
     }
     schim_core::DEFAULT_DOUBLE_CLICK_INTERVAL
@@ -220,6 +246,17 @@ pub fn local_timestamp_now() -> String {
         }
     }
 
+    #[cfg(windows)]
+    {
+        let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+        if t.wYear > 0 {
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+            );
+        }
+    }
     let hh = (secs / 3600) % 24;
     let mm = (secs / 60) % 60;
     let ss = secs % 60;
