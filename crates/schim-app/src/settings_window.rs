@@ -1478,6 +1478,14 @@ fn format_candidate_preview(entries: &[AutoSaveEntry]) -> String {
     lines
 }
 
+pub fn primary_modifier(modifiers: ModifiersState) -> bool {
+    if cfg!(windows) {
+        modifiers.control_key()
+    } else {
+        modifiers.super_key()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1676,13 +1684,5 @@ mod tests {
         assert!(line.contains('…'));
         assert!(line.ends_with(".png"));
         assert!(line.chars().count() <= 48);
-    }
-}
-
-pub fn primary_modifier(modifiers: ModifiersState) -> bool {
-    if cfg!(windows) {
-        modifiers.control_key()
-    } else {
-        modifiers.super_key()
     }
 }
