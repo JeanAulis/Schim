@@ -225,6 +225,36 @@ enum AppUserEvent {
     AutoSaveFinished(Box<auto_save::AutoSaveEvent>),
 }
 
+#[cfg(any(windows, test))]
+fn acquire_instance<T>(
+    mut retries: u32,
+    mut open: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    loop {
+        match open() {
+            Err(e) if retries > 0 && e.raw_os_error() == Some(32) => {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+#[test]
+fn restart_waits_only_for_sharing_violation() {
+    let mut attempts = 0;
+    acquire_instance(1, || {
+        attempts += 1;
+        if attempts == 1 {
+            Err(std::io::Error::from_raw_os_error(32))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert!(acquire_instance::<()>(0, || Err(std::io::Error::from_raw_os_error(32))).is_err());
+}
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
@@ -246,16 +276,19 @@ fn main() -> ExitCode {
     let _instance = {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = schim_pal::paths::default_log_dir();
+        let restart = args.iter().any(|arg| arg == "--restart");
         match std::fs::create_dir_all(&dir).and_then(|_| {
-            std::fs::File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .share_mode(0)
-                .open(dir.join("instance.lock"))
+            acquire_instance(if restart { 200 } else { 0 }, || {
+                std::fs::File::options()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .share_mode(0)
+                    .open(dir.join("instance.lock"))
+            })
         }) {
             Ok(lock) => lock,
-            Err(e) if e.raw_os_error() == Some(32) => return ExitCode::SUCCESS,
+            Err(e) if !restart && e.raw_os_error() == Some(32) => return ExitCode::SUCCESS,
             Err(e) => {
                 schim_pal::platform::show_warning_alert("Schim", &e.to_string());
                 return ExitCode::FAILURE;
@@ -1073,8 +1106,12 @@ impl SchimApp {
             return;
         };
         if let Shutdown::Restart = action {
-            let result = std::env::current_exe()
-                .and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn());
+            let result = std::env::current_exe().and_then(|exe| {
+                let mut command = std::process::Command::new(exe);
+                #[cfg(windows)]
+                command.arg("--restart");
+                command.arg("--settings").spawn()
+            });
             if let Err(e) = result {
                 tracing::error!(error = %e, "could not restart Schim");
                 return;
