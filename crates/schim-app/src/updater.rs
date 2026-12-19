@@ -315,6 +315,9 @@ where
     let t = i18n::t();
 
     let Some(target_app) = current_app_bundle_path() else {
+        #[cfg(windows)]
+        return Err(std::io::Error::last_os_error().to_string());
+        #[cfg(not(windows))]
         return Err(t.update_err_not_app_bundle.to_string());
     };
     if !is_update_target_writable(&target_app) {
@@ -323,10 +326,12 @@ where
 
     let (Some(dmg_name), Some(dmg_url)) = (&update.dmg_name, &update.dmg_url) else {
         #[cfg(windows)]
-        return Err(format!(
-            "Missing Schim-windows-{}.exe",
-            std::env::consts::ARCH
-        ));
+        let asset = format!("Schim-windows-{}.exe", std::env::consts::ARCH);
+        #[cfg(windows)]
+        return Err(match i18n::locale() {
+            Locale::ZhHans => format!("未找到 {asset}"),
+            Locale::En => format!("Missing {asset}"),
+        });
         #[cfg(not(windows))]
         return Err(t.update_err_no_dmg.to_string());
     };

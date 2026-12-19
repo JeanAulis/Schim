@@ -113,6 +113,8 @@ $new=Get-AuthenticodeSignature -LiteralPath $env:S_NEW
 if($old.Status -ne 'Valid' -or $new.Status -ne 'Valid' -or $old.SignerCertificate.Thumbprint -ne $new.SignerCertificate.Thumbprint){throw 'Invalid Schim signature'}
 if((Get-FileHash -LiteralPath $env:S_NEW -Algorithm SHA256).Hash -ne $env:S_HASH){throw 'Checksum mismatch'}
 "#;
+// Preserve the digest approved by the update coordinator across the UI handoff.
+static APPROVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 fn staged(target: &Path) -> PathBuf {
     target.with_extension(format!("{}.next.exe", std::process::id()))
 }
@@ -131,6 +133,9 @@ pub fn stage_executable(src: &Path, target: &Path, hash: &str) -> Result<(), Pal
         if !out.status.success() {
             return Err(fail(String::from_utf8_lossy(&out.stderr)));
         }
+        *APPROVED
+            .lock()
+            .map_err(|_| fail("Update lock unavailable"))? = Some(hash.to_owned());
         Ok(())
     })();
     if result.is_err() {
@@ -140,7 +145,11 @@ pub fn stage_executable(src: &Path, target: &Path, hash: &str) -> Result<(), Pal
 }
 pub fn schedule_relaunch_app(target: &Path) -> Result<(), PalError> {
     let next = staged(target);
-    let hash = schim_core::sha256_file(&next).map_err(fail)?;
+    let hash = APPROVED
+        .lock()
+        .map_err(|_| fail("Update lock unavailable"))?
+        .take()
+        .ok_or_else(|| fail("No verified update"))?;
     let script = format!(
         "{}\n{}\n{}",
         r#"
@@ -155,7 +164,8 @@ try {
 $p=Start-Process -FilePath $env:S_TARGET -PassThru
 if($p.WaitForExit(3000)){throw 'Schim exited at startup'}
 } catch {
-[IO.File]::Replace($backup,$env:S_TARGET,$null)
+[IO.File]::Replace($backup,$env:S_TARGET,$env:S_NEW)
+Remove-Item -LiteralPath $env:S_NEW -ErrorAction SilentlyContinue
 throw
 }
 Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
