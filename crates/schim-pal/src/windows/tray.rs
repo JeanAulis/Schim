@@ -137,7 +137,7 @@ fn select_action(hwnd: HWND, shortcuts: &ShortcutConfig, state: &State) -> Optio
         (
             state.version.as_deref().map_or_else(
                 || t.tray_check_updates.to_string(),
-                |v| i18n::fill(t.tray_update_available, &[v]),
+                |v| i18n::fill(t.tray_update_available, &[&v]),
             ),
             CheckForUpdates,
         ),
