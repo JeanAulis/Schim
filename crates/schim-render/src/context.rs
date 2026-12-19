@@ -271,6 +271,8 @@ impl GpuContext {
             label: Some("schim-gpu-device"),
             required_features: features & maybe,
             required_limits: wgpu::Limits::default(),
+            #[cfg(target_os = "windows")]
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .map_err(|e| RenderError::GpuInit(format!("request_device failed: {e}")))?;

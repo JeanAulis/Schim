@@ -1,5 +1,5 @@
 //! Platform Abstraction Layer (PAL) defining cross-platform OS contracts
-//! and native macOS implementations (other targets fall back to stubs).
+//! and native macOS and Windows implementations (other targets fall back to stubs).
 
 pub mod paths;
 pub mod platform;
@@ -7,6 +7,8 @@ pub mod stubs;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,6 +73,8 @@ impl CaptureTrace {
 pub struct CapturePreview {
     pub display: DisplayId,
     pub callback_us: u64,
+    #[cfg(windows)]
+    pub frame: Arc<RgbaFrame>,
     #[cfg(target_os = "macos")]
     pub image: objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>,
 }
@@ -145,6 +149,9 @@ pub struct OcrHints {
 impl Default for OcrHints {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            language_codes: Vec::new(),
+            #[cfg(not(windows))]
             language_codes: vec!["zh-Hans".into(), "zh-Hant".into(), "en-US".into()],
             accurate: true,
         }

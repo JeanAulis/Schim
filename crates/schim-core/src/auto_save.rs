@@ -407,7 +407,7 @@ pub fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
     if na == nb {
         return true;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if let (Some(sa), Some(sb)) = (na.to_str(), nb.to_str()) {
             return sa.eq_ignore_ascii_case(sb);

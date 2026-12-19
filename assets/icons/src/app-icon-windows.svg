@@ -1,0 +1,18 @@
+<!-- Schim app icon for Windows (.exe / taskbar / title bar). Same mark as app-icon.svg, but the
+     plate fills the canvas the way Windows icons do, and there is no drop shadow so small
+     sizes stay crisp. 1024 canvas; glyph on the 24 grid, centre (13,13) -> (512,512). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F8F6F2"/>
+      <stop offset="1" stop-color="#ECE9E2"/>
+    </linearGradient>
+  </defs>
+  <rect x="40" y="40" width="944" height="944" rx="200" fill="url(#paper)"/>
+  <rect x="44" y="44" width="936" height="936" rx="196" fill="none" stroke="#000" stroke-opacity="0.14" stroke-width="8"/>
+  <g transform="translate(122 122) scale(30)" fill="none" stroke-linecap="round">
+    <path d="M14.5 4 H15 A2 2 0 0 1 17 6 V9.5 M4 14.5 V15 A2 2 0 0 0 6 17 H9.5" stroke="#2B2A2E" stroke-opacity="0.32" stroke-width="1.7"/>
+    <path d="M4 11.5 V6 A2 2 0 0 1 6 4 H11.5" stroke="#2B2A2E" stroke-width="1.95"/>
+    <path d="M17 12 V15.2 M17 18.8 V22 M12 17 H15.2 M18.8 17 H22" stroke="#E8664A" stroke-width="1.95"/>
+  </g>
+</svg>

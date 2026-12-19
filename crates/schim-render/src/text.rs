@@ -12,7 +12,7 @@ use vello::{Glyph, Scene};
 
 /// Ordered fallback stack ensuring CJK, Latin, UI geometric symbols (`✕`, `■`),
 /// and Apple shortcut symbols (`⌘`, `⇧`, `⌥`, `⌃`) resolve to outline vector glyphs.
-const UI_FONT_STACK: &str = "PingFang SC, Hiragino Sans GB, STHeiti, Helvetica Neue, Lucida Grande, Menlo, Apple Symbols, Noto Sans CJK SC, sans-serif";
+const UI_FONT_STACK: &str = "PingFang SC, Hiragino Sans GB, STHeiti, Helvetica Neue, Lucida Grande, Menlo, Apple Symbols, Segoe UI, Microsoft YaHei, Segoe UI Symbol, Noto Sans CJK SC, sans-serif";
 
 /// Monospace-first fallback stack for aligned diagnostic logs and keycap labels.
 const MONO_FONT_STACK: &str =

@@ -1,4 +1,4 @@
-//! Clean platform stubs for Linux / fallback platforms (`#[cfg(not(target_os = "macos"))]`).
+//! Fallback providers for unsupported targets and individual Windows capabilities.
 
 use std::path::{Path, PathBuf};
 

@@ -303,7 +303,11 @@ impl ScrollCaptureSession {
                 .map_err(|e| format!("failed to create scroll HUD window: {e}"))?,
         );
         let hud_rect = LogicalRect::new(hud_x, hud_y, hud_w, hud_h);
-        let _ = configure_capture_overlay_window(&*window, Some(hud_rect));
+        let placement = configure_capture_overlay_window(&*window, Some(hud_rect));
+        #[cfg(windows)]
+        placement.map_err(|e| format!("failed to place scroll HUD: {e}"))?;
+        #[cfg(not(windows))]
+        let _ = placement;
 
         let phys = window.inner_size();
         let win_surface = gpu
@@ -514,7 +518,7 @@ impl ScrollCaptureSession {
             Key::Named(NamedKey::Escape) => ScrollHudOutcome::Cancel,
             Key::Named(NamedKey::Enter) => ScrollHudOutcome::FinishCopy,
             Key::Character(ch)
-                if self.modifiers.super_key()
+                if crate::settings_window::primary_modifier(self.modifiers)
                     && self.modifiers.shift_key()
                     && ch.eq_ignore_ascii_case("s") =>
             {
@@ -949,6 +953,32 @@ fn write_stitcher_to_jpeg_with_limit<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_scale_scroll_exports_overlap_once() {
+        let mut stitcher = ScrollStitcher::new(240, 1.5).unwrap();
+        let mut seed = 23_u32;
+        let page: Vec<u8> = (0..240 * 390)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let v = (seed >> 24) as u8;
+                [v, v, v, 255]
+            })
+            .collect();
+        for offset in [0, 0, 90] {
+            let data = page[offset * 960..(offset + 300) * 960].to_vec();
+            stitcher
+                .push_frame(schim_core::RgbaFrame::new(240, 300, 1.5, data).unwrap())
+                .unwrap();
+        }
+        let mut png = Vec::new();
+        stream_stitcher_to_png(&stitcher, ScrollCaptureQuality::Original, &mut png).unwrap();
+        let mut reader = png::Decoder::new(io::Cursor::new(png)).read_info().unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded.len(), page.len());
+        assert!(decoded == page);
+    }
 
     #[test]
     fn finished_png_contains_all_rows_and_the_end_chunk() {

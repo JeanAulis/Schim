@@ -29,35 +29,69 @@ mod imp {
 
 #[cfg(not(target_os = "macos"))]
 mod imp {
+    #[cfg(not(windows))]
     pub use crate::stubs::{
         RecordingFrame, StubGlobalHotkeys as PlatformGlobalHotkeys,
         StubImeSession as PlatformImeSession, StubPlatform as PlatformCapturer,
         StubPlatform as PlatformClipboard, StubPlatform as PlatformOcr,
         StubPlatform as PlatformRecorder, StubRegionCapturer as PlatformRegionCapturer,
         StubScrollFrameOverlay as PlatformScrollFrameOverlay, StubStatusBar as PlatformStatusBar,
+        configure_capture_overlay_window, configure_recording_done_hud, focus_regular_window,
+        has_screen_capture_permission, install_optional_component, open_file_in_default_app,
+        open_screen_recording_settings, place_and_configure_pin_window, probe_optional_component,
+        show_optional_component_prompt,
+    };
+    #[cfg(not(windows))]
+    pub use crate::stubs::{
         StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
-        configure_capture_overlay_window, configure_recording_done_hud, current_app_bundle_path,
-        current_bundle_short_version, download_file_with_progress, fetch_text_url,
-        focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
-        install_optional_component, is_update_target_writable, open_file_in_default_app,
-        open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
-        probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
-        show_warning_alert,
+        open_url_in_browser, show_warning_alert,
+    };
+    #[cfg(not(windows))]
+    pub use crate::stubs::{
+        current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
+        fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable,
+        schedule_relaunch_app,
+    };
+    #[cfg(windows)]
+    pub use crate::windows::dialogs::{
+        PlatformStatusToast, choose_directory_dialog, choose_open_file_dialog,
+        choose_save_file_dialog, open_url_in_browser, show_warning_alert,
+    };
+    #[cfg(windows)]
+    pub use crate::windows::update::{
+        current_app_bundle_path, download_file_with_progress, fetch_text_url,
+        is_update_target_writable, schedule_relaunch_app,
+    };
+    #[cfg(windows)]
+    pub use crate::windows::{
+        RecordingFrame, WindowsClipboard as PlatformClipboard,
+        WindowsGlobalHotkeys as PlatformGlobalHotkeys, WindowsImeSession as PlatformImeSession,
+        WindowsMediaRecorder as PlatformRecorder, WindowsOcrProvider as PlatformOcr,
+        WindowsRegionCapturer as PlatformRegionCapturer, WindowsScreenCapturer as PlatformCapturer,
+        WindowsScrollFrameOverlay as PlatformScrollFrameOverlay,
+        WindowsStatusBar as PlatformStatusBar, configure_capture_overlay_window,
+        configure_recording_done_hud, current_bundle_short_version, focus_regular_window,
+        has_screen_capture_permission, install_optional_component, open_file_in_default_app,
+        open_screen_recording_settings, place_and_configure_pin_window, probe_optional_component,
+        show_optional_component_prompt,
     };
 }
 
 #[cfg(target_os = "macos")]
 pub use crate::macos::window::{FreezeLayer, pointer_display, show_capture_input_window};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub use crate::windows::{FreezeLayer, pointer_display};
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn pointer_display(_: &schim_core::MonitorTopology) -> Option<DisplayId> {
     None
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct FreezeLayer;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl FreezeLayer {
     pub fn show(
         _: &impl raw_window_handle::HasWindowHandle,
@@ -75,17 +109,20 @@ pub fn show_capture_input_window(
     configure_capture_overlay_window(window, Some(rect)).map(|_| 0)
 }
 
+#[cfg(windows)]
+pub use imp::choose_open_file_dialog;
+#[cfg(not(windows))]
+pub use imp::install_dmg_into_app_bundle;
 pub use imp::{
     PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
     PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,
     PlatformStatusToast, RecordingFrame, choose_directory_dialog, choose_save_file_dialog,
     configure_capture_overlay_window, configure_recording_done_hud, current_app_bundle_path,
     current_bundle_short_version, download_file_with_progress, fetch_text_url,
-    focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
-    install_optional_component, is_update_target_writable, open_file_in_default_app,
-    open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
-    probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
-    show_warning_alert,
+    focus_regular_window, has_screen_capture_permission, install_optional_component,
+    is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
+    open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
+    schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX
@@ -96,6 +133,21 @@ pub fn preferred_languages() -> Vec<String> {
         let langs = crate::macos::preferred_languages();
         if !langs.is_empty() {
             return langs;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::*;
+        let mut tags = Vec::new();
+        for lang in unsafe { [GetUserDefaultUILanguage(), GetSystemDefaultUILanguage()] } {
+            let mut buf = [0u16; 85];
+            let n = unsafe { LCIDToLocaleName(lang.into(), buf.as_mut_ptr(), 85, 0) };
+            if n > 1 {
+                tags.push(String::from_utf16_lossy(&buf[..n as usize - 1]));
+            }
+        }
+        if !tags.is_empty() {
+            return tags;
         }
     }
     // POSIX precedence.
@@ -114,6 +166,13 @@ pub fn double_click_interval() -> std::time::Duration {
         let secs = crate::macos::double_click_interval_secs();
         if secs.is_finite() && secs > 0.0 {
             return std::time::Duration::from_secs_f64(secs.clamp(0.15, 2.0));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        if ms > 0 {
+            return std::time::Duration::from_millis(ms.clamp(150, 2000).into());
         }
     }
     schim_core::DEFAULT_DOUBLE_CLICK_INTERVAL
@@ -207,8 +266,95 @@ pub fn local_timestamp_now() -> String {
         }
     }
 
+    #[cfg(windows)]
+    {
+        let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+        if t.wYear > 0 {
+            return format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+            );
+        }
+    }
     let hh = (secs / 3600) % 24;
     let mm = (secs / 60) % 60;
     let ss = secs % 60;
     format!("{hh:02}:{mm:02}:{ss:02}")
+}
+
+// Windows logical coordinates scale only within a monitor. Round both
+// endpoints independently so adjacent selections share a pixel boundary.
+#[cfg(any(windows, test))]
+pub(crate) fn region_pixels(
+    origin: (i32, i32),
+    size: schim_core::PhysicalSize,
+    scale: f64,
+    r: LogicalRect,
+) -> Option<[i32; 4]> {
+    if ![r.x, r.y, r.right(), r.bottom(), scale]
+        .into_iter()
+        .all(f64::is_finite)
+        || scale <= 0.0
+    {
+        return None;
+    }
+    let edge = |v: f64, limit: u32| (v * scale).round().clamp(0., limit.into()) as i32;
+    let (l, t, r, b) = (
+        edge(r.x, size.width),
+        edge(r.y, size.height),
+        edge(r.right(), size.width),
+        edge(r.bottom(), size.height),
+    );
+    if l >= r || t >= b {
+        return None;
+    }
+    Some([
+        origin.0.checked_add(l)?,
+        origin.1.checked_add(t)?,
+        origin.0.checked_add(r)?,
+        origin.1.checked_add(b)?,
+    ])
+}
+
+#[cfg(test)]
+#[test]
+fn region_clips_before_translating_negative_monitor_origin() {
+    let pixels = |r| {
+        region_pixels(
+            (-1920, -120),
+            schim_core::PhysicalSize::new(1920, 1080),
+            1.5,
+            r,
+        )
+    };
+    assert_eq!(
+        pixels(LogicalRect::new(-10., 1., 1300., 900.)),
+        Some([-1920, -118, 0, 960])
+    );
+    assert_eq!(
+        pixels(LogicalRect::new(1., 0., 1., 10.)),
+        Some([-1918, -120, -1917, -105])
+    );
+    assert_eq!(pixels(LogicalRect::new(1280., 0., 10., 10.)), None);
+    assert_eq!(pixels(LogicalRect::new(f64::NAN, 0., 10., 10.)), None);
+}
+#[cfg(all(test, not(windows)))]
+#[path = "windows/recording_data.rs"]
+mod recording_data;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/ocr.rs"]
+mod windows_ocr_tests;
+
+#[cfg(all(test, not(windows)))]
+#[path = "windows/components.rs"]
+mod windows_component_tests;
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn desktop_language_and_clock() {
+    let stamp = local_timestamp_now();
+    assert_eq!(stamp.len(), 19);
+    assert_eq!(&stamp[10..11], " ");
+    assert!(!preferred_languages().is_empty());
+    assert!((150..=2000).contains(&double_click_interval().as_millis()));
 }

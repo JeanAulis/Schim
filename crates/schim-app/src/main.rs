@@ -10,7 +10,17 @@ mod hover_tooltip;
 mod large_alloc;
 mod logging;
 mod ocr_job;
+#[cfg(target_os = "macos")]
 mod ocr_worker;
+#[cfg(not(target_os = "macos"))]
+mod ocr_worker {
+    // Only Vision needs the subprocess and its Unix pipe protocol.
+    pub fn provider() -> &'static dyn schim_pal::OcrProvider {
+        static OCR: std::sync::LazyLock<Box<dyn schim_pal::OcrProvider>> =
+            std::sync::LazyLock::new(schim_pal::platform::default_ocr);
+        OCR.as_ref()
+    }
+}
 mod pin_window;
 mod recording_session;
 mod scroll_session;
@@ -40,6 +50,8 @@ use schim_core::{
     TextStyle, UpdateStatus, ensure_screenshot_extension, i18n, write_screenshot_bytes,
 };
 use schim_gif::{GifConfig, GifEncoder};
+#[cfg(target_os = "macos")]
+use schim_pal::OcrProvider;
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
     PlatformGlobalHotkeys, PlatformStatusBar, PlatformStatusToast, choose_directory_dialog,
@@ -48,7 +60,7 @@ use schim_pal::platform::{
     open_url_in_browser, release_free_heap_memory, show_capture_input_window,
 };
 use schim_pal::{
-    CaptureOptions, OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction,
+    CaptureOptions, OcrHints, PalError, RecordingFormat, ScreenCapturer, SystemAction,
 };
 use schim_render::{
     DirectoryTarget, FilterPipelineCache, GpuContext, TextEngine, export_document_png,
@@ -213,8 +225,39 @@ enum AppUserEvent {
     AutoSaveFinished(Box<auto_save::AutoSaveEvent>),
 }
 
+#[cfg(any(windows, test))]
+fn acquire_instance<T>(
+    mut retries: u32,
+    mut open: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    loop {
+        match open() {
+            Err(e) if retries > 0 && e.raw_os_error() == Some(32) => {
+                retries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+#[test]
+fn restart_waits_only_for_sharing_violation() {
+    let mut attempts = 0;
+    acquire_instance(1, || {
+        attempts += 1;
+        if attempts == 1 {
+            Err(std::io::Error::from_raw_os_error(32))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts, 2);
+    assert!(acquire_instance::<()>(0, || Err(std::io::Error::from_raw_os_error(32))).is_err());
+}
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "macos")]
     if args.iter().any(|a| a == ocr_worker::WORKER_FLAG) {
         return ocr_worker::run_worker();
     }
@@ -229,6 +272,29 @@ fn main() -> ExitCode {
         };
     }
 
+    #[cfg(windows)]
+    let _instance = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = schim_pal::paths::default_log_dir();
+        let restart = args.iter().any(|arg| arg == "--restart");
+        match std::fs::create_dir_all(&dir).and_then(|_| {
+            acquire_instance(if restart { 200 } else { 0 }, || {
+                std::fs::File::options()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .share_mode(0)
+                    .open(dir.join("instance.lock"))
+            })
+        }) {
+            Ok(lock) => lock,
+            Err(e) if !restart && e.raw_os_error() == Some(32) => return ExitCode::SUCCESS,
+            Err(e) => {
+                schim_pal::platform::show_warning_alert("Schim", &e.to_string());
+                return ExitCode::FAILURE;
+            }
+        }
+    };
     let immediate_capture = args.iter().any(|a| a == "--capture");
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
@@ -831,6 +897,10 @@ impl SchimApp {
     }
 
     fn on_ocr_done(&mut self, done: ocr_job::OcrDone) {
+        #[cfg(windows)]
+        if done.missing_language {
+            components::prompt_ocr_language();
+        }
         let window_id = match done.target {
             ocr_job::OcrTarget::Clipboard => {
                 match done.result {
@@ -1036,8 +1106,12 @@ impl SchimApp {
             return;
         };
         if let Shutdown::Restart = action {
-            let result = std::env::current_exe()
-                .and_then(|exe| std::process::Command::new(exe).arg("--settings").spawn());
+            let result = std::env::current_exe().and_then(|exe| {
+                let mut command = std::process::Command::new(exe);
+                #[cfg(windows)]
+                command.arg("--restart");
+                command.arg("--settings").spawn()
+            });
             if let Err(e) = result {
                 tracing::error!(error = %e, "could not restart Schim");
                 return;
@@ -2067,9 +2141,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     open_screen_recording_settings();
                 } else {
                     tracing::info!(
-                        capture = %self.config.shortcuts.global_capture.display_macos(),
-                        ocr = %self.config.shortcuts.global_ocr.display_macos(),
-                        record = %self.config.shortcuts.global_record.display_macos(),
+                        capture = %self.config.shortcuts.global_capture.display_platform(),
+                        ocr = %self.config.shortcuts.global_ocr.display_platform(),
+                        record = %self.config.shortcuts.global_record.display_platform(),
                         "Screen Recording permission granted"
                     );
                 }

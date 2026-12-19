@@ -40,6 +40,8 @@ pub struct OcrDone {
     pub target: OcrTarget,
     pub ticket: u64,
     pub crop: PhysicalRect,
+    #[cfg(windows)]
+    pub missing_language: bool,
     pub result: Result<OcrDocument, String>,
 }
 
@@ -69,8 +71,10 @@ impl OcrRequest {
             accurate: self.accurate,
             ..Default::default()
         };
-        let result = provider
-            .recognize(&self.frame, &hints)
+        let result = provider.recognize(&self.frame, &hints);
+        #[cfg(windows)]
+        let missing_language = matches!(&result,Err(schim_pal::PalError::OcrFailed(reason)) if reason==schim_pal::windows::MISSING_PACK);
+        let result = result
             .map(|mut doc| {
                 doc.translate(self.offset.x, self.offset.y);
                 doc
@@ -80,6 +84,8 @@ impl OcrRequest {
             target: self.target,
             ticket: self.ticket,
             crop: self.crop,
+            #[cfg(windows)]
+            missing_language,
             result,
         }
     }
