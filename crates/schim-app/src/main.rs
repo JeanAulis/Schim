@@ -50,6 +50,8 @@ use schim_core::{
     TextStyle, UpdateStatus, ensure_screenshot_extension, i18n, write_screenshot_bytes,
 };
 use schim_gif::{GifConfig, GifEncoder};
+#[cfg(target_os = "macos")]
+use schim_pal::OcrProvider;
 use schim_pal::paths::pretty_display_path;
 use schim_pal::platform::{
     PlatformGlobalHotkeys, PlatformStatusBar, PlatformStatusToast, choose_directory_dialog,
@@ -58,7 +60,7 @@ use schim_pal::platform::{
     open_url_in_browser, release_free_heap_memory, show_capture_input_window,
 };
 use schim_pal::{
-    CaptureOptions, OcrHints, OcrProvider, PalError, RecordingFormat, ScreenCapturer, SystemAction,
+    CaptureOptions, OcrHints, PalError, RecordingFormat, ScreenCapturer, SystemAction,
 };
 use schim_render::{
     DirectoryTarget, FilterPipelineCache, GpuContext, TextEngine, export_document_png,
