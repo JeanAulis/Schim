@@ -18,23 +18,9 @@ pub use window::{
     place_and_configure_pin_window,
 };
 
-use crate::{MediaRecorder, OcrHints, OcrProvider, PalError, RecordingConfig, RecordingSummary};
-use schim_core::{OcrDocument, RgbaFrame};
-
-#[derive(Debug, Default)]
-pub struct WindowsOcrProvider;
-
-impl WindowsOcrProvider {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl OcrProvider for WindowsOcrProvider {
-    fn recognize(&self, _frame: &RgbaFrame, _hints: &OcrHints) -> Result<OcrDocument, PalError> {
-        Err(PalError::UnsupportedPlatform)
-    }
-}
+mod ocr;
+use crate::{MediaRecorder, PalError, RecordingConfig, RecordingSummary};
+pub use ocr::WindowsOcrProvider;
 
 #[derive(Debug, Default)]
 pub struct WindowsMediaRecorder;
