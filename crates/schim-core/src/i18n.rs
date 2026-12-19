@@ -252,6 +252,7 @@ catalog! {
     sec_optional_components => { zh: "可选组件", en: "Optional Components" },
     sec_config_file => { zh: "配置文件管理", en: "Configuration File" },
     sec_annotation_defaults => { zh: "标注默认样式", en: "Annotation Defaults" },
+    sec_picker_ocr_generic => { zh: "取色器与 OCR", en: "Color Picker & OCR" },
     sec_picker_ocr => { zh: "取色器与 Vision OCR", en: "Color Picker & Vision OCR" },
     sec_scroll_capture => { zh: "滚动长截图", en: "Scrolling Capture" },
     sec_screenshot_export => { zh: "截图导出", en: "Screenshot Export" },

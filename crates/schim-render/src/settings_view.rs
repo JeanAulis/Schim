@@ -2341,7 +2341,11 @@ fn draw_capture_tab(
         x,
         y,
         width,
-        t.sec_picker_ocr,
+        if cfg!(windows) {
+            t.sec_picker_ocr_generic
+        } else {
+            t.sec_picker_ocr
+        },
         r3_h + r4_h,
     );
 
