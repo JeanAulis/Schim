@@ -3,6 +3,12 @@
 use std::path::{Path, PathBuf};
 
 fn home_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            return PathBuf::from(profile);
+        }
+    }
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
@@ -19,7 +25,14 @@ pub fn app_data_dir() -> PathBuf {
             .join("Application Support")
             .join("Schim")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join("AppData/Roaming"))
+            .join("Schim")
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -40,6 +53,7 @@ pub fn post_update_record_path() -> PathBuf {
 
 /// Returns the canonical per-OS path for `config.toml`:
 /// - macOS: `~/Library/Application Support/Schim/config.toml`
+/// - Windows: `%APPDATA%\Schim\config.toml`
 /// - Linux/other: `$XDG_CONFIG_HOME/schim/config.toml`
 pub fn config_file_path() -> PathBuf {
     #[cfg(target_os = "macos")]
@@ -50,7 +64,14 @@ pub fn config_file_path() -> PathBuf {
             .join("Schim")
             .join("config.toml")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let app_data = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join("AppData").join("Roaming"));
+        app_data.join("Schim").join("config.toml")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let cfg_root = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -87,7 +108,14 @@ pub fn default_log_dir() -> PathBuf {
     {
         home_dir().join("Library").join("Logs").join("Schim")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join("AppData/Local"))
+            .join("Schim/logs")
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         std::env::var_os("XDG_STATE_HOME")
             .map(PathBuf::from)

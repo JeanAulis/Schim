@@ -1,5 +1,5 @@
 //! Platform Abstraction Layer (PAL) defining cross-platform OS contracts
-//! and native macOS implementations (other targets fall back to stubs).
+//! and native macOS and Windows implementations (other targets fall back to stubs).
 
 pub mod paths;
 pub mod platform;
@@ -7,6 +7,8 @@ pub mod stubs;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod windows;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
