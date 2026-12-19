@@ -24,6 +24,16 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene}
 use crate::RenderError;
 use crate::scratch::{ScratchBudget, ScratchStats, Verdict};
 
+/// CPU wall time in microseconds, without forcing a GPU fence or a display sync.
+#[derive(Default)]
+pub struct SurfaceTimings {
+    pub vello: u64,
+    pub acquire: u64,
+    pub encode: u64,
+    pub submit: u64,
+    pub present: u64,
+}
+
 static GLOBAL_GPU: Mutex<Option<Arc<GpuContext>>> = Mutex::new(None);
 static NEXT_LAYER_ID: AtomicU64 = AtomicU64::new(1);
 static PREFERRED_GPU_POWER: AtomicU8 = AtomicU8::new(0);
@@ -708,8 +718,24 @@ impl GpuContext {
         base_color: vello::peniko::Color,
         base: Option<BaseDraw<'_>>,
     ) -> Result<(), RenderError> {
+        self.render_surface_frame(win_surface, scene, base_color, base, None)
+            .map(|_| ())
+    }
+
+    /// Returns false when the surface was unavailable and present was skipped.
+    pub fn render_surface_frame(
+        &self,
+        win_surface: &mut WindowSurface<'_>,
+        scene: &Scene,
+        base_color: vello::peniko::Color,
+        base: Option<BaseDraw<'_>>,
+        timings: Option<&mut SurfaceTimings>,
+    ) -> Result<bool, RenderError> {
+        let start = timings.as_ref().map(|_| Instant::now());
+        let elapsed = || start.map_or(0, |t| t.elapsed().as_micros() as u64);
         self.render_vello(scene, &win_surface.layer, base_color)?;
 
+        let vello = elapsed();
         let frame = match win_surface.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -720,8 +746,15 @@ impl GpuContext {
                 match win_surface.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(frame)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-                    wgpu::CurrentSurfaceTexture::Timeout
-                    | wgpu::CurrentSurfaceTexture::Occluded => return Ok(()),
+                    reason @ (wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded) => {
+                        tracing::debug!(
+                            ?reason,
+                            acquire_us = elapsed() - vello,
+                            "surface unavailable after reconfigure"
+                        );
+                        return Ok(false);
+                    }
                     other => {
                         return Err(RenderError::Surface(format!(
                             "surface acquire failed after reconfigure: {other:?}"
@@ -729,9 +762,14 @@ impl GpuContext {
                     }
                 }
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                tracing::debug!("surface not ready (timeout or occluded); frame skipped");
-                return Ok(());
+            reason @ (wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded) => {
+                tracing::debug!(
+                    ?reason,
+                    acquire_us = elapsed() - vello,
+                    "surface not ready; frame skipped"
+                );
+                return Ok(false);
             }
             other => {
                 return Err(RenderError::Surface(format!(
@@ -740,6 +778,7 @@ impl GpuContext {
             }
         };
 
+        let acquired = elapsed();
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -756,9 +795,21 @@ impl GpuContext {
             &win_surface.params,
             base,
         );
-        self.queue.submit(Some(encoder.finish()));
+        let commands = encoder.finish();
+        let encoded = elapsed();
+        self.queue.submit(Some(commands));
+        let submitted = elapsed();
         self.queue.present(frame);
-        Ok(())
+        if let Some(t) = timings {
+            *t = SurfaceTimings {
+                vello,
+                acquire: acquired - vello,
+                encode: encoded - acquired,
+                submit: submitted - encoded,
+                present: elapsed() - submitted,
+            };
+        }
+        Ok(true)
     }
 
     /// Renders `scene` over the optional `base` into a fresh `Rgba8Unorm` texture of

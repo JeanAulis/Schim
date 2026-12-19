@@ -53,6 +53,33 @@ pub struct CaptureOptions {
     pub show_cursor: bool,
 }
 
+/// Shared monotonic origin for one interactive capture, including both displays.
+#[derive(Clone, Copy, Debug)]
+pub struct CaptureTrace {
+    pub id: u64,
+    pub started: std::time::Instant,
+}
+
+impl CaptureTrace {
+    pub fn elapsed_us(self) -> u64 {
+        self.started.elapsed().as_micros() as u64
+    }
+}
+
+/// An immutable snapshot for native display before editor pixels are ready.
+#[derive(Debug)]
+pub struct CapturePreview {
+    pub display: DisplayId,
+    pub callback_us: u64,
+    #[cfg(target_os = "macos")]
+    pub image: objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>,
+}
+
+pub struct CaptureFeedback<'a> {
+    pub priority: Option<DisplayId>,
+    pub preview: &'a (dyn Fn(CapturePreview) + Sync),
+}
+
 /// Cross-platform screen capture & window geometry inspection contract.
 pub trait ScreenCapturer: Send + Sync {
     fn displays(&self) -> Result<MonitorTopology, PalError>;
@@ -69,6 +96,20 @@ pub trait ScreenCapturer: Send + Sync {
         _options: CaptureOptions,
     ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
         self.capture_displays(topology)
+    }
+    /// Capture behind the temporary input windows. Only allow application-wide
+    /// exclusion when there are no pins or other Schim windows to preserve.
+    /// Backends without overlay support fall back to their regular capture.
+    fn capture_behind_overlays(
+        &self,
+        topology: &MonitorTopology,
+        _window_ids: &[u32],
+        _exclude_app: bool,
+        options: CaptureOptions,
+        _trace: CaptureTrace,
+        _feedback: Option<&CaptureFeedback<'_>>,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        self.capture_displays_with_options(topology, options)
     }
     fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError>;
 }

@@ -160,7 +160,10 @@ pub struct CaptureSession {
     scene: Scene,
     /// Cursor icon last applied to the window, to skip redundant `set_cursor` calls.
     cursor_icon: CursorIcon,
-    first_render_started: Option<Instant>,
+    preview: Option<schim_pal::platform::FreezeLayer>,
+    pub next_retry: Option<Instant>,
+    retries: u8,
+    first_render: Option<(schim_pal::CaptureTrace, u64)>,
     tooltip: HoverTooltip<ToolbarButtonKind>,
 }
 
@@ -169,7 +172,7 @@ impl CaptureSession {
     pub fn new(
         gpu: &GpuContext,
         doc_id: u64,
-        started: Instant,
+        trace: schim_pal::CaptureTrace,
         intent: CaptureIntent,
         monitor: MonitorInfo,
         window: Arc<Window>,
@@ -184,14 +187,18 @@ impl CaptureSession {
         auto_save_enabled: bool,
         shortcuts: ShortcutConfig,
     ) -> Result<Self, String> {
+        let begin = trace.elapsed_us();
         let phys = window.inner_size();
         let win_surface = gpu
             .create_surface_from_target(Arc::clone(&window), phys.width.max(1), phys.height.max(1))
             .map_err(|e| e.to_string())?;
 
+        let surface = trace.elapsed_us();
         let full_crop = PhysicalRect::new(0, 0, frame.width, frame.height);
         let doc = SchimDocument::new(doc_id, Arc::clone(&frame), full_crop);
+        let upload = trace.elapsed_us();
         let base_layer = BaseLayer::from_frame(gpu, &frame);
+        let uploaded = trace.elapsed_us();
 
         let ox = monitor.logical_rect.x;
         let oy = monitor.logical_rect.y;
@@ -213,7 +220,7 @@ impl CaptureSession {
             })
             .collect();
 
-        Ok(Self {
+        let mut session = Self {
             monitor,
             window,
             win_surface,
@@ -251,9 +258,31 @@ impl CaptureSession {
             shortcuts,
             scene: Scene::new(),
             cursor_icon: CursorIcon::Default,
-            first_render_started: Some(started),
+            preview: None,
+            next_retry: None,
+            retries: 0,
+            first_render: None,
             tooltip: HoverTooltip::default(),
-        })
+        };
+        let ready = trace.elapsed_us();
+        session.first_render = Some((trace, ready));
+        tracing::debug!(
+            capture = trace.id,
+            display = session.monitor.id.0,
+            start_us = begin,
+            surface_us = surface - begin,
+            doc_us = upload - surface,
+            upload_us = uploaded - upload,
+            session_us = ready - uploaded,
+            ready_at_us = ready,
+            "capture surface setup"
+        );
+        Ok(session)
+    }
+
+    pub fn with_preview(mut self, layer: Option<schim_pal::platform::FreezeLayer>) -> Self {
+        self.preview = layer;
+        self
     }
 
     pub fn set_runtime_prefs(
@@ -285,8 +314,12 @@ impl CaptureSession {
         &mut self,
         gpu: &GpuContext,
         filters: &mut FilterPipelineCache,
-        text_engine: &mut TextEngine,
+        engine: &mut Option<TextEngine>,
     ) {
+        let now = || self.first_render.map_or(0, |(trace, _)| trace.elapsed_us());
+        let redraw = now();
+        let text_engine = engine.get_or_insert_with(TextEngine::new);
+        let text_ready = now();
         let resolved_filters = match filters.prepare_for_document(&self.doc, &self.base_layer) {
             Ok(f) => f,
             Err(e) => {
@@ -295,6 +328,7 @@ impl CaptureSession {
             }
         };
 
+        let filters_ready = now();
         let show_loupe = !self.selection_confirmed
             || matches!(
                 self.drag_mode,
@@ -336,19 +370,68 @@ impl CaptureSession {
             self.base_layer.width() as f32,
             self.base_layer.height() as f32,
         );
-        if let Err(e) = gpu.render_scene_to_surface(
+        let scene_ready = now();
+        let mut times = schim_render::context::SurfaceTimings::default();
+        let result = gpu.render_surface_frame(
             &mut self.win_surface,
             &self.scene,
             peniko::Color::TRANSPARENT,
             Some(self.base_layer.placement(full)),
-        ) {
-            tracing::error!(error = %e, "overlay render_scene_to_surface failed");
-        } else if let Some(started) = self.first_render_started.take() {
-            tracing::debug!(
-                display = self.monitor.id.0,
-                elapsed_us = started.elapsed().as_micros() as u64,
-                "first capture render returned"
-            );
+            self.first_render.map(|_| &mut times),
+        );
+        let done = now();
+        let display_id = self.monitor.id.0;
+        match result {
+            Err(e) => {
+                tracing::error!(display = display_id, error = %e, "overlay render_scene_to_surface failed")
+            }
+            Ok(false) => {
+                if let Some((trace, _)) = self.first_render {
+                    let retry_ms = 8u64 << self.retries.min(4);
+                    self.retries = self.retries.saturating_add(1);
+                    self.next_retry = (self.retries <= 8)
+                        .then(|| Instant::now() + std::time::Duration::from_millis(retry_ms));
+                    tracing::debug!(
+                        retries = self.retries,
+                        retry_ms,
+                        scheduled = self.next_retry.is_some(),
+                        render_us = done - redraw,
+                        capture = trace.id,
+                        display = display_id,
+                        elapsed_us = done,
+                        "capture first frame skipped"
+                    );
+                }
+            }
+            Ok(true) => {
+                if let Some((trace, ready)) = self.first_render.take() {
+                    self.next_retry = None;
+                    self.preview.take();
+                    tracing::debug!(
+                        capture = trace.id,
+                        display = display_id,
+                        redraw_at_us = redraw,
+                        ready_to_redraw_us = redraw - ready,
+                        text_us = text_ready - redraw,
+                        filters_us = filters_ready - text_ready,
+                        scene_us = scene_ready - filters_ready,
+                        "capture first scene"
+                    );
+                    tracing::debug!(
+                        capture = trace.id,
+                        display = display_id,
+                        retries = self.retries,
+                        vello_us = times.vello,
+                        acquire_us = times.acquire,
+                        encode_us = times.encode,
+                        submit_us = times.submit,
+                        present_us = times.present,
+                        render_us = done - redraw,
+                        elapsed_us = done,
+                        "first capture render returned"
+                    );
+                }
+            }
         }
     }
 

@@ -19,6 +19,24 @@ const MAX_ALIGN: usize = 4096;
 /// "Memory Tag 240" in `vmmap` / `footprint`.
 const VM_TAG: libc::c_int = 240 << 24;
 
+/// Current and lifetime peak physical footprint, in bytes (same metric as mem_bench).
+pub fn process_footprint() -> Option<(u64, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: the selected flavor matches the output allocation. Read only on success.
+    unsafe {
+        if libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            info.as_mut_ptr().cast(),
+        ) != 0
+        {
+            return None;
+        }
+        let info = info.assume_init();
+        Some((info.ri_phys_footprint, info.ri_lifetime_max_phys_footprint))
+    }
+}
+
 pub struct LargeMmapAlloc;
 
 #[inline]
