@@ -44,11 +44,14 @@ pub fn install_optional_component(
         return Err(fail("HTTPS required"));
     }
     install(&destination(rel)?, sha, cancel, |stage| {
-        crate::platform::download_file_with_progress(url, stage, agent, size, cancel, progress)
+        // The downloader enforces nonzero totals. Component sizes are estimates.
+        crate::platform::download_file_with_progress(url, stage, agent, 0, cancel, &|bytes, _| {
+            progress(bytes, size)
+        })
     })
 }
 
-/// Package 4 writes to a fresh path, closes it before returning, reports cumulative
+/// The downloader writes to a fresh path, closes it before returning, reports cumulative
 /// bytes and returns Ok(false) on cancellation. Size is an estimate. We own cleanup.
 fn install(
     dest: &Path,
@@ -176,6 +179,15 @@ mod tests {
         fs::write(&dest, b"old").unwrap();
         let cancel = AtomicBool::new(false);
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        for interrupted in [Ok(false), Err(fail("network"))] {
+            let result = install(&dest, digest, &cancel, |stage| {
+                fs::write(stage, b"partial").unwrap();
+                interrupted
+            });
+            assert!(!matches!(result, Ok(true)));
+            assert_eq!(fs::read(&dest).unwrap(), b"old");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        }
         let run = |bytes: &[u8], stop: bool| {
             install(&dest, digest, &cancel, |stage| {
                 fs::write(stage, bytes).unwrap();
