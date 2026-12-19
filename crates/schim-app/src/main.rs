@@ -242,6 +242,26 @@ fn main() -> ExitCode {
         };
     }
 
+    #[cfg(windows)]
+    let _instance = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = schim_pal::paths::default_log_dir();
+        match std::fs::create_dir_all(&dir).and_then(|_| {
+            std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .share_mode(0)
+                .open(dir.join("instance.lock"))
+        }) {
+            Ok(lock) => lock,
+            Err(e) if e.raw_os_error() == Some(32) => return ExitCode::SUCCESS,
+            Err(e) => {
+                schim_pal::platform::show_warning_alert("Schim", &e.to_string());
+                return ExitCode::FAILURE;
+            }
+        }
+    };
     let immediate_capture = args.iter().any(|a| a == "--capture");
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
