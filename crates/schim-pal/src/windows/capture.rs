@@ -421,3 +421,13 @@ fn capture(
         })
         .collect()
 }
+
+pub(super) fn snapshot_region(display: &Display) -> Result<RgbaFrame, PalError> {
+    // Region capturers move from the UI thread to the stitching thread.
+    // Acquire and release the desktop DC on the same thread.
+    let raw = unsafe { GetDC(null_mut()) };
+    if raw.is_null() {
+        return Err(error("GetDC"));
+    }
+    snapshot(&ScreenDc(raw), display, None)
+}

@@ -30,29 +30,30 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     pub use crate::stubs::{
-        RecordingFrame, StubRegionCapturer as PlatformRegionCapturer,
-        StubScrollFrameOverlay as PlatformScrollFrameOverlay,
-        StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
-        configure_recording_done_hud, current_app_bundle_path, current_bundle_short_version,
-        download_file_with_progress, fetch_text_url, install_dmg_into_app_bundle,
-        install_optional_component, is_update_target_writable, open_url_in_browser,
-        probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
-        show_warning_alert,
+        RecordingFrame, StubStatusToast as PlatformStatusToast, choose_directory_dialog,
+        choose_save_file_dialog, configure_recording_done_hud, current_app_bundle_path,
+        current_bundle_short_version, download_file_with_progress, fetch_text_url,
+        install_dmg_into_app_bundle, install_optional_component, is_update_target_writable,
+        open_url_in_browser, probe_optional_component, schedule_relaunch_app,
+        show_optional_component_prompt, show_warning_alert,
     };
     #[cfg(not(windows))]
     pub use crate::stubs::{
         StubGlobalHotkeys as PlatformGlobalHotkeys, StubImeSession as PlatformImeSession,
         StubPlatform as PlatformCapturer, StubPlatform as PlatformClipboard,
         StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
-        StubStatusBar as PlatformStatusBar, configure_capture_overlay_window, focus_regular_window,
-        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-        place_and_configure_pin_window,
+        StubRegionCapturer as PlatformRegionCapturer,
+        StubScrollFrameOverlay as PlatformScrollFrameOverlay, StubStatusBar as PlatformStatusBar,
+        configure_capture_overlay_window, focus_regular_window, has_screen_capture_permission,
+        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
     };
     #[cfg(windows)]
     pub use crate::windows::{
         WindowsClipboard as PlatformClipboard, WindowsGlobalHotkeys as PlatformGlobalHotkeys,
         WindowsImeSession as PlatformImeSession, WindowsMediaRecorder as PlatformRecorder,
-        WindowsOcrProvider as PlatformOcr, WindowsScreenCapturer as PlatformCapturer,
+        WindowsOcrProvider as PlatformOcr, WindowsRegionCapturer as PlatformRegionCapturer,
+        WindowsScreenCapturer as PlatformCapturer,
+        WindowsScrollFrameOverlay as PlatformScrollFrameOverlay,
         WindowsStatusBar as PlatformStatusBar, configure_capture_overlay_window,
         focus_regular_window, has_screen_capture_permission, open_file_in_default_app,
         open_screen_recording_settings, place_and_configure_pin_window,
@@ -227,4 +228,61 @@ pub fn local_timestamp_now() -> String {
     let mm = (secs / 60) % 60;
     let ss = secs % 60;
     format!("{hh:02}:{mm:02}:{ss:02}")
+}
+
+// Windows logical coordinates scale only within a monitor. Round both
+// endpoints independently so adjacent selections share a pixel boundary.
+#[cfg(any(windows, test))]
+pub(crate) fn region_pixels(
+    origin: (i32, i32),
+    size: schim_core::PhysicalSize,
+    scale: f64,
+    r: LogicalRect,
+) -> Option<[i32; 4]> {
+    if ![r.x, r.y, r.right(), r.bottom(), scale]
+        .into_iter()
+        .all(f64::is_finite)
+        || scale <= 0.0
+    {
+        return None;
+    }
+    let edge = |v: f64, limit: u32| (v * scale).round().clamp(0., limit.into()) as i32;
+    let (l, t, r, b) = (
+        edge(r.x, size.width),
+        edge(r.y, size.height),
+        edge(r.right(), size.width),
+        edge(r.bottom(), size.height),
+    );
+    if l >= r || t >= b {
+        return None;
+    }
+    Some([
+        origin.0.checked_add(l)?,
+        origin.1.checked_add(t)?,
+        origin.0.checked_add(r)?,
+        origin.1.checked_add(b)?,
+    ])
+}
+
+#[cfg(test)]
+#[test]
+fn region_clips_before_translating_negative_monitor_origin() {
+    let pixels = |r| {
+        region_pixels(
+            (-1920, -120),
+            schim_core::PhysicalSize::new(1920, 1080),
+            1.5,
+            r,
+        )
+    };
+    assert_eq!(
+        pixels(LogicalRect::new(-10., 1., 1300., 900.)),
+        Some([-1920, -118, 0, 960])
+    );
+    assert_eq!(
+        pixels(LogicalRect::new(1., 0., 1., 10.)),
+        Some([-1918, -120, -1917, -105])
+    );
+    assert_eq!(pixels(LogicalRect::new(1280., 0., 10., 10.)), None);
+    assert_eq!(pixels(LogicalRect::new(f64::NAN, 0., 10., 10.)), None);
 }
