@@ -45,3 +45,5 @@ pub use region::{WindowsRegionCapturer, WindowsScrollFrameOverlay};
 pub fn current_bundle_short_version() -> Option<String> {
     Some(env!("CARGO_PKG_VERSION").to_owned())
 }
+
+mod update_script;

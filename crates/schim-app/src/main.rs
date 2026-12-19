@@ -1013,7 +1013,11 @@ impl SchimApp {
                     tray.set_recording(true, &self.config.shortcuts.global_record);
                 }
             }
-            Err(e) => tracing::error!(error = %e, "failed to start recording"),
+            Err(e) => {
+                tracing::error!(error = %e, "failed to start recording");
+                #[cfg(windows)]
+                schim_pal::platform::show_warning_alert("Schim", &e.to_string());
+            }
         }
     }
 

@@ -115,7 +115,8 @@ impl Desktop {
             if screen.is_null() || old.is_null() || bits.is_null() {
                 return Err(error("GDI capture initialization failed"));
             }
-            SetStretchBltMode(mem, COLORONCOLOR);
+            SetStretchBltMode(mem, HALFTONE);
+            SetBrushOrgEx(mem, 0, 0, std::ptr::null_mut());
             Ok(d)
         }
     }

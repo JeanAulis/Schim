@@ -22,6 +22,14 @@ impl Drop for Input {
 }
 impl Input {
     fn new(loopback: bool) -> Result<Self> {
+        Self::open(loopback).map_err(|err| {
+            let source = if loopback { "system audio" } else { "microphone" };
+            windows::core::Error::new(err.code(), format!(
+                "Cannot initialize {source}. Check the default device and permissions, or disable {source} in recording settings and retry. {err}"
+            ))
+        })
+    }
+    fn open(loopback: bool) -> Result<Self> {
         unsafe {
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;

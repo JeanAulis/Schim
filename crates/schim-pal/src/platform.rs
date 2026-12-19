@@ -358,3 +358,7 @@ fn desktop_language_and_clock() {
     assert!(!preferred_languages().is_empty());
     assert!((150..=2000).contains(&double_click_interval().as_millis()));
 }
+
+#[cfg(all(test, not(windows)))]
+#[path = "windows/update_script.rs"]
+mod update_script;
