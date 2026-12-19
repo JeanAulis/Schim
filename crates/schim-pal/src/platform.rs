@@ -104,17 +104,20 @@ pub fn show_capture_input_window(
     configure_capture_overlay_window(window, Some(rect)).map(|_| 0)
 }
 
+#[cfg(windows)]
+pub use imp::choose_open_file_dialog;
+#[cfg(not(windows))]
+pub use imp::install_dmg_into_app_bundle;
 pub use imp::{
     PlatformCapturer, PlatformClipboard, PlatformGlobalHotkeys, PlatformImeSession, PlatformOcr,
     PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,
     PlatformStatusToast, RecordingFrame, choose_directory_dialog, choose_save_file_dialog,
     configure_capture_overlay_window, configure_recording_done_hud, current_app_bundle_path,
     current_bundle_short_version, download_file_with_progress, fetch_text_url,
-    focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
-    install_optional_component, is_update_target_writable, open_file_in_default_app,
-    open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
-    probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
-    show_warning_alert,
+    focus_regular_window, has_screen_capture_permission, install_optional_component,
+    is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
+    open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
+    schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX
@@ -130,12 +133,16 @@ pub fn preferred_languages() -> Vec<String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Globalization::*;
+        let mut tags = Vec::new();
         for lang in unsafe { [GetUserDefaultUILanguage(), GetSystemDefaultUILanguage()] } {
             let mut buf = [0u16; 85];
             let n = unsafe { LCIDToLocaleName(lang.into(), buf.as_mut_ptr(), 85, 0) };
             if n > 1 {
-                return vec![String::from_utf16_lossy(&buf[..n as usize - 1])];
+                tags.push(String::from_utf16_lossy(&buf[..n as usize - 1]));
             }
+        }
+        if !tags.is_empty() {
+            return tags;
         }
     }
     // POSIX precedence.
@@ -269,4 +276,14 @@ pub fn local_timestamp_now() -> String {
     let mm = (secs / 60) % 60;
     let ss = secs % 60;
     format!("{hh:02}:{mm:02}:{ss:02}")
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn desktop_language_and_clock() {
+    let stamp = local_timestamp_now();
+    assert_eq!(stamp.len(), 19);
+    assert_eq!(&stamp[10..11], " ");
+    assert!(!preferred_languages().is_empty());
+    assert!((150..=2000).contains(&double_click_interval().as_millis()));
 }
