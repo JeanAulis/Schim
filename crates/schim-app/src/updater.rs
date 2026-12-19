@@ -21,8 +21,7 @@ use schim_pal::PalError;
 use schim_pal::paths::post_update_record_path;
 use schim_pal::platform::{
     current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-    fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable,
-    schedule_relaunch_app as pal_schedule_relaunch_app,
+    fetch_text_url, is_update_target_writable, schedule_relaunch_app as pal_schedule_relaunch_app,
 };
 
 /// Message sent from background update threads back to `SchimApp`.
@@ -153,6 +152,18 @@ pub fn current_runtime_version() -> AppVersion {
     AppVersion::parse(env!("CARGO_PKG_VERSION")).expect("CARGO_PKG_VERSION must be valid SemVer")
 }
 
+#[cfg(any(windows, test))]
+fn windows_update(rel: &schim_core::ReleaseInfo, arch: &str) -> AvailableUpdate {
+    let mut update = AvailableUpdate::from_release(rel, arch);
+    let name = format!("Schim-windows-{arch}.exe");
+    let asset = rel.assets.iter().find(|a| a.name == name);
+    update.dmg_name = asset.map(|a| a.name.clone());
+    update.dmg_url = asset.map(|a| a.download_url.clone());
+    update.dmg_size = asset.map_or(0, |a| a.size);
+    update.asset_digest_sha256 = asset.and_then(|a| a.digest_sha256.clone());
+    update
+}
+
 /// Spawns a background thread that checks GitHub Releases for a newer version.
 pub fn spawn_check<F>(
     include_prereleases: bool,
@@ -209,6 +220,9 @@ where
 
             match evaluate_releases(&releases, &current, include_prereleases) {
                 ReleaseCheckResult::UpdateAvailable(rel) => {
+                    #[cfg(windows)]
+                    let update = windows_update(rel, std::env::consts::ARCH);
+                    #[cfg(not(windows))]
                     let update = AvailableUpdate::from_release(rel, std::env::consts::ARCH);
                     tracing::info!(
                         latest = %update.version,
@@ -308,6 +322,12 @@ where
     }
 
     let (Some(dmg_name), Some(dmg_url)) = (&update.dmg_name, &update.dmg_url) else {
+        #[cfg(windows)]
+        return Err(format!(
+            "Missing Schim-windows-{}.exe",
+            std::env::consts::ARCH
+        ));
+        #[cfg(not(windows))]
         return Err(t.update_err_no_dmg.to_string());
     };
     validate_download_url(dmg_url)?;
@@ -370,7 +390,12 @@ where
     on_event(UpdateEvent::Installing {
         version: update.version.clone(),
     });
-    install_dmg_into_app_bundle(&tmp_dmg, &work_dir, &target_app).map_err(pal_err_message)?;
+    #[cfg(windows)]
+    schim_pal::windows::update::stage_executable(&tmp_dmg, &target_app, &actual_sha)
+        .map_err(pal_err_message)?;
+    #[cfg(not(windows))]
+    schim_pal::platform::install_dmg_into_app_bundle(&tmp_dmg, &work_dir, &target_app)
+        .map_err(pal_err_message)?;
 
     // Record the old -> new version range so the relaunched build shows What's New once.
     if let Ok(target_ver) = AppVersion::parse(&update.version) {
@@ -447,6 +472,16 @@ fn create_unique_work_dir() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_asset_requires_matching_architecture() {
+        let releases=parse_github_releases_json(r#"[{"tag_name":"v1.2.3","html_url":"https://example.com","assets":[{"name":"Schim.dmg","browser_download_url":"https://example.com/mac"},{"name":"Schim-windows-x86_64.exe","browser_download_url":"https://example.com/win"}]}]"#).unwrap();
+        assert_eq!(
+            windows_update(&releases[0], "x86_64").dmg_url.as_deref(),
+            Some("https://example.com/win")
+        );
+        assert!(windows_update(&releases[0], "aarch64").dmg_url.is_none());
+    }
 
     #[test]
     fn rejects_plain_http_download_urls_by_default() {

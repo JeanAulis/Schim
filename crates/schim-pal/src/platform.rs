@@ -32,9 +32,7 @@ mod imp {
     pub use crate::stubs::{
         RecordingFrame, StubRegionCapturer as PlatformRegionCapturer,
         StubScrollFrameOverlay as PlatformScrollFrameOverlay, configure_recording_done_hud,
-        current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-        fetch_text_url, install_dmg_into_app_bundle, install_optional_component,
-        is_update_target_writable, probe_optional_component, schedule_relaunch_app,
+        current_bundle_short_version, install_optional_component, probe_optional_component,
     };
     #[cfg(not(windows))]
     pub use crate::stubs::{
@@ -50,11 +48,21 @@ mod imp {
         StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
         open_url_in_browser, show_optional_component_prompt, show_warning_alert,
     };
+    #[cfg(not(windows))]
+    pub use crate::stubs::{
+        current_app_bundle_path, download_file_with_progress, fetch_text_url,
+        install_dmg_into_app_bundle, is_update_target_writable, schedule_relaunch_app,
+    };
     #[cfg(windows)]
     pub use crate::windows::dialogs::{
         PlatformStatusToast, choose_directory_dialog, choose_open_file_dialog,
         choose_save_file_dialog, open_url_in_browser, show_optional_component_prompt,
         show_warning_alert,
+    };
+    #[cfg(windows)]
+    pub use crate::windows::update::{
+        current_app_bundle_path, download_file_with_progress, fetch_text_url,
+        is_update_target_writable, schedule_relaunch_app,
     };
     #[cfg(windows)]
     pub use crate::windows::{

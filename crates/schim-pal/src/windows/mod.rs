@@ -7,6 +7,7 @@ mod hotkey;
 mod icon;
 mod ime;
 mod tray;
+pub mod update;
 mod window;
 
 pub use capture::WindowsScreenCapturer;
