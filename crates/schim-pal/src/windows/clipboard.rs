@@ -83,8 +83,17 @@ impl ClipboardProvider for WindowsClipboard {
         (count != 0).then_some(count as isize)
     }
 
-    fn copy_file_url(&self, _: &std::path::Path) -> Result<(), PalError> {
-        Err(PalError::UnsupportedPlatform)
+    fn copy_file_url(&self, path: &std::path::Path) -> Result<(), PalError> {
+        use std::os::windows::ffi::OsStrExt;
+        let path =
+            std::path::absolute(path).map_err(|e| PalError::ClipboardFailed(e.to_string()))?;
+        let data = super::recording_data::drop_files(path.as_os_str().encode_wide())
+            .ok_or_else(|| PalError::ClipboardFailed("invalid path".into()))?;
+        publish(
+            windows_sys::Win32::System::Ole::CF_HDROP.into(),
+            data.len(),
+            |dst| dst.copy_from_slice(&data),
+        )
     }
 
     fn copy_text(&self, text: &str) -> Result<(), PalError> {

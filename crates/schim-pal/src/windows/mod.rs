@@ -2,6 +2,7 @@
 
 mod capture;
 mod clipboard;
+mod recording_data;
 mod hotkey;
 mod icon;
 mod ime;

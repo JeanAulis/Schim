@@ -225,3 +225,7 @@ pub fn local_timestamp_now() -> String {
     let ss = secs % 60;
     format!("{hh:02}:{mm:02}:{ss:02}")
 }
+
+#[cfg(all(test,not(windows)))]
+#[path="windows/recording_data.rs"]
+mod recording_data;
