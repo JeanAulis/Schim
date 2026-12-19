@@ -5,6 +5,7 @@ mod clipboard;
 mod recording_data;
 mod recording_frame;
 pub use recording_frame::{RecordingFrame, configure_recording_done_hud};
+mod components;
 mod hotkey;
 mod icon;
 mod ime;
@@ -21,23 +22,9 @@ pub use window::{
     place_and_configure_pin_window,
 };
 
-use crate::{OcrHints, OcrProvider, PalError};
-use schim_core::{OcrDocument, RgbaFrame};
-
-#[derive(Debug, Default)]
-pub struct WindowsOcrProvider;
-
-impl WindowsOcrProvider {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl OcrProvider for WindowsOcrProvider {
-    fn recognize(&self, _frame: &RgbaFrame, _hints: &OcrHints) -> Result<OcrDocument, PalError> {
-        Err(PalError::UnsupportedPlatform)
-    }
-}
+mod ocr;
+pub use components::*;
+pub use ocr::{MISSING_PACK, WindowsOcrProvider};
 
 mod recording;
 mod recording_mp4;

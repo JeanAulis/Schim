@@ -37,15 +37,15 @@ mod imp {
         StubPlatform as PlatformRecorder, StubRegionCapturer as PlatformRegionCapturer,
         StubScrollFrameOverlay as PlatformScrollFrameOverlay, StubStatusBar as PlatformStatusBar,
         configure_capture_overlay_window, configure_recording_done_hud, focus_regular_window,
-        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-        place_and_configure_pin_window,
+        has_screen_capture_permission, install_optional_component, open_file_in_default_app,
+        open_screen_recording_settings, place_and_configure_pin_window, probe_optional_component,
+        show_optional_component_prompt,
     };
     pub use crate::stubs::{
         StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
         current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-        fetch_text_url, install_dmg_into_app_bundle, install_optional_component,
-        is_update_target_writable, open_url_in_browser, probe_optional_component,
-        schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
+        fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable,
+        open_url_in_browser, schedule_relaunch_app, show_warning_alert,
     };
     #[cfg(windows)]
     pub use crate::windows::{
@@ -56,7 +56,8 @@ mod imp {
         WindowsScrollFrameOverlay as PlatformScrollFrameOverlay,
         WindowsStatusBar as PlatformStatusBar, configure_capture_overlay_window,
         configure_recording_done_hud, focus_regular_window, has_screen_capture_permission,
-        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
+        install_optional_component, open_file_in_default_app, open_screen_recording_settings,
+        place_and_configure_pin_window, probe_optional_component, show_optional_component_prompt,
     };
 }
 
@@ -289,3 +290,10 @@ fn region_clips_before_translating_negative_monitor_origin() {
 #[cfg(all(test, not(windows)))]
 #[path = "windows/recording_data.rs"]
 mod recording_data;
+#[cfg(all(test, not(windows)))]
+#[path = "windows/ocr.rs"]
+mod windows_ocr_tests;
+
+#[cfg(all(test, not(windows)))]
+#[path = "windows/components.rs"]
+mod windows_component_tests;

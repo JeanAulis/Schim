@@ -844,6 +844,10 @@ impl SchimApp {
     }
 
     fn on_ocr_done(&mut self, done: ocr_job::OcrDone) {
+        #[cfg(windows)]
+        if done.missing_language {
+            components::prompt_ocr_language();
+        }
         let window_id = match done.target {
             ocr_job::OcrTarget::Clipboard => {
                 match done.result {
