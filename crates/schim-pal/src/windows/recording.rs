@@ -24,11 +24,8 @@ impl WindowsMediaRecorder {
         Self::default()
     }
     fn finish(&mut self) -> Outcome {
-        self.control.take();
-        self.worker
-            .take()
+        super::recording_data::shutdown(&mut self.control, &mut self.worker)
             .ok_or_else(|| error("not recording"))?
-            .join()
             .map_err(|_| error("recording worker panicked"))?
     }
     fn set(&self, p: bool) -> Result<(), PalError> {

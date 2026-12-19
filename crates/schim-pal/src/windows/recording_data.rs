@@ -51,3 +51,29 @@ fn pause_does_not_advance_pts() {
     t.set(42, true);
     assert_eq!(t.at(100), 12);
 }
+
+// Closing the channel also wakes a paused recorder. Join before reporting the file ready.
+pub(crate) fn shutdown<T>(
+    control: &mut Option<std::sync::mpsc::Sender<bool>>,
+    worker: &mut Option<std::thread::JoinHandle<T>>,
+) -> Option<std::thread::Result<T>> {
+    control.take();
+    worker.take().map(std::thread::JoinHandle::join)
+}
+
+#[test]
+fn stop_wakes_paused_worker_and_joins_once() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(true).unwrap();
+    let mut worker = Some(std::thread::spawn(move || {
+        assert!(rx.recv().unwrap());
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        42
+    }));
+    let mut control = Some(tx);
+    assert_eq!(shutdown(&mut control, &mut worker).unwrap().unwrap(), 42);
+    assert!(shutdown(&mut control, &mut worker).is_none());
+}
