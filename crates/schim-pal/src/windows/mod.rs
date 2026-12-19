@@ -6,10 +6,12 @@ mod recording_data;
 mod recording_frame;
 pub use recording_frame::{RecordingFrame, configure_recording_done_hud};
 mod components;
+pub mod dialogs;
 mod hotkey;
 mod icon;
 mod ime;
 mod tray;
+pub mod update;
 mod window;
 
 pub use capture::WindowsScreenCapturer;
@@ -39,3 +41,7 @@ pub use capture::pointer_display;
 pub use window::FreezeLayer;
 mod region;
 pub use region::{WindowsRegionCapturer, WindowsScrollFrameOverlay};
+
+pub fn current_bundle_short_version() -> Option<String> {
+    Some(env!("CARGO_PKG_VERSION").to_owned())
+}

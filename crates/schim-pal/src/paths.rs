@@ -28,6 +28,7 @@ pub fn app_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData/Roaming"))
             .join("Schim")
@@ -43,7 +44,11 @@ pub fn app_data_dir() -> PathBuf {
 
 /// Directory storing optional on-demand downloadable components inside [`app_data_dir`].
 pub fn optional_components_dir() -> PathBuf {
-    app_data_dir().join("components")
+    #[cfg(windows)]
+    let base = default_log_dir().parent().unwrap().to_owned();
+    #[cfg(not(windows))]
+    let base = app_data_dir();
+    base.join("components")
 }
 
 /// Tiny TOML state file recording the most recent in-app update version range and read flag.
@@ -67,6 +72,7 @@ pub fn config_file_path() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
         let app_data = std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData").join("Roaming"));
         app_data.join("Schim").join("config.toml")
@@ -111,6 +117,7 @@ pub fn default_log_dir() -> PathBuf {
     #[cfg(windows)]
     {
         std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData/Local"))
             .join("Schim/logs")
