@@ -263,6 +263,41 @@ struct WindowList {
     windows: Vec<WindowRectInfo>,
 }
 
+fn process_name(pid: u32) -> String {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return String::new();
+        }
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return String::new();
+        }
+        std::path::Path::new(&String::from_utf16_lossy(&path[..len as usize]))
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+#[test]
+fn process_names_are_best_effort() {
+    assert!(process_name(0).is_empty());
+    assert_eq!(
+        process_name(std::process::id()),
+        std::env::current_exe()
+            .unwrap()
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+    );
+}
+
 unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> i32 {
     let state = unsafe { &mut *(data as *mut WindowList) };
     let mut pid = 0;
@@ -297,6 +332,7 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> i32 {
     }
     let mut title = [0u16; 256];
     let len = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+    let owner_name = process_name(pid);
     // Split a window spanning monitors before converting from pixels to logical offsets.
     for d in &state.displays {
         let l = rect.left.max(d.bounds.left);
@@ -311,7 +347,7 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> i32 {
             window_id: hwnd as usize as u32,
             owner_pid: pid as i32,
             title: String::from_utf16_lossy(&title[..len as usize]),
-            owner_name: String::new(),
+            owner_name: owner_name.clone(),
             logical_rect: LogicalRect::new(
                 d.info.logical_rect.x + f64::from(l - d.bounds.left) / scale,
                 d.info.logical_rect.y + f64::from(t - d.bounds.top) / scale,
