@@ -41,7 +41,7 @@ Apple Silicon macOS 上通过以下检查。交叉检查未链接或执行 Windo
 - `cargo fmt --all --check`
 - `cargo check --workspace --all-targets --locked --target x86_64-pc-windows-msvc`，无警告。
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- `cargo test --workspace --locked -- --skip vision_ocr`，沙箱内显示器列表为空、NSPasteboard 返回 NULL，沙箱外复跑 181 通过、0 失败、1 忽略、1 过滤。包含组件模拟下载、几何、录制数据等测试。
+- `cargo test --workspace --locked -- --skip vision_ocr`，沙箱内显示器列表为空、NSPasteboard 返回 NULL，评审修复后沙箱外复跑 183 通过、0 失败、1 忽略、1 过滤。包含组件模拟下载、几何、录制数据等测试。
 
 ## Windows 设置与 OCR 语言
 
