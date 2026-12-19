@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use schim_core::recording::{RecordingClipboardState, recording_done_hud_origin};
 use schim_core::{DisplayId, LogicalRect, MonitorInfo, PointF};
 use schim_pal::platform::{
-    RecordingFrame, configure_capture_overlay_window, configure_recording_done_hud,
-    default_clipboard, default_recorder, open_file_in_default_app,
+    RecordingFrame, configure_recording_done_hud, default_clipboard, default_recorder,
+    open_file_in_default_app,
 };
 use schim_pal::{MediaRecorder, RecordingConfig, RecordingFormat};
 use schim_render::{
@@ -141,7 +141,10 @@ impl RecordingSession {
                 .map_err(|e| format!("failed to create HUD window: {e}"))?,
         );
         let hud_rect = LogicalRect::new(hud_x, hud_y, hud_w, hud_h);
-        let _ = configure_capture_overlay_window(&*window, Some(hud_rect));
+        #[cfg(windows)]
+        configure_recording_done_hud(&*window, hud_rect).map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
+        let _ = schim_pal::platform::configure_capture_overlay_window(&*window, Some(hud_rect));
 
         let phys = window.inner_size();
         let win_surface = gpu

@@ -2,6 +2,9 @@
 
 mod capture;
 mod clipboard;
+mod recording_data;
+mod recording_frame;
+pub use recording_frame::{RecordingFrame, configure_recording_done_hud};
 mod hotkey;
 mod icon;
 mod ime;
@@ -18,7 +21,7 @@ pub use window::{
     place_and_configure_pin_window,
 };
 
-use crate::{MediaRecorder, OcrHints, OcrProvider, PalError, RecordingConfig, RecordingSummary};
+use crate::{OcrHints, OcrProvider, PalError};
 use schim_core::{OcrDocument, RgbaFrame};
 
 #[derive(Debug, Default)]
@@ -36,32 +39,9 @@ impl OcrProvider for WindowsOcrProvider {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct WindowsMediaRecorder;
-
-impl WindowsMediaRecorder {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl MediaRecorder for WindowsMediaRecorder {
-    fn start(&mut self, _config: RecordingConfig) -> Result<(), PalError> {
-        Err(PalError::UnsupportedPlatform)
-    }
-
-    fn pause(&mut self) -> Result<(), PalError> {
-        Err(PalError::UnsupportedPlatform)
-    }
-
-    fn resume(&mut self) -> Result<(), PalError> {
-        Err(PalError::UnsupportedPlatform)
-    }
-
-    fn stop(self: Box<Self>) -> Result<RecordingSummary, PalError> {
-        Err(PalError::UnsupportedPlatform)
-    }
-}
+mod recording;
+mod recording_mp4;
+pub use recording::WindowsMediaRecorder;
 
 pub fn has_screen_capture_permission() -> bool {
     true
