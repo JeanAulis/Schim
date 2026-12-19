@@ -205,38 +205,11 @@ fn failed_launch_allows_restage() {
     fs::remove_file(path).unwrap();
 }
 
-/// Component callers supply the pinned digest from their trusted manifest.
-pub fn download_verified(
-    url: &str,
-    dest: &Path,
-    agent: &str,
-    total: u64,
-    sha256: &str,
-    cancel: &AtomicBool,
-    progress: &dyn Fn(u64, u64),
-) -> Result<bool, PalError> {
-    if !download_file_with_progress(url, dest, agent, total, cancel, progress)? {
-        return Ok(false);
-    }
-    verify_download(dest, sha256)?;
-    Ok(true)
-}
-fn verify_download(dest: &Path, expected: &str) -> Result<(), PalError> {
-    let mut guard = Partial(dest.to_owned(), true);
-    if !schim_core::sha256_file(dest)
-        .map_err(fail)?
-        .eq_ignore_ascii_case(expected)
-    {
-        return Err(fail("Checksum mismatch"));
-    }
-    guard.1 = false;
-    Ok(())
-}
 #[test]
 fn failed_verification_removes_partial_file() {
     let path = std::env::temp_dir().join(format!("schim-test-{}.part", std::process::id()));
     fs::File::create_new(&path).unwrap();
-    assert!(verify_download(&path, "invalid").is_err());
+    assert!(super::verify_download(&path, "invalid").is_err());
     assert!(!path.exists());
     assert!(curl("http://example.com", "test", 5).is_err());
 }

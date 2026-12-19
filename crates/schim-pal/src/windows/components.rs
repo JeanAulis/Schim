@@ -10,6 +10,23 @@ use std::{
 #[cfg(windows)]
 use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::*};
 
+/// Shared by the Windows updater and optional component installer after transfer.
+pub fn verify_download(path: &Path, expected: &str) -> Result<String, String> {
+    let result = schim_core::sha256_file(path)
+        .map_err(|e| e.to_string())
+        .and_then(|actual| {
+            if actual.eq_ignore_ascii_case(expected) {
+                Ok(actual)
+            } else {
+                Err("SHA-256 mismatch".to_owned())
+            }
+        });
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
 fn fail(error: impl std::fmt::Display) -> PalError {
     PalError::ComponentFailed(error.to_string())
 }
@@ -78,12 +95,9 @@ fn install(
         if !download(&stage)? || cancel.load(Ordering::Relaxed) {
             return Ok(false);
         }
-        let actual = schim_core::sha256_file(&stage).map_err(fail)?;
+        verify_download(&stage, sha).map_err(fail)?;
         if cancel.load(Ordering::Relaxed) {
             return Ok(false);
-        }
-        if !actual.eq_ignore_ascii_case(sha) {
-            return Err(fail("SHA-256 mismatch"));
         }
         fs::rename(&stage, dest).map_err(fail)?;
         Ok(true)

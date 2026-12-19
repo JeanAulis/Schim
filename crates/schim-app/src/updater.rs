@@ -12,10 +12,12 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use schim_core::i18n::{self, Locale};
+#[cfg(not(windows))]
+use schim_core::sha256_file;
 use schim_core::{
     AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, PostUpdateRecord, ReleaseCheckResult,
     VersionReleaseNote, collect_release_notes, evaluate_releases, parse_github_releases_json,
-    parse_sha256sums, sha256_file,
+    parse_sha256sums,
 };
 use schim_pal::PalError;
 use schim_pal::paths::post_update_record_path;
@@ -375,18 +377,23 @@ where
         version: update.version.clone(),
     });
     let expected_sha = resolve_expected_sha256(update, dmg_name, &user_agent)?;
-    let actual_sha =
-        sha256_file(&tmp_dmg).map_err(|e| format!("failed to read downloaded DMG: {e}"))?;
-    if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-        tracing::error!(
-            expected = %expected_sha,
-            actual = %actual_sha,
-            "SHA-256 mismatch for downloaded DMG"
-        );
-        return Err(t.update_err_checksum_mismatch.to_string());
+    #[cfg(windows)]
+    let actual_sha = schim_pal::windows::verify_download(&tmp_dmg, &expected_sha)
+        .map_err(|_| t.update_err_checksum_mismatch.to_string())?;
+    #[cfg(not(windows))]
+    {
+        let actual_sha =
+            sha256_file(&tmp_dmg).map_err(|e| format!("failed to read downloaded DMG: {e}"))?;
+        if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+            tracing::error!(
+                expected = %expected_sha,
+                actual = %actual_sha,
+                "SHA-256 mismatch for downloaded DMG"
+            );
+            return Err(t.update_err_checksum_mismatch.to_string());
+        }
+        tracing::info!(sha256 = %actual_sha, "verified downloaded DMG SHA-256");
     }
-    tracing::info!(sha256 = %actual_sha, "verified downloaded DMG SHA-256");
-
     if cancel.load(Ordering::Relaxed) {
         return Ok(InstallOutcome::Cancelled);
     }
