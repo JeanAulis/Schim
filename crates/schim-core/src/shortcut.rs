@@ -210,6 +210,38 @@ impl HotkeyBinding {
         out
     }
 
+    /// Formats using Windows-style labels (`Ctrl+Shift+A`, `Win+S`, `Ctrl+Middle Click`).
+    pub fn display_windows(&self) -> String {
+        let mut parts: Vec<String> = Vec::with_capacity(5);
+        if self.modifiers.cmd {
+            parts.push("Win".into());
+        }
+        if self.modifiers.ctrl {
+            parts.push("Ctrl".into());
+        }
+        if self.modifiers.alt {
+            parts.push("Alt".into());
+        }
+        if self.modifiers.shift {
+            parts.push("Shift".into());
+        }
+        let key = match self.key {
+            ShortcutKey::Escape => "Esc".to_string(),
+            ShortcutKey::Mouse(g) => g.label().to_string(),
+            other => other.to_string(),
+        };
+        parts.push(key);
+        parts.join("+")
+    }
+
+    pub fn display_platform(&self) -> String {
+        if cfg!(windows) {
+            self.display_windows()
+        } else {
+            self.display_macos()
+        }
+    }
+
     /// Global OS hotkeys must carry `Cmd`/`Ctrl`/`Alt` or be a function key (`F1..=F12`)
     /// so normal typing isn't hijacked system-wide. Mouse gestures can never be global.
     pub fn is_valid_global(&self) -> bool {
@@ -222,15 +254,18 @@ impl HotkeyBinding {
     /// of modes, then closes) are fixed except for the capture slot that owns them by default.
     fn is_reserved_for(&self, slot: ShortcutSlot) -> bool {
         let m = self.modifiers;
-        if m.ctrl || m.alt {
+        let primary = (m.cmd && !m.ctrl) || (cfg!(windows) && m.ctrl && !m.cmd);
+        if m.alt {
             return false;
         }
-        match (m.cmd, m.shift, self.key) {
+        match (primary, m.shift, self.key) {
             (true, false, ShortcutKey::Char('C' | 'Z')) | (true, true, ShortcutKey::Char('Z')) => {
                 true
             }
             (true, false, ShortcutKey::Char('S')) => slot != ShortcutSlot::CaptureSave,
-            (false, false, ShortcutKey::Escape) => slot != ShortcutSlot::CaptureCancel,
+            (false, false, ShortcutKey::Escape) if !m.cmd && !m.ctrl => {
+                slot != ShortcutSlot::CaptureCancel
+            }
             _ => false,
         }
     }
@@ -315,7 +350,7 @@ impl FromStr for HotkeyBinding {
                 continue;
             }
             match lower.as_str() {
-                "cmd" | "command" | "super" | "meta" | "⌘" => mods.cmd = true,
+                "cmd" | "command" | "win" | "super" | "meta" | "⌘" => mods.cmd = true,
                 "ctrl" | "control" | "⌃" => mods.ctrl = true,
                 "alt" | "opt" | "option" | "⌥" => mods.alt = true,
                 "shift" | "⇧" => mods.shift = true,
@@ -551,17 +586,26 @@ pub struct ShortcutConfig {
 
 impl Default for ShortcutConfig {
     fn default() -> Self {
+        let (primary, primary_shift) = if cfg!(windows) {
+            (
+                ShortcutModifiers {
+                    ctrl: true,
+                    ..ShortcutModifiers::NONE
+                },
+                ShortcutModifiers {
+                    ctrl: true,
+                    shift: true,
+                    ..ShortcutModifiers::NONE
+                },
+            )
+        } else {
+            (ShortcutModifiers::CMD, ShortcutModifiers::CMD_SHIFT)
+        };
         Self {
-            global_capture: HotkeyBinding::new(
-                ShortcutModifiers::CMD_SHIFT,
-                ShortcutKey::Char('A'),
-            ),
-            global_ocr: HotkeyBinding::new(ShortcutModifiers::CMD_SHIFT, ShortcutKey::Char('O')),
-            global_record: HotkeyBinding::new(ShortcutModifiers::CMD_SHIFT, ShortcutKey::Char('R')),
-            global_unlock_pins: HotkeyBinding::new(
-                ShortcutModifiers::CMD_SHIFT,
-                ShortcutKey::Char('U'),
-            ),
+            global_capture: HotkeyBinding::new(primary_shift, ShortcutKey::Char('A')),
+            global_ocr: HotkeyBinding::new(primary_shift, ShortcutKey::Char('O')),
+            global_record: HotkeyBinding::new(primary_shift, ShortcutKey::Char('R')),
+            global_unlock_pins: HotkeyBinding::new(primary_shift, ShortcutKey::Char('U')),
             global_toggle_cursor: HotkeyBinding::new(
                 ShortcutModifiers {
                     alt: true,
@@ -576,7 +620,7 @@ impl Default for ShortcutConfig {
             local_passthrough: HotkeyBinding::key_only(ShortcutKey::Char('P')),
             local_copy_color: HotkeyBinding::key_only(ShortcutKey::Char('C')),
             capture_copy: HotkeyBinding::key_only(ShortcutKey::Enter),
-            capture_save: HotkeyBinding::new(ShortcutModifiers::CMD, ShortcutKey::Char('S')),
+            capture_save: HotkeyBinding::new(primary, ShortcutKey::Char('S')),
             capture_scroll: HotkeyBinding::key_only(ShortcutKey::Char('L')),
             capture_cancel: HotkeyBinding::key_only(ShortcutKey::Escape),
         }
@@ -809,8 +853,9 @@ mod tests {
     fn capture_action_defaults_keep_existing_keys() {
         let cfg = ShortcutConfig::default();
         let lookup = |raw: &str| cfg.capture_action_for(raw.parse().unwrap());
+        let default_save = if cfg!(windows) { "Ctrl+S" } else { "Cmd+S" };
         assert_eq!(lookup("Enter"), Some(ShortcutSlot::CaptureCopy));
-        assert_eq!(lookup("Cmd+S"), Some(ShortcutSlot::CaptureSave));
+        assert_eq!(lookup(default_save), Some(ShortcutSlot::CaptureSave));
         assert_eq!(lookup("T"), Some(ShortcutSlot::LocalPin));
         assert_eq!(lookup("O"), Some(ShortcutSlot::LocalOcr));
         assert_eq!(lookup("Escape"), Some(ShortcutSlot::CaptureCancel));
@@ -851,8 +896,13 @@ local_copy_color = "C"
         assert_eq!(parsed.capture_cancel, defaults.capture_cancel);
 
         let out = toml::to_string(&parsed).expect("serialize shortcuts");
+        let expected_save = if cfg!(windows) {
+            "capture_save = \"Ctrl+S\""
+        } else {
+            "capture_save = \"Cmd+S\""
+        };
         assert!(out.contains("capture_copy = \"Enter\""), "{out}");
-        assert!(out.contains("capture_save = \"Cmd+S\""), "{out}");
+        assert!(out.contains(expected_save), "{out}");
         assert!(out.contains("capture_cancel = \"Escape\""), "{out}");
         let back: ShortcutConfig = toml::from_str(&out).expect("reparse");
         assert_eq!(back, parsed);
@@ -988,5 +1038,15 @@ capture_copy = "DoubleClickLeft"
             legacy.global_toggle_cursor,
             "Option+Shift+M".parse().unwrap()
         );
+    }
+
+    #[test]
+    fn windows_display_and_win_alias() {
+        let win_a: HotkeyBinding = "Win+Shift+A".parse().expect("parse Win alias");
+        assert_eq!(win_a.display_windows(), "Win+Shift+A");
+        let ctrl_s: HotkeyBinding = "Ctrl+S".parse().expect("parse Ctrl+S");
+        assert_eq!(ctrl_s.display_windows(), "Ctrl+S");
+        let esc: HotkeyBinding = "Escape".parse().expect("parse Escape");
+        assert_eq!(esc.display_windows(), "Esc");
     }
 }
