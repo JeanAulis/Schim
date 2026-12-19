@@ -10,7 +10,17 @@ mod hover_tooltip;
 mod large_alloc;
 mod logging;
 mod ocr_job;
+#[cfg(target_os = "macos")]
 mod ocr_worker;
+#[cfg(not(target_os = "macos"))]
+mod ocr_worker {
+    // Only Vision needs the subprocess and its Unix pipe protocol.
+    pub fn provider() -> &'static dyn schim_pal::OcrProvider {
+        static OCR: std::sync::LazyLock<Box<dyn schim_pal::OcrProvider>> =
+            std::sync::LazyLock::new(schim_pal::platform::default_ocr);
+        OCR.as_ref()
+    }
+}
 mod pin_window;
 mod recording_session;
 mod scroll_session;
@@ -215,6 +225,7 @@ enum AppUserEvent {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "macos")]
     if args.iter().any(|a| a == ocr_worker::WORKER_FLAG) {
         return ocr_worker::run_worker();
     }
