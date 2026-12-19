@@ -67,34 +67,90 @@ fn notify(hwnd: HWND, command: u32, icon: HICON) -> bool {
     unsafe { Shell_NotifyIconW(command, &data) != 0 }
 }
 
-fn select_action(hwnd: HWND, shortcuts: &ShortcutConfig) -> Option<SystemAction> {
+use schim_core::settings::MenuBarClick;
+#[derive(Default, Clone)]
+struct State {
+    click: MenuBarClick,
+    pins: bool,
+    cursor: bool,
+    recording: bool,
+    version: Option<String>,
+}
+fn left(click: MenuBarClick) -> Option<SystemAction> {
+    Some(match click {
+        MenuBarClick::Disabled => return None,
+        MenuBarClick::QuickOcr => SystemAction::StartOcrCapture,
+        MenuBarClick::Record => SystemAction::StartRecording,
+        _ => SystemAction::StartCapture,
+    })
+}
+#[test]
+fn click_mapping() {
+    assert!(left(MenuBarClick::Disabled).is_none());
+    assert!(matches!(
+        left(MenuBarClick::QuickOcr),
+        Some(SystemAction::StartOcrCapture)
+    ));
+    assert!(matches!(
+        left(MenuBarClick::Record),
+        Some(SystemAction::StartRecording)
+    ));
+}
+fn select_action(hwnd: HWND, shortcuts: &ShortcutConfig, state: &State) -> Option<SystemAction> {
     let menu = unsafe { CreatePopupMenu() };
     if menu.is_null() {
         return None;
     }
     let t = i18n::t();
-    let capture = shortcuts.global_capture.display_platform();
-    let unlock = shortcuts.global_unlock_pins.display_platform();
+    use SystemAction::*;
+    let label = |title: &str, key: schim_core::HotkeyBinding| {
+        format!("{}\t{}", title, key.display_platform())
+    };
     let items = [
         (
-            i18n::fill(t.tray_capture, &[&capture]),
-            SystemAction::StartCapture,
+            label(t.tray_capture, shortcuts.global_capture),
+            StartCapture,
         ),
         (
-            i18n::fill(t.tray_unlock_pins, &[&unlock]),
-            SystemAction::UnlockAllPins,
+            label(t.tray_show_capture_cursor, shortcuts.global_toggle_cursor),
+            ToggleCaptureCursor,
         ),
-        (t.tray_close_pins.into(), SystemAction::CloseAllPins),
+        (label(t.tray_ocr, shortcuts.global_ocr), StartOcrCapture),
+        if state.recording {
+            (
+                label(t.tray_stop_recording, shortcuts.global_record),
+                StopRecording,
+            )
+        } else {
+            (
+                label(t.tray_record, shortcuts.global_record),
+                StartRecording,
+            )
+        },
         (
-            t.tray_shortcut_settings.into(),
-            SystemAction::OpenShortcutSettings,
+            label(t.tray_unlock_pins, shortcuts.global_unlock_pins),
+            UnlockAllPins,
         ),
-        (t.tray_reload_config.into(), SystemAction::ReloadConfig),
-        (t.tray_quit.into(), SystemAction::Quit),
+        (t.tray_close_pins.into(), CloseAllPins),
+        (t.tray_shortcut_settings.into(), OpenShortcutSettings),
+        (t.tray_reload_config.into(), ReloadConfig),
+        (
+            state.version.as_deref().map_or_else(
+                || t.tray_check_updates.to_string(),
+                |v| i18n::fill(t.tray_update_available, &[v]),
+            ),
+            CheckForUpdates,
+        ),
+        (t.tray_quit.into(), Quit),
     ];
-    for (i, (title, _)) in items.iter().enumerate() {
+    for (i, (title, action)) in items.iter().enumerate() {
+        let flags = match action {
+            ToggleCaptureCursor if state.cursor => MF_CHECKED,
+            UnlockAllPins | CloseAllPins if !state.pins => MF_GRAYED,
+            _ => MF_STRING,
+        };
         let wide: Vec<_> = title.encode_utf16().chain(Some(0)).collect();
-        unsafe { AppendMenuW(menu, MF_STRING, i + 1, wide.as_ptr()) };
+        unsafe { AppendMenuW(menu, flags, i + 1, wide.as_ptr()) };
     }
     let mut cursor = POINT::default();
     let id = unsafe {
@@ -117,6 +173,7 @@ fn select_action(hwnd: HWND, shortcuts: &ShortcutConfig) -> Option<SystemAction>
 }
 
 pub struct WindowsStatusBar {
+    state: Rc<RefCell<State>>,
     window: HiddenWindow,
     shortcuts: Rc<RefCell<ShortcutConfig>>,
     icon: Rc<RefCell<TrayIcon>>,
@@ -129,6 +186,8 @@ impl WindowsStatusBar {
     {
         let mut window = HiddenWindow::new()?;
         let shortcuts = Rc::new(RefCell::new(shortcuts.clone()));
+        let state = Rc::new(RefCell::new(State::default()));
+        let listener = state.clone();
         let current = Rc::clone(&shortcuts);
         let icon = Rc::new(RefCell::new(TrayIcon::new(window.hwnd)));
         let listener_icon = Rc::clone(&icon);
@@ -154,10 +213,16 @@ impl WindowsStatusBar {
                 return None;
             }
             match event as u32 {
-                WM_LBUTTONUP => on_action(SystemAction::StartCapture),
+                WM_LBUTTONUP => {
+                    let click = listener.borrow().click;
+                    if let Some(a) = left(click) {
+                        on_action(a)
+                    }
+                }
                 WM_RBUTTONUP => {
                     let snapshot = current.borrow().clone();
-                    if let Some(action) = select_action(hwnd, &snapshot) {
+                    if let Some(action) = select_action(hwnd, &snapshot, &listener.borrow().clone())
+                    {
                         on_action(action);
                     }
                 }
@@ -171,17 +236,28 @@ impl WindowsStatusBar {
             ));
         }
         Ok(Self {
+            state,
             window,
             shortcuts,
             icon,
         })
     }
 
-    pub fn set_capture_cursor(&self, _enabled: bool) {}
-    pub fn set_has_pins(&self, _has_pins: bool) {}
-    pub fn set_recording(&self, _recording: bool, _binding: &schim_core::HotkeyBinding) {}
-    pub fn set_menu_bar_click(&self, _click: schim_core::settings::MenuBarClick) {}
-    pub fn set_update_available(&mut self, _version: Option<&str>) {}
+    pub fn set_capture_cursor(&self, _enabled: bool) {
+        self.state.borrow_mut().cursor = _enabled;
+    }
+    pub fn set_has_pins(&self, _has_pins: bool) {
+        self.state.borrow_mut().pins = _has_pins;
+    }
+    pub fn set_recording(&self, _recording: bool, _binding: &schim_core::HotkeyBinding) {
+        self.state.borrow_mut().recording = _recording;
+    }
+    pub fn set_menu_bar_click(&self, _click: schim_core::settings::MenuBarClick) {
+        self.state.borrow_mut().click = _click;
+    }
+    pub fn set_update_available(&mut self, _version: Option<&str>) {
+        self.state.borrow_mut().version = _version.map(String::from);
+    }
 
     pub fn update_shortcuts(&self, shortcuts: &ShortcutConfig) {
         self.shortcuts.replace(shortcuts.clone());

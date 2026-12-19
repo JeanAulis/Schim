@@ -4,8 +4,14 @@ use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::WM
 use super::window::HiddenWindow;
 use crate::{PalError, SystemAction};
 
-const ACTIONS: [(ShortcutSlot, SystemAction); 2] = [
+const ACTIONS: [(ShortcutSlot, SystemAction); 5] = [
     (ShortcutSlot::GlobalCapture, SystemAction::StartCapture),
+    (ShortcutSlot::GlobalOcr, SystemAction::StartOcrCapture),
+    (ShortcutSlot::GlobalRecord, SystemAction::StartRecording),
+    (
+        ShortcutSlot::GlobalToggleCursor,
+        SystemAction::ToggleCaptureCursor,
+    ),
     (ShortcutSlot::GlobalUnlockPins, SystemAction::UnlockAllPins),
 ];
 
@@ -114,4 +120,14 @@ impl Drop for WindowsGlobalHotkeys {
     fn drop(&mut self) {
         self.unregister();
     }
+}
+
+#[test]
+fn case_aliases_conflict() {
+    let mut a = ShortcutConfig::default().global_capture;
+    a.key = ShortcutKey::Char('a');
+    let mut b = a;
+    b.key = ShortcutKey::Char('A');
+    assert!(native_binding(a).is_some());
+    assert_eq!(native_binding(a), native_binding(b));
 }
