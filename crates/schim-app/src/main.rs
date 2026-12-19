@@ -2067,9 +2067,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     open_screen_recording_settings();
                 } else {
                     tracing::info!(
-                        capture = %self.config.shortcuts.global_capture.display_macos(),
-                        ocr = %self.config.shortcuts.global_ocr.display_macos(),
-                        record = %self.config.shortcuts.global_record.display_macos(),
+                        capture = %self.config.shortcuts.global_capture.display_platform(),
+                        ocr = %self.config.shortcuts.global_ocr.display_platform(),
+                        record = %self.config.shortcuts.global_record.display_platform(),
                         "Screen Recording permission granted"
                     );
                 }

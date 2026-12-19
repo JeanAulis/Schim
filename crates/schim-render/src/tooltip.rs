@@ -79,18 +79,18 @@ pub fn toolbar_tooltip(
         ToolbarButtonKind::StrokeIncrease => t.tip_stroke_increase.to_owned(),
         ToolbarButtonKind::Undo => with_key(t.tip_undo, UNDO),
         ToolbarButtonKind::Redo => with_key(t.tip_redo, REDO),
-        ToolbarButtonKind::Pin => with_key(t.tip_pin, &shortcuts.local_pin.display_macos()),
-        ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_macos()),
+        ToolbarButtonKind::Pin => with_key(t.tip_pin, &shortcuts.local_pin.display_platform()),
+        ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_platform()),
         ToolbarButtonKind::RecordMp4 => t.tip_record_mp4.to_owned(),
         ToolbarButtonKind::RecordGif => t.tip_record_gif.to_owned(),
         ToolbarButtonKind::ScrollCapture => with_key(
             t.tip_scroll_capture,
-            &shortcuts.capture_scroll.display_macos(),
+            &shortcuts.capture_scroll.display_platform(),
         ),
         // On the capture toolbar these three follow the user's after-capture shortcuts.
         ToolbarButtonKind::Save => match surface {
             ToolbarSurface::Capture => {
-                with_key(t.tip_save, &shortcuts.capture_save.display_macos())
+                with_key(t.tip_save, &shortcuts.capture_save.display_platform())
             }
             ToolbarSurface::Pin => with_key(t.tip_save, SAVE),
         },
@@ -107,17 +107,17 @@ pub fn toolbar_tooltip(
         }
         ToolbarButtonKind::Copy => match surface {
             ToolbarSurface::Capture => {
-                with_key(t.tip_confirm, &shortcuts.capture_copy.display_macos())
+                with_key(t.tip_confirm, &shortcuts.capture_copy.display_platform())
             }
             ToolbarSurface::Pin => with_key(t.tip_copy, COPY),
         },
         ToolbarButtonKind::Cancel => match surface {
             ToolbarSurface::Capture => {
-                with_key(t.tip_cancel, &shortcuts.capture_cancel.display_macos())
+                with_key(t.tip_cancel, &shortcuts.capture_cancel.display_platform())
             }
             ToolbarSurface::Pin => with_key(
                 t.tip_done_editing,
-                &shortcuts.local_edit_pin.display_macos(),
+                &shortcuts.local_edit_pin.display_platform(),
             ),
         },
     })
@@ -127,11 +127,11 @@ pub fn toolbar_tooltip(
 pub fn pin_action_tooltip(kind: PinActionKind, shortcuts: &ShortcutConfig) -> String {
     let t = i18n::t();
     let (template, key) = match kind {
-        PinActionKind::EditToggle => (t.tip_pin_edit, shortcuts.local_edit_pin.display_macos()),
-        PinActionKind::OcrToggle => (t.tip_ocr, shortcuts.local_ocr.display_macos()),
+        PinActionKind::EditToggle => (t.tip_pin_edit, shortcuts.local_edit_pin.display_platform()),
+        PinActionKind::OcrToggle => (t.tip_ocr, shortcuts.local_ocr.display_platform()),
         PinActionKind::PassthroughToggle => (
             t.tip_pin_passthrough,
-            shortcuts.local_passthrough.display_macos(),
+            shortcuts.local_passthrough.display_platform(),
         ),
         PinActionKind::Copy => (t.tip_copy, COPY.to_owned()),
         PinActionKind::Close => (t.tip_pin_close, ESCAPE.to_owned()),

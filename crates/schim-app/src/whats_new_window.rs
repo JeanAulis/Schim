@@ -228,7 +228,9 @@ impl WhatsNewWindow {
         }
         match event.physical_key {
             PhysicalKey::Code(KeyCode::Escape) => WhatsNewOutcome::CloseWindow,
-            PhysicalKey::Code(KeyCode::KeyW) if self.modifiers.super_key() => {
+            PhysicalKey::Code(KeyCode::KeyW)
+                if crate::settings_window::primary_modifier(self.modifiers) =>
+            {
                 WhatsNewOutcome::CloseWindow
             }
             _ => WhatsNewOutcome::None,

@@ -748,7 +748,7 @@ impl PinWindow {
             return PinEventOutcome::Redraw;
         }
 
-        let cmd = self.modifiers.super_key();
+        let cmd = crate::settings_window::primary_modifier(self.modifiers);
         let shift = self.modifiers.shift_key();
 
         match logical_key {

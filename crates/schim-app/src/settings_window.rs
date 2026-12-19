@@ -870,26 +870,26 @@ impl SettingsWindow {
         } else {
             match event.physical_key {
                 PhysicalKey::Code(KeyCode::Escape) => SettingsOutcome::CloseWindow,
-                PhysicalKey::Code(KeyCode::KeyW) if self.modifiers.super_key() => {
+                PhysicalKey::Code(KeyCode::KeyW) if primary_modifier(self.modifiers) => {
                     SettingsOutcome::CloseWindow
                 }
-                PhysicalKey::Code(KeyCode::Digit1) if self.modifiers.super_key() => {
+                PhysicalKey::Code(KeyCode::Digit1) if primary_modifier(self.modifiers) => {
                     self.switch_category(SettingsCategory::General);
                     SettingsOutcome::Redraw
                 }
-                PhysicalKey::Code(KeyCode::Digit2) if self.modifiers.super_key() => {
+                PhysicalKey::Code(KeyCode::Digit2) if primary_modifier(self.modifiers) => {
                     self.switch_category(SettingsCategory::Capture);
                     SettingsOutcome::Redraw
                 }
-                PhysicalKey::Code(KeyCode::Digit3) if self.modifiers.super_key() => {
+                PhysicalKey::Code(KeyCode::Digit3) if primary_modifier(self.modifiers) => {
                     self.switch_category(SettingsCategory::Recording);
                     SettingsOutcome::Redraw
                 }
-                PhysicalKey::Code(KeyCode::Digit4) if self.modifiers.super_key() => {
+                PhysicalKey::Code(KeyCode::Digit4) if primary_modifier(self.modifiers) => {
                     self.switch_category(SettingsCategory::Shortcuts);
                     SettingsOutcome::Redraw
                 }
-                PhysicalKey::Code(KeyCode::Digit5) if self.modifiers.super_key() => {
+                PhysicalKey::Code(KeyCode::Digit5) if primary_modifier(self.modifiers) => {
                     self.switch_category(SettingsCategory::Logs);
                     SettingsOutcome::Redraw
                 }
@@ -944,7 +944,7 @@ impl SettingsWindow {
                 self.saved_until = None;
                 self.status_message = i18n::fill(
                     i18n::t().settings_status_updated,
-                    &[&slot.label(), &binding.display_macos()],
+                    &[&slot.label(), &binding.display_platform()],
                 );
                 self.status_is_error = false;
                 SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit)
@@ -1676,5 +1676,13 @@ mod tests {
         assert!(line.contains('…'));
         assert!(line.ends_with(".png"));
         assert!(line.chars().count() <= 48);
+    }
+}
+
+pub fn primary_modifier(modifiers: ModifiersState) -> bool {
+    if cfg!(windows) {
+        modifiers.control_key()
+    } else {
+        modifiers.super_key()
     }
 }

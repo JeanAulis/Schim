@@ -514,7 +514,7 @@ impl ScrollCaptureSession {
             Key::Named(NamedKey::Escape) => ScrollHudOutcome::Cancel,
             Key::Named(NamedKey::Enter) => ScrollHudOutcome::FinishCopy,
             Key::Character(ch)
-                if self.modifiers.super_key()
+                if crate::settings_window::primary_modifier(self.modifiers)
                     && self.modifiers.shift_key()
                     && ch.eq_ignore_ascii_case("s") =>
             {
