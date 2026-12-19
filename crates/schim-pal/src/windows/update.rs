@@ -145,10 +145,11 @@ pub fn stage_executable(src: &Path, target: &Path, hash: &str) -> Result<(), Pal
 }
 pub fn schedule_relaunch_app(target: &Path) -> Result<(), PalError> {
     let next = staged(target);
-    let hash = APPROVED
+    let mut approved = APPROVED
         .lock()
-        .map_err(|_| fail("Update lock unavailable"))?
-        .take()
+        .map_err(|_| fail("Update lock unavailable"))?;
+    let hash = approved
+        .as_ref()
         .ok_or_else(|| fail("No verified update"))?;
     let script = format!(
         "{}\n{}\n{}",
@@ -170,18 +171,38 @@ throw
 }
 Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
 } catch {
+$reason=$_.Exception.Message
+Remove-Item -LiteralPath $env:S_NEW -ErrorAction SilentlyContinue
+(New-Object -ComObject WScript.Shell).Popup("Schim update failed: $reason",0,"Schim",16)
 Start-Process -FilePath $env:S_TARGET
 }
 "#
     );
-    powershell(&script)
+    let launched = powershell(&script)
         .env("S_PID", std::process::id().to_string())
         .env("S_TARGET", target)
-        .env("S_NEW", next)
+        .env("S_NEW", &next)
         .env("S_HASH", hash)
-        .spawn()
-        .map_err(fail)?;
+        .spawn();
+    approved.take();
+    complete_launch(&next, launched.map(|_| ()))
+}
+
+fn complete_launch(next: &Path, result: std::io::Result<()>) -> Result<(), PalError> {
+    if let Err(e) = result {
+        fs::remove_file(next).map_err(fail)?;
+        return Err(fail(e));
+    }
     Ok(())
+}
+#[test]
+fn failed_launch_allows_restage() {
+    let path = std::env::temp_dir().join(format!("schim-{}.next.exe", std::process::id()));
+    fs::File::create_new(&path).unwrap();
+    assert!(complete_launch(&path, Err(std::io::Error::other("spawn"))).is_err());
+    fs::File::create_new(&path).unwrap();
+    complete_launch(&path, Ok(())).unwrap();
+    fs::remove_file(path).unwrap();
 }
 
 /// Component callers supply the pinned digest from their trusted manifest.
