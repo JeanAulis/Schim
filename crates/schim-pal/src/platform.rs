@@ -35,9 +35,7 @@ mod imp {
         StubStatusToast as PlatformStatusToast, choose_directory_dialog, choose_save_file_dialog,
         configure_recording_done_hud, current_app_bundle_path, current_bundle_short_version,
         download_file_with_progress, fetch_text_url, install_dmg_into_app_bundle,
-        install_optional_component, is_update_target_writable, open_url_in_browser,
-        probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
-        show_warning_alert,
+        is_update_target_writable, open_url_in_browser, schedule_relaunch_app, show_warning_alert,
     };
     #[cfg(not(windows))]
     pub use crate::stubs::{
@@ -45,8 +43,9 @@ mod imp {
         StubPlatform as PlatformCapturer, StubPlatform as PlatformClipboard,
         StubPlatform as PlatformOcr, StubPlatform as PlatformRecorder,
         StubStatusBar as PlatformStatusBar, configure_capture_overlay_window, focus_regular_window,
-        has_screen_capture_permission, open_file_in_default_app, open_screen_recording_settings,
-        place_and_configure_pin_window,
+        has_screen_capture_permission, install_optional_component, open_file_in_default_app,
+        open_screen_recording_settings, place_and_configure_pin_window, probe_optional_component,
+        show_optional_component_prompt,
     };
     #[cfg(windows)]
     pub use crate::windows::{
@@ -54,8 +53,9 @@ mod imp {
         WindowsImeSession as PlatformImeSession, WindowsMediaRecorder as PlatformRecorder,
         WindowsOcrProvider as PlatformOcr, WindowsScreenCapturer as PlatformCapturer,
         WindowsStatusBar as PlatformStatusBar, configure_capture_overlay_window,
-        focus_regular_window, has_screen_capture_permission, open_file_in_default_app,
-        open_screen_recording_settings, place_and_configure_pin_window,
+        focus_regular_window, has_screen_capture_permission, install_optional_component,
+        open_file_in_default_app, open_screen_recording_settings, place_and_configure_pin_window,
+        probe_optional_component, show_optional_component_prompt,
     };
 }
 
@@ -229,3 +229,7 @@ pub fn local_timestamp_now() -> String {
 #[cfg(all(test, not(windows)))]
 #[path = "windows/ocr.rs"]
 mod windows_ocr_tests;
+
+#[cfg(all(test, not(windows)))]
+#[path = "windows/components.rs"]
+mod windows_component_tests;

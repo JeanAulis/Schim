@@ -224,3 +224,11 @@ fn pal_err_msg(err: PalError) -> String {
         other => other.to_string(),
     }
 }
+
+/// Windows owns language packs. Never enqueue them as Schim downloads.
+#[cfg(windows)]
+pub fn prompt_ocr_language() {
+    if let Err(error) = schim_pal::windows::prompt_ocr_language() {
+        tracing::warn!(%error,"OCR language settings unavailable");
+    }
+}

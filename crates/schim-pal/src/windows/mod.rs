@@ -2,6 +2,7 @@
 
 mod capture;
 mod clipboard;
+mod components;
 mod hotkey;
 mod icon;
 mod ime;
@@ -20,7 +21,8 @@ pub use window::{
 
 mod ocr;
 use crate::{MediaRecorder, PalError, RecordingConfig, RecordingSummary};
-pub use ocr::WindowsOcrProvider;
+pub use components::*;
+pub use ocr::{MISSING_PACK, WindowsOcrProvider};
 
 #[derive(Debug, Default)]
 pub struct WindowsMediaRecorder;
