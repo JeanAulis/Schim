@@ -48,8 +48,26 @@ if($env:S_FILTER){$d.Filter="$env:S_FILTER|$env:S_FILTER"}
 if($d.ShowDialog() -eq 'OK'){
 if($env:S_KIND -eq 'folder'){[Console]::Write($d.SelectedPath)}else{[Console]::Write($d.FileName)}
 }
-"#).env("S_KIND",kind).env("S_DIR",dir.unwrap_or(Path::new(""))).env("S_NAME",name).env("S_FILTER",filter).output().ok()?;
-    (output.status.success() && !output.stdout.is_empty())
+"#).env("S_KIND",kind).env("S_DIR",dir.unwrap_or(Path::new(""))).env("S_NAME",name).env("S_FILTER",filter).output();
+    let output = match output {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            show_warning_alert(
+                "Schim",
+                &format!(
+                    "Windows dialog failed ({}): {}",
+                    o.status,
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+            );
+            return None;
+        }
+        Err(e) => {
+            show_warning_alert("Schim", &e.to_string());
+            return None;
+        }
+    };
+    (!output.stdout.is_empty())
         .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).as_ref()))
 }
 pub fn choose_directory_dialog(dir: Option<&Path>) -> Option<PathBuf> {
