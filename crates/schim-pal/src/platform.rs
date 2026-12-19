@@ -150,7 +150,7 @@ pub fn double_click_interval() -> std::time::Duration {
     }
     #[cfg(windows)]
     {
-        let ms = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDoubleClickTime() };
+        let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
         if ms > 0 {
             return std::time::Duration::from_millis(ms.clamp(150, 2000).into());
         }
