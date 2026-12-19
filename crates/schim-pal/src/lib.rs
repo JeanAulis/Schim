@@ -73,6 +73,8 @@ impl CaptureTrace {
 pub struct CapturePreview {
     pub display: DisplayId,
     pub callback_us: u64,
+    #[cfg(windows)]
+    pub frame: Arc<RgbaFrame>,
     #[cfg(target_os = "macos")]
     pub image: objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>,
 }

@@ -159,7 +159,9 @@ pub fn configure_capture_overlay_window(
 ) -> Result<(), PalError> {
     let hwnd = hwnd(window)?;
     // Best effort on versions predating Windows 10 2004.
-    unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+    if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
+        tracing::warn!("display affinity unavailable, overlay may appear in capture");
+    }
     place(hwnd, rect, SWP_SHOWWINDOW)
 }
 
@@ -239,5 +241,57 @@ pub fn open_file_in_default_app(path: &Path) {
     };
     if result as isize <= 32 {
         tracing::warn!(code = result as isize, "ShellExecuteW failed");
+    }
+}
+
+// Paint the input window once, until wgpu presents its first editor frame.
+// Explicit channel masks let GDI read the shared RGBA buffer without copying.
+pub struct FreezeLayer;
+impl FreezeLayer {
+    pub fn show(
+        window: &impl HasWindowHandle,
+        preview: &crate::CapturePreview,
+    ) -> Result<Self, PalError> {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let hwnd = hwnd(window)?;
+        let f = &preview.frame;
+        let (w, h) = (f.width as i32, f.height as i32);
+        let header = BITMAPV4HEADER {
+            bV4Size: std::mem::size_of::<BITMAPV4HEADER>() as u32,
+            bV4Width: w,
+            bV4Height: -h,
+            bV4Planes: 1,
+            bV4BitCount: 32,
+            bV4V4Compression: BI_BITFIELDS,
+            bV4RedMask: 255,
+            bV4GreenMask: 0xff00,
+            bV4BlueMask: 0xff0000,
+            ..Default::default()
+        };
+        unsafe {
+            let dc = GetDC(hwnd);
+            if dc.is_null() {
+                return Err(error("GetDC"));
+            }
+            let rows = SetDIBitsToDevice(
+                dc,
+                0,
+                0,
+                f.width,
+                f.height,
+                0,
+                0,
+                0,
+                f.height,
+                f.data.as_ptr().cast(),
+                std::ptr::from_ref(&header).cast(),
+                DIB_RGB_COLORS,
+            );
+            ReleaseDC(hwnd, dc);
+            if rows == 0 {
+                return Err(error("SetDIBitsToDevice"));
+            }
+        }
+        Ok(Self)
     }
 }

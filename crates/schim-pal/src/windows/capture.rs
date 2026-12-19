@@ -106,7 +106,11 @@ impl Drop for Bitmap {
     }
 }
 
-fn snapshot(screen: &ScreenDc, display: &Display) -> Result<RgbaFrame, PalError> {
+fn snapshot(
+    screen: &ScreenDc,
+    display: &Display,
+    cursor: Option<&Cursor>,
+) -> Result<RgbaFrame, PalError> {
     let size = display.info.physical_size;
     let (w, h) = (size.width as i32, size.height as i32);
     let len = (size.width as usize)
@@ -141,6 +145,21 @@ fn snapshot(screen: &ScreenDc, display: &Display) -> Result<RgbaFrame, PalError>
         )
     };
     let copy_error = (copied == 0).then(|| error("BitBlt"));
+    if let Some(cursor) = cursor {
+        unsafe {
+            DrawIconEx(
+                dc.0,
+                cursor.x - display.bounds.left,
+                cursor.y - display.bounds.top,
+                cursor.icon,
+                0,
+                0,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            );
+        }
+    }
     // Destroy the memory DC before reading the bitmap, including on copy failure.
     drop(dc);
     if let Some(err) = copy_error {
@@ -197,21 +216,34 @@ impl ScreenCapturer for WindowsScreenCapturer {
     }
 
     fn capture_all_displays(&self) -> Result<Vec<CapturedDisplayFrame>, PalError> {
-        let displays = monitors()?;
-        let raw = unsafe { GetDC(null_mut()) };
-        if raw.is_null() {
-            return Err(error("GetDC"));
-        }
-        let screen = ScreenDc(raw);
-        displays
-            .iter()
-            .map(|d| {
-                Ok(CapturedDisplayFrame {
-                    display_id: d.info.id,
-                    frame: Arc::new(snapshot(&screen, d)?),
-                })
-            })
-            .collect()
+        self.capture_displays(&self.displays()?)
+    }
+
+    fn capture_displays(
+        &self,
+        topology: &MonitorTopology,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        self.capture_displays_with_options(topology, Default::default())
+    }
+
+    fn capture_displays_with_options(
+        &self,
+        topology: &MonitorTopology,
+        options: crate::CaptureOptions,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        capture(topology, options, None)
+    }
+
+    fn capture_behind_overlays(
+        &self,
+        topology: &MonitorTopology,
+        _: &[u32],
+        _: bool,
+        options: crate::CaptureOptions,
+        trace: crate::CaptureTrace,
+        feedback: Option<&crate::CaptureFeedback<'_>>,
+    ) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+        capture(topology, options, feedback.map(|f| (trace, f)))
     }
 
     fn window_hierarchy(&self) -> Result<Vec<WindowRectInfo>, PalError> {
@@ -290,4 +322,112 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> i32 {
         });
     }
     1
+}
+
+struct Cursor {
+    icon: HICON,
+    x: i32,
+    y: i32,
+}
+
+impl Cursor {
+    fn current() -> Option<Self> {
+        let mut info = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if GetCursorInfo(&mut info) == 0 || info.flags != CURSOR_SHOWING {
+                return None;
+            }
+            let icon = CopyIcon(info.hCursor);
+            if icon.is_null() {
+                return None;
+            }
+            let mut hotspot = ICONINFO::default();
+            if GetIconInfo(icon, &mut hotspot) == 0 {
+                DestroyIcon(icon);
+                return None;
+            }
+            for bitmap in [hotspot.hbmMask, hotspot.hbmColor] {
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
+            }
+            Some(Self {
+                icon,
+                x: info.ptScreenPos.x - hotspot.xHotspot as i32,
+                y: info.ptScreenPos.y - hotspot.yHotspot as i32,
+            })
+        }
+    }
+}
+
+impl Drop for Cursor {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyIcon(self.icon);
+        }
+    }
+}
+
+pub fn pointer_display(topology: &MonitorTopology) -> Option<DisplayId> {
+    let mut pt = Default::default();
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return None;
+    }
+    let id = DisplayId(unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) } as usize as u32);
+    topology.monitor_by_id(id).map(|m| m.id)
+}
+
+fn capture(
+    topology: &MonitorTopology,
+    options: crate::CaptureOptions,
+    feedback: Option<(crate::CaptureTrace, &crate::CaptureFeedback<'_>)>,
+) -> Result<Vec<CapturedDisplayFrame>, PalError> {
+    let displays = monitors()?;
+    let mut order: Vec<_> = topology.monitors.iter().collect();
+    let priority = feedback.and_then(|(_, f)| f.priority);
+    order.sort_by_key(|m| (Some(m.id) != priority, !m.is_primary));
+    let raw = unsafe { GetDC(null_mut()) };
+    if raw.is_null() {
+        return Err(error("GetDC"));
+    }
+    let screen = ScreenDc(raw);
+    let cursor = options.show_cursor.then(Cursor::current).flatten();
+    order
+        .into_iter()
+        .map(|m| {
+            let display = displays
+                .iter()
+                .find(|d| {
+                    d.info.id == m.id
+                        && d.info.physical_size == m.physical_size
+                        && d.info.logical_rect == m.logical_rect
+                })
+                .ok_or_else(|| PalError::CaptureFailed("display configuration changed".into()))?;
+            let frame = Arc::new(snapshot(&screen, display, cursor.as_ref())?);
+            if let Some((trace, f)) = feedback {
+                (f.preview)(crate::CapturePreview {
+                    display: m.id,
+                    callback_us: trace.elapsed_us(),
+                    frame: frame.clone(),
+                });
+            }
+            Ok(CapturedDisplayFrame {
+                display_id: m.id,
+                frame,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn snapshot_region(display: &Display) -> Result<RgbaFrame, PalError> {
+    // Region capturers move from the UI thread to the stitching thread.
+    // Acquire and release the desktop DC on the same thread.
+    let raw = unsafe { GetDC(null_mut()) };
+    if raw.is_null() {
+        return Err(error("GetDC"));
+    }
+    snapshot(&ScreenDc(raw), display, None)
 }
