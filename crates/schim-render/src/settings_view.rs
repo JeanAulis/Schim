@@ -4164,16 +4164,32 @@ fn draw_directory_row(
 fn shortcut_keycaps(binding: HotkeyBinding) -> Vec<KeycapGlyph> {
     let mut caps = Vec::with_capacity(5);
     if binding.modifiers.ctrl {
-        caps.push(KeycapGlyph::Modifier(Icon::ModCtrl));
+        caps.push(if cfg!(windows) {
+            KeycapGlyph::Text("Ctrl".into())
+        } else {
+            KeycapGlyph::Modifier(Icon::ModCtrl)
+        });
     }
     if binding.modifiers.alt {
-        caps.push(KeycapGlyph::Modifier(Icon::ModAlt));
+        caps.push(if cfg!(windows) {
+            KeycapGlyph::Text("Alt".into())
+        } else {
+            KeycapGlyph::Modifier(Icon::ModAlt)
+        });
     }
     if binding.modifiers.shift {
-        caps.push(KeycapGlyph::Modifier(Icon::ModShift));
+        caps.push(if cfg!(windows) {
+            KeycapGlyph::Text("Shift".into())
+        } else {
+            KeycapGlyph::Modifier(Icon::ModShift)
+        });
     }
     if binding.modifiers.cmd {
-        caps.push(KeycapGlyph::Modifier(Icon::ModCmd));
+        caps.push(if cfg!(windows) {
+            KeycapGlyph::Text("Win".into())
+        } else {
+            KeycapGlyph::Modifier(Icon::ModCmd)
+        });
     }
     let key = match binding.key {
         ShortcutKey::Mouse(gesture) => gesture.label().to_owned(),
