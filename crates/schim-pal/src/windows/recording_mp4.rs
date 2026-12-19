@@ -45,18 +45,29 @@ impl Input {
             })
         }
     }
-    fn read(&mut self) -> Result<()> {
+    fn read(&mut self, origin: i64, written: i64) -> Result<()> {
         unsafe {
             while self.reader.GetNextPacketSize()? > 0 {
                 let (mut ptr, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                let mut stamp = 0;
                 self.reader
-                    .GetBuffer(&mut ptr, &mut frames, &mut flags, None, None)?;
+                    .GetBuffer(&mut ptr, &mut frames, &mut flags, None, Some(&mut stamp))?;
                 let n = frames as usize * 2;
-                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
-                    self.queue.resize(self.queue.len() + n, 0)
-                } else if n > 0 {
-                    self.queue
-                        .extend(std::slice::from_raw_parts(ptr.cast::<i16>(), n));
+                if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 && n > 0 {
+                    let data = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                        None
+                    } else {
+                        Some(std::slice::from_raw_parts(ptr.cast::<i16>(), n))
+                    };
+                    let packet =
+                        ((i128::from(stamp) - i128::from(origin)) * 48000 / 10_000_000) as i64;
+                    super::recording_data::append_packet(
+                        &mut self.queue,
+                        written,
+                        packet,
+                        frames as usize,
+                        data,
+                    );
                 }
                 self.reader.ReleaseBuffer(frames)?;
             }
@@ -81,6 +92,8 @@ pub(super) struct Mp4 {
     audio: Option<u32>,
     inputs: Vec<Input>,
     samples: i64,
+    pub origin: i64,
+    end: i64,
 }
 impl Mp4 {
     pub fn new(c: &RecordingConfig, (w, h): (u32, u32)) -> Result<Self> {
@@ -141,6 +154,8 @@ impl Mp4 {
                 audio,
                 inputs,
                 samples: 0,
+                origin: 0,
+                end: 0,
             })
         }
     }
@@ -161,11 +176,19 @@ impl Mp4 {
     }
     pub fn frame(&mut self, data: &[u8], t: i64, len: i64) -> Result<()> {
         self.write(self.video, data, t, len)?;
+        self.end = t + len;
+        // Allow 50 ms for WASAPI to deliver the last packet of a video frame.
+        self.flush(self.end - 500_000)
+    }
+    fn flush(&mut self, until: i64) -> Result<()> {
         if let Some(idx) = self.audio {
             for input in &mut self.inputs {
-                input.read()?;
+                input.read(self.origin, self.samples)?;
             }
-            let end = (t + len) * 48000 / 10_000_000;
+            let end = until * 48000 / 10_000_000;
+            if end <= self.samples {
+                return Ok(());
+            }
             let mut bytes = Vec::new();
             for _ in 0..(end - self.samples) * 2 {
                 let mut v = 0i16;
@@ -185,21 +208,32 @@ impl Mp4 {
         }
         Ok(())
     }
-    pub fn pause(&mut self, paused: bool) -> Result<()> {
-        for i in &mut self.inputs {
-            unsafe {
-                if paused {
+    pub fn pause(&mut self, paused: bool, at: i64, now: i64) -> Result<()> {
+        if paused {
+            for i in &self.inputs {
+                unsafe {
                     i.client.Stop()?;
+                }
+            }
+            self.flush(at)?;
+            for i in &mut self.inputs {
+                unsafe {
                     i.client.Reset()?;
-                    i.queue.clear()
-                } else {
-                    i.client.Start()?
+                }
+                i.queue.clear();
+            }
+        } else {
+            self.origin = now - at;
+            for i in &self.inputs {
+                unsafe {
+                    i.client.Start()?;
                 }
             }
         }
         Ok(())
     }
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(mut self) -> Result<()> {
+        self.flush(self.end)?;
         unsafe { self.writer.Finalize() }
     }
 }

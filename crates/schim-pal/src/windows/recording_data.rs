@@ -77,3 +77,38 @@ fn stop_wakes_paused_worker_and_joins_once() {
     assert_eq!(shutdown(&mut control, &mut worker).unwrap().unwrap(), 42);
     assert!(shutdown(&mut control, &mut worker).is_none());
 }
+
+// Queue starts at the first uncommitted stereo sample. Absolute packet times
+// preserve holes after discontinuities and trim late/overlapping packets.
+pub(super) fn append_packet(
+    queue: &mut std::collections::VecDeque<i16>,
+    written: i64,
+    packet: i64,
+    frames: usize,
+    data: Option<&[i16]>,
+) {
+    let offset = packet - written;
+    let skip = (queue.len() as i64 / 2 - offset).max(0) as usize;
+    if skip >= frames || offset > 48000 * 60 {
+        return;
+    }
+    if offset > 0 {
+        queue.resize(queue.len().max(offset as usize * 2), 0);
+    }
+    if let Some(samples) = data {
+        queue.extend(&samples[skip * 2..]);
+    } else {
+        queue.resize(queue.len() + (frames - skip) * 2, 0);
+    }
+}
+#[test]
+fn packets_preserve_gaps_and_trim_before_resume() {
+    let mut q = std::collections::VecDeque::new();
+    append_packet(&mut q, 100, 99, 2, Some(&[1, 1, 2, 2]));
+    append_packet(&mut q, 100, 102, 1, Some(&[3, 3]));
+    assert_eq!(q, [2, 2, 0, 0, 3, 3]);
+    q.clear();
+    append_packet(&mut q, 103, 100, 2, Some(&[4; 4]));
+    append_packet(&mut q, 103, 103, 1, Some(&[5, 5]));
+    assert_eq!(q, [5, 5]);
+}

@@ -5,7 +5,7 @@ use std::{
     ptr::null_mut,
     sync::mpsc::*,
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use windows::Win32::{Media::MediaFoundation::*, System::Com::*};
 use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*};
@@ -217,8 +217,26 @@ fn encode(c: RecordingConfig, rx: Receiver<bool>, ready: Sender<()>) -> Outcome 
         );
     }
     let mut clock = Timeline::default();
-    let start = Instant::now();
-    let now = || (start.elapsed().as_nanos() / 100) as i64;
+    // WASAPI reports QPC in 100 ns units.
+    use windows_sys::Win32::System::Performance::{
+        QueryPerformanceCounter, QueryPerformanceFrequency,
+    };
+    let mut freq = 0;
+    unsafe {
+        QueryPerformanceFrequency(&mut freq);
+    }
+    let qpc = || {
+        let mut ticks = 0;
+        unsafe {
+            QueryPerformanceCounter(&mut ticks);
+        }
+        (i128::from(ticks) * 10_000_000 / i128::from(freq)) as i64
+    };
+    let start = qpc();
+    if let Some(v) = &mut video {
+        v.origin = start;
+    }
+    let now = || qpc() - start;
     let period = 10_000_000 / c.fps as i64;
     let mut paused = false;
     let mut count = 0;
@@ -234,9 +252,10 @@ fn encode(c: RecordingConfig, rx: Receiver<bool>, ready: Sender<()>) -> Outcome 
         let stop = match rx.recv_timeout(wait) {
             Ok(p) => {
                 if paused != p {
-                    clock.set(now(), p);
+                    let stamp = qpc();
+                    clock.set(stamp - start, p);
                     if let Some(v) = &mut video {
-                        v.pause(p).map_err(error)?
+                        v.pause(p, clock.at(stamp - start), stamp).map_err(error)?
                     }
                     paused = p;
                 }
