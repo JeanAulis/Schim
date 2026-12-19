@@ -25,25 +25,22 @@ pub(super) fn area(id: DisplayId, r: Option<LogicalRect>) -> Result<RECT, PalErr
     }
     Ok(rect)
 }
-fn exclude(h: HWND) -> Result<(), PalError> {
+fn exclude(h: HWND) {
     let mut affinity = 0;
     unsafe {
         if SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) == 0
             || GetWindowDisplayAffinity(h, &mut affinity) == 0
             || affinity != WDA_EXCLUDEFROMCAPTURE
         {
-            return Err(PalError::RecordingFailed(
-                "cannot exclude recording overlay".into(),
-            ));
+            tracing::warn!("display affinity unavailable, recording overlay may appear in capture");
         }
     }
-    Ok(())
 }
 pub fn configure_recording_done_hud(
     window: &impl HasWindowHandle,
     rect: LogicalRect,
 ) -> Result<(), PalError> {
-    exclude(hwnd(window)?)?;
+    exclude(hwnd(window)?);
     super::configure_capture_overlay_window(window, Some(rect))
 }
 pub struct RecordingFrame(Vec<HWND>);
@@ -77,8 +74,14 @@ impl RecordingFrame {
                     std::ptr::null_mut(),
                     std::ptr::null(),
                 );
+                if handle.is_null() {
+                    return Err(PalError::RecordingFailed(format!(
+                        "CreateWindowExW failed for recording frame: {}",
+                        std::io::Error::last_os_error()
+                    )));
+                }
                 frame.0.push(handle);
-                exclude(handle)?;
+                exclude(handle);
                 ShowWindow(handle, SW_SHOWNOACTIVATE);
             }
         }
