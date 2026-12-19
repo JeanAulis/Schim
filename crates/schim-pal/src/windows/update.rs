@@ -173,8 +173,17 @@ Remove-Item -LiteralPath $backup -ErrorAction SilentlyContinue
 } catch {
 $reason=$_.Exception.Message
 Remove-Item -LiteralPath $env:S_NEW -ErrorAction SilentlyContinue
-(New-Object -ComObject WScript.Shell).Popup("Schim update failed: $reason",0,"Schim",16)
+try {
 Start-Process -FilePath $env:S_TARGET
+} catch {
+$reason += " Restart failed: $($_.Exception.Message)"
+}
+# Notification is best effort and must never delay the recovery launch.
+try {
+(New-Object -ComObject WScript.Shell).Popup("Schim update failed: $reason",15,"Schim",16)
+} catch {
+Write-Warning $reason
+}
 }
 "#
     );
