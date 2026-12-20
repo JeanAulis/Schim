@@ -61,6 +61,21 @@ cargo build --release
 >
 > 更新后需要删除掉应用重新添加
 
+### Windows 构建与打包
+
+在 Windows 上安装 Rust 稳定版工具链（MSVC）与 [Inno Setup 6](https://jrsoftware.org/isinfo.php)（如 `choco install innosetup -y` 或 `winget install JRSoftware.InnoSetup`）后，可使用打包脚本构建 x64 / arm64 安装包（`.exe`）、便携版（`.zip`）与 `SHA256SUMS.txt`：
+
+```powershell
+# 同时构建并打包 x64 与 arm64（需已安装对应 Rust target 与 Visual Studio MSVC 组件）
+.\scripts\package-windows.ps1 -Arch all
+
+# 仅构建单个架构（x64 或 arm64），输出到 dist/windows/
+.\scripts\package-windows.ps1 -Arch x64
+
+# 未安装 Inno Setup 时仅生成便携 .zip 与校验文件
+.\scripts\package-windows.ps1 -Arch x64 -SkipInstaller
+```
+
 ## 快捷键
 
 所有快捷键都可以在菜单栏「快捷键设置…」中重新录制：点击右侧的按键胶囊，直接按下新的组合键或 `F1`–`F12`。冲突会自动检测，修改即时生效。

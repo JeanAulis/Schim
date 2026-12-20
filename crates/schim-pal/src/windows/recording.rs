@@ -271,7 +271,7 @@ fn encode(c: RecordingConfig, rx: Receiver<bool>, ready: Sender<()>) -> Outcome 
             v.frame(pixels, pts, end - pts).map_err(error)?;
         }
         if let Some(g) = &mut gif {
-            for px in pixels.chunks_exact_mut(4) {
+            for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
                 px[3] = 255;
             }

@@ -111,7 +111,7 @@ mod native {
     fn recognize(engine: &OcrEngine, frame: &RgbaFrame) -> windows::core::Result<OcrDocument> {
         let writer = DataWriter::new()?;
         let mut pixels = frame.data.clone();
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
             px[3] = 255;
         }
