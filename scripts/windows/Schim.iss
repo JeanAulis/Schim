@@ -50,7 +50,8 @@ UninstallDisplayIcon={app}\Schim.exe
 UninstallDisplayName=Schim
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName=Schim
-VersionInfoProductVersion={#AppVersion}
+VersionInfoProductVersion={#NumericVersion}
+VersionInfoProductTextVersion={#AppVersion}
 VersionInfoDescription=Schim Setup ({#Arch})
 ; Install per-user by default (%LOCALAPPDATA%\Programs\Schim) so no UAC prompt
 ; is needed and the install directory stays writable; allow admin override via dialog or CLI.
