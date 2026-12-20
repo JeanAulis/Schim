@@ -1505,8 +1505,13 @@ mod tests {
             physical_key_to_shortcut_key(KeyCode::Escape),
             Some(ShortcutKey::Escape)
         );
-        let cmd_s = key_event_to_binding(PhysicalKey::Code(KeyCode::KeyS), ModifiersState::SUPER);
-        assert_eq!(cmd_s, Some(ShortcutConfig::default().capture_save));
+        let primary_mod = if cfg!(windows) {
+            ModifiersState::CONTROL
+        } else {
+            ModifiersState::SUPER
+        };
+        let save = key_event_to_binding(PhysicalKey::Code(KeyCode::KeyS), primary_mod);
+        assert_eq!(save, Some(ShortcutConfig::default().capture_save));
         let enter =
             key_event_to_binding(PhysicalKey::Code(KeyCode::Enter), ModifiersState::empty());
         assert_eq!(enter, Some(ShortcutConfig::default().capture_copy));

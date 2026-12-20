@@ -529,7 +529,9 @@ mod tests {
         hub.apply_config(&cfg, true);
         assert_eq!(disk_usage(&dir), 256);
         hub.record(LogLevel::Info, "schim", "live".into());
-        File::open(dir.join(ACTIVE))
+        File::options()
+            .write(true)
+            .open(dir.join(ACTIVE))
             .unwrap()
             .set_modified(old)
             .unwrap();
@@ -548,6 +550,7 @@ mod tests {
         assert!(dir.join("schim.log.old").exists());
         hub.record(LogLevel::Info, "schim", "again".into());
         assert!(disk_usage(&dir) > 0);
+        drop(hub);
         fs::remove_dir_all(dir).unwrap();
     }
 

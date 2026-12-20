@@ -557,8 +557,9 @@ global_capture = "Cmd+Shift+A"
         assert_eq!(parsed.logging.retention_days, 7);
         assert_eq!(parsed.logging.max_file_size_kb, 512);
         // After-capture actions missing from older files keep today's keys.
+        let default_save = if cfg!(windows) { "Ctrl+S" } else { "Cmd+S" };
         assert_eq!(parsed.shortcuts.capture_copy, "Enter".parse().unwrap());
-        assert_eq!(parsed.shortcuts.capture_save, "Cmd+S".parse().unwrap());
+        assert_eq!(parsed.shortcuts.capture_save, default_save.parse().unwrap());
         assert_eq!(parsed.shortcuts.capture_cancel, "Escape".parse().unwrap());
         assert_eq!(parsed.shortcuts.local_pin, "T".parse().unwrap());
         assert_eq!(parsed.shortcuts.local_ocr, "O".parse().unwrap());
