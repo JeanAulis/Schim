@@ -76,7 +76,7 @@ main ──●──●──●──●──●──●──●──►   
 
 - [x] `main`：要求 PR、禁止 force push 和删除。
 - [ ] `v*.x`：同样的保护。
-- [x] CI（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）：PR 和推送到 `main` / `v*.x` 时，跑 `fmt`（`cargo fmt --check`）和 `clippy + test (macOS)`（`clippy -D warnings` + 测试）。
+- [x] CI（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）：PR 和推送到 `main` / `v*.x` 时，跑 `fmt`（`cargo fmt --check`）、`clippy + test (macOS)` 与 `clippy + test (Windows x64)`（`clippy -D warnings` + 测试）。
 - [ ] 把 `fmt` 和 `clippy + test (macOS)` 设为 `main` 的必需检查。
 
 本地提交前可以先跑一遍：

@@ -61,6 +61,21 @@ Schim then lives in the menu bar. Flags jump straight to a feature:
 >
 > Remove the app from the permissions section and add it again when update.
 
+### Building and packaging on Windows
+
+With a stable Rust MSVC toolchain and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`choco install innosetup -y` or `winget install JRSoftware.InnoSetup`), run the packaging script to produce x64 / arm64 installers (`.exe`), portable `.zip` archives, and `SHA256SUMS.txt`:
+
+```powershell
+# Build and package both x64 and arm64 (requires matching Rust targets and MSVC build tools)
+.\scripts\package-windows.ps1 -Arch all
+
+# Build a single architecture (x64 or arm64) into dist/windows/
+.\scripts\package-windows.ps1 -Arch x64
+
+# Generate only portable .zip archives and checksums when Inno Setup is not installed
+.\scripts\package-windows.ps1 -Arch x64 -SkipInstaller
+```
+
 ## Keyboard shortcuts
 
 Every shortcut can be re-recorded from the menu bar under Keyboard Shortcuts…: click a key pill on the right and press the new combination or `F1`–`F12`. Conflicts are detected automatically and changes apply instantly.
