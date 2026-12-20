@@ -111,8 +111,8 @@ impl ClipboardProvider for WindowsClipboard {
             .and_then(|n| n.checked_mul(2))
             .ok_or_else(|| PalError::ClipboardFailed("text too large".into()))?;
         publish(CF_UNICODETEXT.into(), size, |dst| {
-            for (unit, out) in units.zip(dst.chunks_exact_mut(2)) {
-                out.copy_from_slice(&unit.to_le_bytes());
+            for (unit, out) in units.zip(dst.as_chunks_mut::<2>().0) {
+                *out = unit.to_le_bytes();
             }
         })
     }
@@ -168,10 +168,12 @@ impl ClipboardProvider for WindowsClipboard {
             };
             for (src, out) in frame
                 .data
-                .chunks_exact(4)
-                .zip(dst[header_size..].chunks_exact_mut(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst[header_size..].as_chunks_mut::<4>().0)
             {
-                out.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+                *out = [src[2], src[1], src[0], src[3]];
             }
         })
     }
