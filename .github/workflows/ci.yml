@@ -49,3 +49,31 @@ jobs:
       # Vision OCR 依赖真机推理环境，虚拟机上可能失败，先跳过
       - name: Test
         run: cargo test --workspace --locked -- --skip vision_ocr
+
+  test-windows:
+    name: clippy + test (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Rust
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup component add clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-windows-x64
+      - name: Clippy
+        shell: pwsh
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked -- --skip vision_ocr
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
