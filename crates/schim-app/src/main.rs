@@ -1,6 +1,9 @@
 //! Schim macOS menubar agent: instant capture, non-destructive pins, Vision OCR, and recording.
 
-#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 mod auto_save;
 mod capture_session;
