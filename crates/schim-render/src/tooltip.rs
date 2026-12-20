@@ -304,7 +304,12 @@ mod tests {
         assert_ne!(zh, en, "Chinese and English labels should differ");
         assert!(zh.contains(&"贴到屏幕  T".to_owned()), "{zh:?}");
         assert!(en.contains(&"Click-Through  P".to_owned()), "{en:?}");
-        assert!(en.contains(&"Copy and Finish  ↩".to_owned()), "{en:?}");
+        let copy_finish = if cfg!(windows) {
+            "Copy and Finish  Enter"
+        } else {
+            "Copy and Finish  ↩"
+        };
+        assert!(en.contains(&copy_finish.to_owned()), "{en:?}");
         assert!(en.contains(&"Done Editing  E".to_owned()), "{en:?}");
         assert!(
             toolbar_tooltip(
