@@ -49,6 +49,22 @@ pub fn draw_ocr_overlay(
     } else {
         i18n::t().ocr_hint_live
     };
+    draw_ocr_hint(
+        scene,
+        text_engine,
+        ui_logical_to_phys,
+        viewport_logical,
+        hint,
+    );
+}
+
+pub fn draw_ocr_hint(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    ui_logical_to_phys: Affine,
+    viewport_logical: (f32, f32),
+    hint: &str,
+) {
     let (tw, _) = text_engine.measure_text(hint, 11.0, None);
     let pill_w = tw + 16.0;
     let px = (viewport_logical.0 - pill_w - 10.0).max(8.0);

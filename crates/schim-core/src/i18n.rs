@@ -520,6 +520,10 @@ catalog! {
     tip_pin_close => { zh: "关闭贴图  {}", en: "Close Pin  {}" },
 
     // ── Pin window ──────────────────────────────────────────────────────────
+    quick_ocr_busy => { zh: "正在识别文字… · Esc 取消", en: "Recognizing text… · Esc to cancel" },
+    quick_ocr_empty => { zh: "未识别到文字 · 请重新框选 · Esc 退出", en: "No text found · Select again · Esc to exit" },
+    quick_ocr_failed => { zh: "文字识别失败 · 请重新框选 · Esc 退出", en: "OCR failed · Select again · Esc to exit" },
+    quick_ocr_copy_failed => { zh: "复制文字失败 · 请重新框选 · Esc 退出", en: "Copy failed · Select again · Esc to exit" },
     ocr_hint_empty => { zh: "未识别到文字 · Esc 退出识字", en: "No text found · Esc to exit" },
     ocr_hint_live => { zh: "实况选词：拖拽框选局部文字自动复制 · Esc 退出识字", en: "Live Text: drag over text to copy it · Esc to exit" },
 
