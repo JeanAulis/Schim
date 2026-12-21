@@ -81,11 +81,16 @@ fn left(click: MenuBarClick) -> Option<SystemAction> {
         MenuBarClick::Disabled => return None,
         MenuBarClick::QuickOcr => SystemAction::StartOcrCapture,
         MenuBarClick::Record => SystemAction::StartRecording,
-        _ => SystemAction::StartCapture,
+        MenuBarClick::OpenSettings => SystemAction::OpenShortcutSettings,
+        MenuBarClick::Capture | MenuBarClick::Unknown => SystemAction::StartCapture,
     })
 }
 #[test]
 fn click_mapping() {
+    assert!(matches!(
+        left(MenuBarClick::OpenSettings),
+        Some(SystemAction::OpenShortcutSettings)
+    ));
     assert!(left(MenuBarClick::Disabled).is_none());
     assert!(matches!(
         left(MenuBarClick::QuickOcr),

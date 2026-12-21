@@ -137,6 +137,7 @@ macro_rules! catalog {
 catalog! {
     // ── Menu bar ────────────────────────────────────────────────────────────
     click_capture => { zh: "区域截图", en: "Capture Area" },
+    click_open_settings => { zh: "打开设置", en: "Open Settings" },
     click_record => { zh: "开始录屏", en: "Start Recording" },
     click_pref => { zh: "菜单栏单击行为", en: "Menu Bar Click" },
     click_detail => { zh: "左键单击菜单栏图标时执行的操作", en: "Action when you click the menu bar icon" },
