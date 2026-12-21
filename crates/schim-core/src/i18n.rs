@@ -140,7 +140,6 @@ catalog! {
     click_record => { zh: "开始录屏", en: "Start Recording" },
     click_pref => { zh: "菜单栏单击行为", en: "Menu Bar Click" },
     click_detail => { zh: "左键单击菜单栏图标时执行的操作", en: "Action when you click the menu bar icon" },
-    click_tip => { zh: "单击：{}，右键打开菜单", en: "Click: {}. Right-click for menu" },
     tray_tooltip => { zh: "左键截图（{}），右键打开菜单", en: "Click to capture ({}), right-click for menu" },
     tray_capture => { zh: "区域截图 / 贴图", en: "Capture Area / Pin" },
     tray_show_capture_cursor => { zh: "截屏显示鼠标指针", en: "Include Mouse Cursor in Captures" },

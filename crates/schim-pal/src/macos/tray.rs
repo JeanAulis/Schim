@@ -208,6 +208,8 @@ impl MacStatusBar {
         let status_item = bar.statusItemWithLength(NSVariableStatusItemLength);
 
         if let Some(button) = status_item.button(mtm) {
+            // Leave the native tooltip unset. On macOS 27 it can remain visible
+            // after dismissing the menu: https://developer.apple.com/forums/thread/856187
             // Attaching a menu directly would consume ordinary left clicks.
             // The bar retains the target for the lifetime of the button.
             unsafe {
@@ -288,21 +290,14 @@ impl MacStatusBar {
 
     pub fn set_menu_bar_click(&self, click: MenuBarClick) {
         self.target.ivars().click.set(click);
-        if let Some(mtm) = MainThreadMarker::new()
-            && let Some(button) = self.status_item.button(mtm)
-        {
-            let tip = i18n::fill(i18n::t().click_tip, &[&click.label()]);
-            button.setToolTip(Some(&NSString::from_str(&tip)));
-        }
     }
 
-    /// Relabels every menu item and the tooltip in the active UI language
+    /// Relabels every menu item in the active UI language
     /// (`schim_core::i18n`) with the current shortcut hints. Call after shortcuts
     /// or the language change.
     pub fn update_shortcuts(&self, shortcuts: &ShortcutConfig) {
         let t = i18n::t();
         let set = |item: &NSMenuItem, text: &str| item.setTitle(&NSString::from_str(text));
-        self.set_menu_bar_click(self.target.ivars().click.get());
         set(&self.capture_item, t.tray_capture);
         set_shortcut(&self.capture_item, &shortcuts.global_capture);
         set(&self.capture_cursor_item, t.tray_show_capture_cursor);
@@ -389,6 +384,11 @@ fn menu_key_equivalents_use_appkit_characters() {
     assert_eq!(key_equivalent(ShortcutKey::Char('A')), Some('a'));
     assert_eq!(key_equivalent(ShortcutKey::F(12)), Some('\u{f70f}'));
     assert_eq!(key_equivalent(ShortcutKey::Enter), Some('\r'));
+}
+
+#[test]
+fn status_item_avoids_native_tooltips() {
+    assert!(!include_str!("tray.rs").contains(concat!("set", "ToolTip")));
 }
 
 #[test]
