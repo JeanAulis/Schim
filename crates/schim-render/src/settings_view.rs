@@ -5322,7 +5322,10 @@ mod tests {
         assert_eq!(selected.len(), 1);
         let (index, option) = selected[0];
         assert_eq!(MenuBarClick::ALL[index], MenuBarClick::OpenSettings);
-        assert!(matches!(option.label.as_str(), "Open Settings" | "打开设置"));
+        assert!(matches!(
+            option.label.as_str(),
+            "Open Settings" | "打开设置"
+        ));
     }
 
     #[test]
