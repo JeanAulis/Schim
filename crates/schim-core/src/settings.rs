@@ -39,17 +39,25 @@ pub enum MenuBarClick {
     QuickOcr,
     Record,
     Disabled,
+    OpenSettings,
     #[serde(other)]
     Unknown,
 }
 impl MenuBarClick {
-    pub const ALL: [Self; 4] = [Self::Capture, Self::QuickOcr, Self::Record, Self::Disabled];
+    pub const ALL: [Self; 5] = [
+        Self::Capture,
+        Self::QuickOcr,
+        Self::Record,
+        Self::Disabled,
+        Self::OpenSettings,
+    ];
     pub fn label(self) -> &'static str {
         let t = crate::i18n::t();
         match self {
             Self::Capture | Self::Unknown => t.click_capture,
             Self::QuickOcr => t.tray_ocr,
             Self::Record => t.click_record,
+            Self::OpenSettings => t.click_open_settings,
             Self::Disabled => t.opt_disabled,
         }
     }
