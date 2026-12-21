@@ -5306,6 +5306,26 @@ mod tests {
     }
 
     #[test]
+    fn menu_click_dropdown_includes_and_selects_open_settings() {
+        use schim_core::settings::MenuBarClick;
+
+        let shortcuts = ShortcutConfig::default();
+        let mut values = sample_values(&shortcuts);
+        values.menu_bar_click = MenuBarClick::OpenSettings;
+        let options = build_dropdown_options(DropdownId::MenuClick, &values);
+        let selected: Vec<_> = options
+            .iter()
+            .enumerate()
+            .filter(|(_, option)| option.selected)
+            .collect();
+        assert_eq!(options.len(), MenuBarClick::ALL.len());
+        assert_eq!(selected.len(), 1);
+        let (index, option) = selected[0];
+        assert_eq!(MenuBarClick::ALL[index], MenuBarClick::OpenSettings);
+        assert!(matches!(option.label.as_str(), "Open Settings" | "打开设置"));
+    }
+
+    #[test]
     fn renders_all_categories_both_themes_and_dropdown_hit_test_priority() {
         let mut scene = Scene::new();
         let mut text_engine = TextEngine::new();

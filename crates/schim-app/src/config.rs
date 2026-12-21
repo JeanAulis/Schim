@@ -375,6 +375,27 @@ mod tests {
         }
     }
     #[test]
+    fn menu_click_settings_survives_restore_and_resets_to_capture() {
+        let cfg = AppConfig {
+            menu_bar_click: MenuBarClick::OpenSettings,
+            ..Default::default()
+        };
+        let backup = toml::to_string_pretty(&cfg).unwrap();
+        assert!(backup.contains("menu_bar_click = \"open-settings\""));
+        let mut restored: AppConfig = toml::from_str(&backup).unwrap();
+        restored.sanitize();
+        assert_eq!(restored.menu_bar_click, MenuBarClick::OpenSettings);
+
+        restored.reset_page(SettingsCategory::Capture);
+        assert_eq!(restored.menu_bar_click, MenuBarClick::OpenSettings);
+        restored.reset_page(SettingsCategory::General);
+        assert_eq!(restored.menu_bar_click, MenuBarClick::Capture);
+        restored.restore_page(SettingsCategory::General, cfg);
+        assert_eq!(restored.menu_bar_click, MenuBarClick::OpenSettings);
+        assert_eq!(AppConfig::default().menu_bar_click, MenuBarClick::Capture);
+    }
+
+    #[test]
     fn undo_page_preserves_later_edits() {
         let mut cfg = AppConfig {
             stroke_width: 8.,
