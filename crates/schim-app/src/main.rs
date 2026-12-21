@@ -893,11 +893,15 @@ impl SchimApp {
     /// back as [`AppUserEvent::OcrDone`].
     fn spawn_ocr(&self, request: ocr_job::OcrRequest) {
         let proxy = self.proxy.clone();
+        let failure = request.start_failure("failed to start OCR thread".into());
         let spawned = ocr_job::spawn(request, ocr_worker::provider(), move |done| {
             let _ = proxy.send_event(AppUserEvent::OcrDone(Box::new(done)));
         });
         if let Err(e) = spawned {
             tracing::error!(error = %e, "failed to start OCR thread");
+            let _ = self
+                .proxy
+                .send_event(AppUserEvent::OcrDone(Box::new(failure)));
         }
     }
 
@@ -906,28 +910,15 @@ impl SchimApp {
         if done.missing_language {
             components::prompt_ocr_language();
         }
-        let window_id = match done.target {
-            ocr_job::OcrTarget::Clipboard => {
-                match done.result {
-                    Ok(ocr_doc) => {
-                        let merged = ocr_doc.merged_text();
-                        if !merged.trim().is_empty() {
-                            let _ = default_clipboard().copy_text(&merged);
-                        }
-                        tracing::info!(
-                            lines = ocr_doc.lines.len(),
-                            "quick OCR recognized and copied text to clipboard"
-                        );
-                    }
-                    Err(e) => tracing::error!(error = %e, "quick OCR failed"),
-                }
-                return;
-            }
-            ocr_job::OcrTarget::Window(id) => id,
-        };
+        let window_id = done.target;
         if let Some(session) = self.capture_sessions.get_mut(&window_id) {
-            if let SessionAction::Redraw = session.on_ocr_done(done) {
-                session.window.request_redraw();
+            match session.on_ocr_done(done) {
+                SessionAction::CloseAll => {
+                    self.close_all_capture_sessions();
+                    self.release_gpu_memory_if_idle();
+                }
+                SessionAction::Redraw => session.window.request_redraw(),
+                _ => {}
             }
         } else if let Some(pin) = self.pins.get_mut(&window_id) {
             if pin.on_ocr_done(done) == PinEventOutcome::Redraw {
@@ -2829,6 +2820,22 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
         // 2. Capture overlay events
         if self.capture_sessions.contains_key(&window_id) {
+            // All displays share one Quick OCR selection. Keep rendering and allow cancellation.
+            if self.capture_sessions.values().any(|s| s.quick_ocr_busy())
+                && matches!(
+                    &event,
+                    WindowEvent::MouseInput { .. }
+                        | WindowEvent::MouseWheel { .. }
+                        | WindowEvent::KeyboardInput { .. }
+                )
+            {
+                if matches!(&event,WindowEvent::KeyboardInput{event,..} if event.state.is_pressed() && event.logical_key==winit::keyboard::NamedKey::Escape)
+                {
+                    self.close_all_capture_sessions();
+                    self.release_gpu_memory_if_idle();
+                }
+                return;
+            }
             let mut action = SessionAction::None;
             let mut pending_auto_save = None;
             if let Some(session) = self.capture_sessions.get_mut(&window_id) {

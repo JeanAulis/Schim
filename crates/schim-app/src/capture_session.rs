@@ -37,7 +37,7 @@ use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
 use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
-use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
+use crate::ocr_job::{OcrDone, OcrPending, OcrRequest};
 use crate::settings_window::{key_event_to_binding, shortcut_modifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +143,7 @@ pub struct CaptureSession {
     ocr_mode: bool,
     ocr_selected_rects: Vec<RectF>,
     /// Recognition running in the background for this window's OCR mode.
+    quick_error: Option<&'static str>,
     ocr_pending: OcrPending,
     /// Recognition to start; the app takes it after each event (see `take_ocr_request`).
     ocr_request: Option<OcrRequest>,
@@ -246,6 +247,7 @@ impl CaptureSession {
             ime_edit: None,
             ocr_mode: false,
             ocr_selected_rects: Vec::new(),
+            quick_error: None,
             ocr_pending: OcrPending::default(),
             ocr_request: None,
             modifiers: ModifiersState::empty(),
@@ -346,7 +348,7 @@ impl CaptureSession {
             base_frame: &self.base_frame,
             filters: &resolved_filters,
             selection_rect: self.selection_rect,
-            selection_confirmed: self.selection_confirmed,
+            selection_confirmed: self.selection_confirmed && !self.quick_ocr_busy(),
             hovered_window: self.hovered_window.as_ref(),
             active_tool: self.active_tool,
             filter_mode: self.filter_mode,
@@ -364,6 +366,19 @@ impl CaptureSession {
         };
 
         self.toolbar_layout = draw_capture_overlay(&mut self.scene, &view, text_engine);
+        if let Some(hint) = if self.quick_ocr_busy() {
+            Some(schim_core::i18n::t().quick_ocr_busy)
+        } else {
+            self.quick_error
+        } {
+            schim_render::overlays::draw_ocr_hint(
+                &mut self.scene,
+                text_engine,
+                schim_render::kurbo::Affine::scale(f64::from(view.scale_factor)),
+                view.viewport_logical,
+                hint,
+            );
+        }
         let full = schim_core::RectF::new(
             0.0,
             0.0,
@@ -881,10 +896,9 @@ impl CaptureSession {
 
                             match self.intent {
                                 CaptureIntent::QuickOcr => {
-                                    // Recognized in the background and copied once done,
-                                    // so the overlay can close right away.
-                                    self.request_ocr(OcrTarget::Clipboard);
-                                    return SessionAction::CloseAll;
+                                    self.quick_error = None;
+                                    self.request_ocr();
+                                    return SessionAction::Redraw;
                                 }
                                 CaptureIntent::StartRecording(fmt) => {
                                     let n = sel.normalized();
@@ -1352,7 +1366,7 @@ impl CaptureSession {
         if self.doc.ocr_cache.is_some() {
             self.enter_ocr_mode();
         } else {
-            self.request_ocr(OcrTarget::Window(self.window.id()));
+            self.request_ocr();
         }
     }
 
@@ -1377,12 +1391,26 @@ impl CaptureSession {
         }
     }
 
-    fn request_ocr(&mut self, target: OcrTarget) {
+    pub fn quick_ocr_busy(&self) -> bool {
+        self.intent == CaptureIntent::QuickOcr && self.ocr_pending.is_waiting()
+    }
+
+    fn retry_quick(&mut self, hint: &'static str) {
+        self.selection_confirmed = false;
+        self.selection_rect = None;
+        self.quick_error = Some(hint);
+    }
+
+    fn request_ocr(&mut self) {
+        let target = self.window.id();
         let ticket = self.ocr_pending.begin();
         match OcrRequest::from_doc(&mut self.doc, self.ocr_accurate, target, ticket) {
             Ok(request) => self.ocr_request = Some(request),
             Err(e) => {
                 self.ocr_pending.cancel();
+                if self.intent == CaptureIntent::QuickOcr {
+                    self.retry_quick(schim_core::i18n::t().quick_ocr_failed);
+                }
                 tracing::error!(error = %e, "failed to prepare OCR frame");
             }
         }
@@ -1397,6 +1425,23 @@ impl CaptureSession {
     pub fn on_ocr_done(&mut self, done: OcrDone) -> SessionAction {
         if !self.ocr_pending.finish(done.ticket) || done.crop != self.doc.crop_rect {
             return SessionAction::None;
+        }
+        if self.intent == CaptureIntent::QuickOcr {
+            let result = done.result.map(|doc| doc.merged_text());
+            return match quick_copy(result, |text| {
+                default_clipboard()
+                    .copy_text(text)
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(()) => {
+                    tracing::info!("quick OCR copied text to clipboard");
+                    SessionAction::CloseAll
+                }
+                Err(hint) => {
+                    self.retry_quick(hint);
+                    SessionAction::Redraw
+                }
+            };
         }
         match done.result {
             Ok(ocr_doc) => {
@@ -1595,4 +1640,47 @@ fn handle_cursor(handle: ControlHandleKind) -> CursorIcon {
             CursorIcon::Crosshair
         }
     }
+}
+
+fn quick_copy(
+    result: Result<String, String>,
+    copy: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), &'static str> {
+    let t = schim_core::i18n::t();
+    let text = result.map_err(|e| {
+        tracing::error!(error=%e,"quick OCR failed");
+        t.quick_ocr_failed
+    })?;
+    if text.trim().is_empty() {
+        tracing::warn!("quick OCR found no text");
+        return Err(t.quick_ocr_empty);
+    }
+    copy(&text).map_err(|e| {
+        tracing::error!(error=%e,"quick OCR copy failed");
+        t.quick_ocr_copy_failed
+    })
+}
+
+#[test]
+fn quick_ocr_requires_nonempty_text_and_successful_copy() {
+    let t = schim_core::i18n::t();
+    assert_eq!(
+        quick_copy(Err("timeout".into()), |_| panic!()),
+        Err(t.quick_ocr_failed)
+    );
+    assert_eq!(
+        quick_copy(Ok("  ".into()), |_| panic!()),
+        Err(t.quick_ocr_empty)
+    );
+    assert_eq!(
+        quick_copy(Ok("text".into()), |_| Err("busy".into())),
+        Err(t.quick_ocr_copy_failed)
+    );
+    assert_eq!(
+        quick_copy(Ok("text".into()), |s| {
+            assert_eq!(s, "text");
+            Ok(())
+        }),
+        Ok(())
+    );
 }

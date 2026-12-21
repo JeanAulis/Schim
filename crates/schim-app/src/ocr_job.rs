@@ -13,18 +13,9 @@ use schim_core::{OcrDocument, PhysicalRect, PointF, RgbaFrame, SchimDocument};
 use schim_pal::{OcrHints, OcrProvider};
 use winit::window::WindowId;
 
-/// Where a finished recognition goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OcrTarget {
-    /// Copy the text and nothing else (quick OCR: the overlay is already closed).
-    Clipboard,
-    /// Hand the result to the capture session or pin that owns this window.
-    Window(WindowId),
-}
-
 /// One recognition, cut out of the document on the main thread.
 pub struct OcrRequest {
-    pub target: OcrTarget,
+    pub target: WindowId,
     pub ticket: u64,
     /// The document crop the frame was cut from; a result for another crop is stale.
     crop: PhysicalRect,
@@ -37,7 +28,7 @@ pub struct OcrRequest {
 /// A finished recognition on its way back to the event loop.
 #[derive(Debug, Clone)]
 pub struct OcrDone {
-    pub target: OcrTarget,
+    pub target: WindowId,
     pub ticket: u64,
     pub crop: PhysicalRect,
     #[cfg(windows)]
@@ -50,7 +41,7 @@ impl OcrRequest {
     pub fn from_doc(
         doc: &mut SchimDocument,
         accurate: bool,
-        target: OcrTarget,
+        target: WindowId,
         ticket: u64,
     ) -> Result<Self, String> {
         let frame = doc.ensure_base_frame().map_err(|e| e.to_string())?;
@@ -64,6 +55,17 @@ impl OcrRequest {
             offset: PointF::new(crop.x, crop.y),
             accurate,
         })
+    }
+
+    pub fn start_failure(&self, error: String) -> OcrDone {
+        OcrDone {
+            target: self.target,
+            ticket: self.ticket,
+            crop: self.crop,
+            #[cfg(windows)]
+            missing_language: false,
+            result: Err(error),
+        }
     }
 
     fn run(self, provider: &dyn OcrProvider) -> OcrDone {
@@ -189,7 +191,7 @@ mod tests {
         };
 
         let mut doc = doc_with_crop();
-        let request = OcrRequest::from_doc(&mut doc, true, OcrTarget::Clipboard, 7).unwrap();
+        let request = OcrRequest::from_doc(&mut doc, true, WindowId::dummy(), 7).unwrap();
         let handle = spawn(request, Box::leak(Box::new(provider)), move |done| {
             done_tx.send(done).unwrap();
         })
@@ -204,7 +206,7 @@ mod tests {
         let done = done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         handle.join().unwrap();
 
-        assert_eq!(done.target, OcrTarget::Clipboard);
+        assert_eq!(done.target, WindowId::dummy());
         assert_eq!(done.ticket, 7);
         assert_eq!(done.crop, PhysicalRect::new(40, 20, 100, 40));
         let ocr = done.result.unwrap();

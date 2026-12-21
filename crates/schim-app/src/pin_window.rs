@@ -28,7 +28,7 @@ use crate::editor_helpers::{
     ActiveImeEdit, commit_ime_edit, create_initial_node, open_ime_overlay, update_drawing_node,
 };
 use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
-use crate::ocr_job::{OcrDone, OcrPending, OcrRequest, OcrTarget};
+use crate::ocr_job::{OcrDone, OcrPending, OcrRequest};
 use crate::settings_window::key_event_to_binding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -921,7 +921,7 @@ impl PinWindow {
             return;
         }
         let ticket = self.ocr_pending.begin();
-        let target = OcrTarget::Window(self.window.id());
+        let target = self.window.id();
         match OcrRequest::from_doc(&mut self.doc, self.ocr_accurate, target, ticket) {
             Ok(request) => self.ocr_request = Some(request),
             Err(e) => {
