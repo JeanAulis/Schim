@@ -106,6 +106,8 @@ fn push_entry(res: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) 
 }
 
 fn translation() {
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    let deployment = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "13.0".into());
     println!("cargo:rustc-check-cfg=cfg(apple_translate)");
     println!("cargo:rerun-if-changed=Translation.swift");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
@@ -120,13 +122,17 @@ fn translation() {
     let result = std::process::Command::new("xcrun")
         .args([
             "swiftc",
+            "-Xfrontend",
+            "-disable-autolink-framework",
+            "-Xfrontend",
+            "Translation",
             "-module-cache-path",
             &format!("{out}/swift-cache"),
             "-module-name",
             "SchimLocal",
             "-parse-as-library",
             "-target",
-            &format!("{arch}-apple-macos13.0"),
+            &format!("{arch}-apple-macos{deployment}"),
             "-emit-object",
             "Translation.swift",
             "-o",
