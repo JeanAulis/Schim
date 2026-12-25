@@ -34,7 +34,14 @@ fn static_proxy() -> Option<NetworkProxy> {
         .arg("--proxy")
         .output()
         .ok()?;
-    let settings = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        return None;
+    }
+    parse_scutil(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_scutil(settings: &str) -> Option<NetworkProxy> {
     let get = |name: &str| {
         settings
             .lines()
@@ -44,9 +51,20 @@ fn static_proxy() -> Option<NetworkProxy> {
     };
     for (prefix, scheme) in [("HTTPS", "http"), ("SOCKS", "socks5h")] {
         if get(&format!("{prefix}Enable")) == Some("1") {
-            let host = get(&format!("{prefix}Proxy"))?;
-            let port = get(&format!("{prefix}Port"))?;
-            return NetworkProxy::custom(&format!("{scheme}://{host}:{port}"));
+            let (Some(host), Some(port)) = (
+                get(&format!("{prefix}Proxy")),
+                get(&format!("{prefix}Port")),
+            ) else {
+                continue;
+            };
+            let address = if host.contains(':') && !host.starts_with('[') {
+                format!("{scheme}://[{host}]:{port}")
+            } else {
+                format!("{scheme}://{host}:{port}")
+            };
+            if let Some(proxy) = NetworkProxy::custom(&address) {
+                return Some(proxy);
+            }
         }
     }
     None
@@ -200,6 +218,34 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mac_fallback() {
+        for partial in [
+            "HTTPSProxy : foo",
+            "HTTPSPort : 80",
+            "HTTPSProxy : foo\nHTTPSPort : 0",
+            "HTTPSProxy : ?\nHTTPSPort : 80",
+        ] {
+            let input = format!(
+                "HTTPSEnable : 1\n{partial}\nSOCKSEnable : 1\nSOCKSProxy : ::1\nSOCKSPort : 1080"
+            );
+            assert_eq!(
+                parse_scutil(&input).unwrap().address(),
+                "socks5h://[::1]:1080"
+            );
+        }
+        for host in ["::1", "[::1]"] {
+            assert_eq!(
+                parse_scutil(&format!(
+                    "HTTPSEnable : 1\nHTTPSProxy : {host}\nHTTPSPort : 80"
+                ))
+                .unwrap()
+                .address(),
+                "http://[::1]:80"
+            );
+        }
+    }
+
     #[test]
     fn windows_servers() {
         for (servers, expected) in [
