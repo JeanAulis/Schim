@@ -423,8 +423,24 @@ mod tests {
     }
 
     #[test]
+    fn future_proxy_mode_preserves_config() {
+        let mut cfg: AppConfig = toml::from_str(
+            "jpeg_quality=73\n[network_proxy]\nmode='future'\naddress=' http://host:80 '",
+        )
+        .unwrap();
+        cfg.sanitize();
+        assert_eq!(cfg.jpeg_quality, 73);
+        assert_eq!(
+            cfg.network_proxy.mode,
+            schim_core::network::ProxyMode::System
+        );
+        assert_eq!(cfg.network_proxy.address(), "http://host:80");
+    }
+
+    #[test]
     fn page_resets_are_isolated() {
         let mut cfg = AppConfig {
+            network_proxy: schim_core::network::NetworkProxy::custom("http://host:80").unwrap(),
             show_in_dock: true,
             auto_check_updates: false,
             update_check_frequency: schim_core::UpdateCheckFrequency::Manual,
@@ -462,6 +478,7 @@ mod tests {
                 reset.update_check_frequency,
                 expected.update_check_frequency
             );
+            assert_eq!(reset.network_proxy, expected.network_proxy);
             assert_eq!(reset.auto_check_updates, expected.auto_check_updates);
             assert_eq!(reset.include_prereleases, expected.include_prereleases);
             assert_eq!(
