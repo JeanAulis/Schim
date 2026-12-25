@@ -64,28 +64,42 @@ fn static_proxy() -> Option<NetworkProxy> {
         ])
         .output()
         .ok()?;
-    let settings = String::from_utf8_lossy(&out.stdout);
-    let get = |name: &str| {
-        settings
-            .lines()
-            .map(str::split_whitespace)
-            .find_map(|mut fields| {
-                if fields.next()? != name {
-                    return None;
-                }
-                fields.nth(1)
-            })
-    };
-    if get("ProxyEnable")? != "0x1" {
+    if !out.status.success() {
         return None;
     }
-    let servers = get("ProxyServer")?;
-    let server = if servers.contains('=') {
-        servers.split(';').find_map(|s| s.strip_prefix("https="))?
-    } else {
-        servers
+    parse_registry(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(any(windows, test))]
+fn parse_registry(settings: &str) -> Option<NetworkProxy> {
+    let get = |name: &str, kind: &str| {
+        settings.lines().find_map(|line| {
+            let (key, tail) = line.trim().split_once(char::is_whitespace)?;
+            let (ty, value) = tail.trim_start().split_once(char::is_whitespace)?;
+            (key.eq_ignore_ascii_case(name) && ty.eq_ignore_ascii_case(kind)).then(|| value.trim())
+        })
     };
-    NetworkProxy::custom(&format!("http://{server}"))
+    if get("ProxyEnable", "REG_DWORD")? != "0x1" {
+        return None;
+    }
+    let servers = get("ProxyServer", "REG_SZ")?;
+    for (protocol, scheme) in [("https", "http"), ("socks", "socks5h"), ("", "http")] {
+        for entry in servers.split(';') {
+            let (key, value) = entry.split_once('=').unwrap_or(("", entry));
+            if !key.trim().eq_ignore_ascii_case(protocol) {
+                continue;
+            }
+            let value = value.trim();
+            let address = match value.split_once("://") {
+                Some((prefix, rest)) => format!("{}://{rest}", prefix.to_ascii_lowercase()),
+                None => format!("{scheme}://{value}"),
+            };
+            if let Some(proxy) = NetworkProxy::custom(&address) {
+                return Some(proxy);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -186,6 +200,22 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_servers() {
+        for (servers, expected) in [
+            ("http=a:80; SOCKS=b:1080; HtTpS = c:443", "http://c:443"),
+            ("default:80; https=bad; Socks=b:1080", "socks5h://b:1080"),
+            ("https=https://c:443", "https://c:443"),
+            ("socks5://b:1080", "socks5://b:1080"),
+            ("default:80", "http://default:80"),
+        ] {
+            let input =
+                format!("ProxyEnable REG_DWORD 0x1\r\n ProxyServer    REG_SZ    {servers}  ");
+            assert_eq!(parse_registry(&input).unwrap().address(), expected);
+            assert!(parse_registry(&input.replace("0x1", "0x0")).is_none());
+        }
+    }
+
     #[test]
     fn system_ignores_curlrc_first() {
         let mut cmd = Command::new("curl");
