@@ -3470,10 +3470,9 @@ fn draw_logs_tab(
             let ry = box_rect.y + (row.top - log_scroll);
             let row_h = row.height;
             let text_offset_y = row.padding;
-            if ry + row_h <= box_rect.y || ry >= box_rect.bottom() {
+            let Some(bounds) = row.visible_bounds(box_rect, log_scroll) else {
                 continue;
-            }
-            let bounds = RectF::new(box_rect.x, ry, box_rect.width, row_h);
+            };
             scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(bounds));
             if idx % 2 == 1 {
                 let zebra = Rect::new(
@@ -3555,6 +3554,16 @@ struct LogRow {
     top: f32,
     height: f32,
     padding: f32,
+}
+
+impl LogRow {
+    fn visible_bounds(&self, viewport: RectF, scroll: f32) -> Option<RectF> {
+        let y = viewport.y + (self.top - scroll);
+        clip_rect_to_bounds(
+            RectF::new(viewport.x, y, viewport.width, self.height),
+            viewport,
+        )
+    }
 }
 
 fn log_rows(
@@ -5359,6 +5368,25 @@ mod tests {
             option.label.as_str(),
             "Open Settings" | "打开设置"
         ));
+    }
+
+    #[test]
+    fn log_row_clip_respects_fractional_viewport_edges() {
+        let viewport = RectF::new(5.0, 10.0, 200.0, 80.0);
+        let row = LogRow {
+            top: 80.0,
+            height: 160.0,
+            padding: 0.0,
+        };
+        assert!(row.visible_bounds(viewport, 0.0).is_none());
+        let first = row.visible_bounds(viewport, 0.5).unwrap();
+        assert_eq!(first.y, 89.5);
+        assert_eq!(first.height, 0.5);
+        assert_eq!(row.visible_bounds(viewport, 100.0).unwrap().height, 80.0);
+        let last = row.visible_bounds(viewport, 239.5).unwrap();
+        assert_eq!(last.y, 10.0);
+        assert_eq!(last.height, 0.5);
+        assert!(row.visible_bounds(viewport, 240.0).is_none());
     }
 
     #[test]
