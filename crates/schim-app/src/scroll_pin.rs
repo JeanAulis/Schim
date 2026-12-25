@@ -27,12 +27,19 @@ impl View {
         })
     }
     fn zoom_to(&mut self, z: f64, size: [u32; 2], image: [u32; 2]) {
+        self.zoom_at(z, size, image, self.cursor);
+    }
+    fn zoom_center(&mut self, z: f64, size: [u32; 2], image: [u32; 2]) {
+        self.zoom_at(z, size, image, size.map(|n| n as f64 / 2.));
+    }
+    fn zoom_at(&mut self, z: f64, size: [u32; 2], image: [u32; 2], anchor: [f64; 2]) {
+        self.constrain(size, image);
         let old = self.origin(size, image);
         let prev = self.zoom;
         self.zoom = z;
         let new = self.origin(size, image);
         for i in 0..2 {
-            self.offset[i] += (self.cursor[i] - old[i]) / prev - (self.cursor[i] - new[i]) / z;
+            self.offset[i] += (anchor[i] - old[i]) / prev - (anchor[i] - new[i]) / z;
         }
         self.constrain(size, image);
     }
@@ -279,7 +286,7 @@ impl ScrollPin {
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,
-                    MouseScrollDelta::PixelDelta(p) => p.y / 100.,
+                    MouseScrollDelta::PixelDelta(p) => p.y / self.window.scale_factor() / 100.,
                 };
                 self.view.zoom_to(
                     (self.view.zoom * 1.15_f64.powf(steps)).clamp(0.5, 8.),
@@ -290,14 +297,14 @@ impl ScrollPin {
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 match event.logical_key.as_ref() {
                     Key::Named(NamedKey::Escape) => return true,
-                    Key::Character("0") => self.view.zoom_to(1., size, dims),
+                    Key::Character("0") => self.view.zoom_center(1., size, dims),
                     Key::Character("+" | "=") => {
                         self.view
-                            .zoom_to((self.view.zoom * 1.2).min(8.), size, dims)
+                            .zoom_center((self.view.zoom * 1.2).min(8.), size, dims)
                     }
                     Key::Character("-") => {
                         self.view
-                            .zoom_to((self.view.zoom / 1.2).max(0.5), size, dims)
+                            .zoom_center((self.view.zoom / 1.2).max(0.5), size, dims)
                     }
                     _ => return false,
                 }
@@ -343,4 +350,15 @@ fn gesture_reset_clears_modifiers_and_pan() {
     };
     gesture.reset();
     assert!(!gesture.shift && !gesture.dragging.get());
+}
+
+#[test]
+fn center_zoom_clips_stale_pan_first() {
+    let mut view = View {
+        zoom: 1.,
+        offset: [-50., 1000.],
+        cursor: [0.; 2],
+    };
+    view.zoom_center(2., [100; 2], [200; 2]);
+    assert_eq!(view.offset, [25., 125.]);
 }
