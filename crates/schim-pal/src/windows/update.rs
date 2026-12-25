@@ -149,11 +149,7 @@ pub fn stage_executable(src: &Path, target: &Path, hash: &str) -> Result<(), Pal
             .output()
             .map_err(fail)?;
         if !out.status.success() {
-            return Err(network::transfer_error(
-                out.status.code(),
-                &policy,
-                &out.stderr,
-            ));
+            return Err(fail(String::from_utf8_lossy(&out.stderr)));
         }
         *APPROVED
             .lock()
