@@ -119,7 +119,9 @@ fn translation() {
     let out = env::var("OUT_DIR").unwrap();
     let result = std::process::Command::new("xcrun")
         .args([
-            "swiftc","-module-name","SchimLocal",
+            "swiftc",
+            "-module-name",
+            "SchimLocal",
             "-parse-as-library",
             "-target",
             &format!("{arch}-apple-macos13.0"),
@@ -133,6 +135,7 @@ fn translation() {
         println!("cargo:rustc-cfg=apple_translate");
         println!("cargo:rustc-link-arg={out}/Translation.o");
         println!("cargo:rustc-link-search=native=/usr/lib/swift");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,Translation");
     } else {
         println!("cargo:warning=Apple offline translation requires SDK 26+")
