@@ -375,6 +375,7 @@ impl CaptureSession {
             text_engine,
             view.scale_factor,
             view.viewport_logical,
+            self.toolbar_layout.bar_rect,
             &self.doc,
             self.cursor_logical,
         );

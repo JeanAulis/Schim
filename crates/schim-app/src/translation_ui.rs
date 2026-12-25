@@ -75,6 +75,34 @@ impl Drop for Overlay {
         self.cancel.store(true, Ordering::Relaxed)
     }
 }
+fn bar_y(crop: RectF, toolbar: RectF, height: f32) -> f32 {
+    let max = (height - 38.).max(6.);
+    let preferred = if crop.y > 96. {
+        crop.y - 88.
+    } else {
+        crop.bottom() + 80.
+    }
+    .clamp(6., max);
+    if toolbar.height <= 0. || preferred + 38. <= toolbar.y || preferred >= toolbar.bottom() + 6. {
+        return preferred;
+    }
+    if toolbar.y >= 44. {
+        toolbar.y - 38.
+    } else {
+        (toolbar.bottom() + 6.).min(max)
+    }
+}
+
+#[test]
+fn full_screen_and_bottom_toolbar_do_not_overlap() {
+    for crop in [
+        RectF::new(0., 0., 900., 600.),
+        RectF::new(0., 50., 900., 550.),
+    ] {
+        let bar = RectF::new(30., 510., 800., 84.);
+        assert!(bar_y(crop, bar, 600.) + 32. < bar.y);
+    }
+}
 impl Overlay {
     pub fn begin(&mut self, doc: &mut SchimDocument) {
         doc.translation.clear();
@@ -200,6 +228,7 @@ impl Overlay {
         te: &mut TextEngine,
         s: f32,
         viewport: (f32, f32),
+        toolbar: RectF,
         doc: &SchimDocument,
         p: PointF,
     ) {
@@ -209,11 +238,7 @@ impl Overlay {
         }
         let crop = doc.crop_logical_rect();
         let x = ((crop.x + crop.right() - 488.) / 2.).clamp(6., (viewport.0 - 500.).max(6.));
-        let y = if crop.y > 96. {
-            crop.y - 88.
-        } else {
-            (crop.bottom() + 80.).min(viewport.1 - 40.)
-        };
+        let y = bar_y(crop, toolbar, viewport.1);
         let toggle = if doc.translation.is_empty() {
             "显示译文"
         } else {
@@ -275,7 +300,17 @@ impl Overlay {
                 .unwrap_or(&self.blocks[0]);
             let text = format!("{}\n\n{}", b.source, b.text);
             let h = (te.measure_text(&text, 13., Some(465.)).1 + 20.).min(viewport.1 * 0.45);
-            let top = if y > h + 8. { y - h - 4. } else { y + 36. };
+            let top = if y > h + 8. && (toolbar.y >= y || toolbar.bottom() < y - h - 4.) {
+                y - h - 4.
+            } else {
+                (y + 36.)
+                    .max(if toolbar.y >= y {
+                        toolbar.bottom() + 6.
+                    } else {
+                        0.
+                    })
+                    .min(viewport.1 - h)
+            };
             label(scene, te, s, RectF::new(x, top, 484., h), &text, false);
         }
     }
