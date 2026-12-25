@@ -3475,13 +3475,12 @@ fn draw_logs_tab(
         &box_rr,
     );
 
-    let row_h = 20.0f32;
-    let inner_pad = 7.0f32;
-    let total_log_h = if view.logs.is_empty() {
-        0.0
-    } else {
-        view.logs.len() as f32 * row_h + inner_pad * 2.0
-    };
+    let ts_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.text_muted).monospaced();
+    let msg_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.log_text_msg).monospaced();
+    let (_, line_h) = text_engine.measure_styled_text("00:00:00", ts_style, None);
+    let msg_x = box_rect.x + 114.0;
+    let msg_w = (box_rect.right() - msg_x - 14.0).max(1.0);
+    let (rows, total_log_h) = log_rows(text_engine, view.logs, msg_style, msg_w, line_h);
     let max_log_scroll = (total_log_h - box_rect.height).max(0.0);
     layout.log_max_scroll = max_log_scroll;
     let log_scroll = view.log_scroll_y.clamp(0.0, max_log_scroll);
@@ -3497,17 +3496,14 @@ fn draw_logs_tab(
             ui_to_phys,
         );
     } else {
-        let ts_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.text_muted).monospaced();
-        let msg_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.log_text_msg).monospaced();
-        let (_, line_h) = text_engine.measure_styled_text("00:00:00", ts_style, None);
-        let text_offset_y = (row_h - line_h) * 0.5;
-
-        // Show newest entries first so opening Logs immediately displays recent activity.
-        for (idx, entry) in view.logs.iter().rev().enumerate() {
-            let ry = box_rect.y + inner_pad + idx as f32 * row_h - log_scroll;
-            if ry + row_h < box_rect.y || ry > box_rect.bottom() {
+        for (idx, (entry, row)) in view.logs.iter().rev().zip(rows).enumerate() {
+            let ry = box_rect.y + (row.top - log_scroll);
+            let row_h = row.height;
+            let text_offset_y = row.padding;
+            let Some(bounds) = row.visible_bounds(box_rect, log_scroll) else {
                 continue;
-            }
+            };
+            scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(bounds));
             if idx % 2 == 1 {
                 let zebra = Rect::new(
                     f64::from(box_rect.x + 1.0),
@@ -3548,8 +3544,8 @@ fn draw_logs_tab(
                 ui_to_phys,
             );
 
-            let msg_x = box_rect.x + 114.0;
-            let msg_w = (box_rect.right() - msg_x - 14.0).max(80.0);
+            let message_bounds = RectF::new(msg_x, ry, msg_w, row_h);
+            scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(message_bounds));
             text_engine.draw_styled_text(
                 scene,
                 &entry.message,
@@ -3558,6 +3554,8 @@ fn draw_logs_tab(
                 Some(msg_w),
                 ui_to_phys,
             );
+            scene.pop_layer();
+            scene.pop_layer();
         }
     }
     scene.pop_layer();
@@ -3580,6 +3578,50 @@ fn draw_logs_tab(
     }
 
     box_rect.bottom()
+}
+
+struct LogRow {
+    top: f32,
+    height: f32,
+    padding: f32,
+}
+
+impl LogRow {
+    fn visible_bounds(&self, viewport: RectF, scroll: f32) -> Option<RectF> {
+        let y = viewport.y + (self.top - scroll);
+        clip_rect_to_bounds(
+            RectF::new(viewport.x, y, viewport.width, self.height),
+            viewport,
+        )
+    }
+}
+
+fn log_rows(
+    engine: &mut TextEngine,
+    logs: &[LogEntry],
+    style: TextStyle,
+    width: f32,
+    line_h: f32,
+) -> (Vec<LogRow>, f32) {
+    const INSET: f32 = 7.0;
+    let mut top = INSET;
+    let padding = ((20.0 - line_h) * 0.5).max(0.0);
+    let rows = logs
+        .iter()
+        .rev()
+        .map(|entry| {
+            let (_, h) = engine.measure_styled_text(&entry.message, style, Some(width));
+            let height = h.max(line_h) + padding * 2.0;
+            let row = LogRow {
+                top,
+                height,
+                padding,
+            };
+            top += height;
+            row
+        })
+        .collect();
+    (rows, if logs.is_empty() { 0.0 } else { top + INSET })
 }
 
 // ── Reusable Surfaces, Rows & Controls ───────────────────────────────────────
@@ -5378,6 +5420,54 @@ mod tests {
             option.label.as_str(),
             "Open Settings" | "打开设置"
         ));
+    }
+
+    #[test]
+    fn log_row_clip_respects_fractional_viewport_edges() {
+        let viewport = RectF::new(5.0, 10.0, 200.0, 80.0);
+        let row = LogRow {
+            top: 80.0,
+            height: 160.0,
+            padding: 0.0,
+        };
+        assert!(row.visible_bounds(viewport, 0.0).is_none());
+        let first = row.visible_bounds(viewport, 0.5).unwrap();
+        assert_eq!(first.y, 89.5);
+        assert_eq!(first.height, 0.5);
+        assert_eq!(row.visible_bounds(viewport, 100.0).unwrap().height, 80.0);
+        let last = row.visible_bounds(viewport, 239.5).unwrap();
+        assert_eq!(last.y, 10.0);
+        assert_eq!(last.height, 0.5);
+        assert!(row.visible_bounds(viewport, 240.0).is_none());
+    }
+
+    #[test]
+    fn wrapped_log_rows_are_disjoint_and_scroll_to_last_inset() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, ColorRgba::WHITE).monospaced();
+        let (_, line) = engine.measure_styled_text("00:00:00", style, None);
+        let logs = [
+            "ok".to_owned(),
+            "中文\nsecond\n第三行".into(),
+            "X".repeat(4096),
+        ]
+        .map(|message| LogEntry {
+            timestamp: "00:00:00".into(),
+            level: LogLevel::Info,
+            target: String::new(),
+            message,
+        });
+        let (rows, total) = log_rows(&mut engine, &logs, style, 160.0, line);
+        assert!(rows[0].height > rows[1].height);
+        assert!(rows[1].height > rows[2].height);
+        for pair in rows.windows(2) {
+            assert_eq!(pair[0].top + pair[0].height, pair[1].top);
+        }
+        let end = rows[2].top + rows[2].height;
+        assert_eq!(end + 7.0, total);
+        let (_, wide) = log_rows(&mut engine, &logs, style, 480.0, line);
+        assert!(wide < total);
+        assert_eq!(log_rows(&mut engine, &[], style, 160.0, line).1, 0.0);
     }
 
     #[test]
