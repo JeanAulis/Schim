@@ -88,9 +88,17 @@ function Resolve-PackageVersion {
 
 function ConvertTo-NumericVersion {
     param([Parameter(Mandatory = $true)][string]$SemVer)
-    if ($SemVer -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
-        throw "Invalid SemVer version '$SemVer'. Expected format like 0.6.0 or 0.6.0-rc.4."
+    if ($SemVer -cnotmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') {
+        throw "Invalid SemVer version '$SemVer'. Expected format like 0.6.0, 1.0.0-alpha.1, or 2.0.0-canary.20261225."
     }
+    foreach ($index in 1..3) {
+        $segment = [uint64]$Matches[$index]
+        if ($segment -gt 65535) {
+            throw "Version component '$segment' in '$SemVer' exceeds the Windows PE / Inno Setup VersionInfoVersion 16-bit limit (0..65535)."
+        }
+    }
+    # Keep the 4th segment at 0 so large prerelease identifiers (e.g. canary.20261225)
+    # never overflow the Windows 16-bit (0..65535) PE version field limit.
     return "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 }
 

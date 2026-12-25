@@ -3,6 +3,16 @@
 set -euo pipefail
 
 VERSION="${1:?用法: package-macos.sh <version> [binary] [outdir]}"
+VERSION="${VERSION#v}"
+VERSION="${VERSION#V}"
+SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+if [[ ! "$VERSION" =~ $SEMVER_RE ]]; then
+  echo "错误: 非法 SemVer 版本号 '$VERSION'" >&2
+  exit 1
+fi
+# Apple Info.plist 规范要求 CFBundleVersion 仅含数字与点（MAJOR.MINOR.PATCH），
+# CFBundleShortVersionString 保留完整 SemVer 供应用内更新器识别预发布版本。
+BUNDLE_VERSION="${VERSION%%[-+]*}"
 BIN="${2:-target/release/schim-app}"
 OUT="${3:-dist}"
 APP="$OUT/Schim.app"
@@ -30,7 +40,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Schim</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUNDLE_VERSION</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>

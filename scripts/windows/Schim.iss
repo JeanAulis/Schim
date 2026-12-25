@@ -49,6 +49,7 @@ SetupIconFile={#RepoRoot}\assets\icons\Schim.ico
 UninstallDisplayIcon={app}\Schim.exe
 UninstallDisplayName=Schim
 VersionInfoVersion={#NumericVersion}
+VersionInfoTextVersion={#AppVersion}
 VersionInfoProductName=Schim
 VersionInfoProductVersion={#NumericVersion}
 VersionInfoProductTextVersion={#AppVersion}
