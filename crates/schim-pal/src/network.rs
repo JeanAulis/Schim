@@ -2,8 +2,8 @@
 use crate::PalError;
 use schim_core::network::{NetworkProxy, ProxyMode};
 use std::{
-    process::Command,
-    sync::{LazyLock, RwLock},
+    process::{Child, Command, Stdio},
+    sync::{Arc, LazyLock, Mutex, RwLock},
 };
 
 static POLICY: LazyLock<RwLock<NetworkProxy>> = LazyLock::new(Default::default);
@@ -214,8 +214,21 @@ fn classify_error(
     })
 }
 
+pub struct ProxyProcess(Arc<Mutex<Child>>);
+
+impl Drop for ProxyProcess {
+    fn drop(&mut self) {
+        let mut child = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Pass dialog data separately from script source.
-pub fn prompt_proxy(current: &str) -> std::io::Result<Option<String>> {
+pub fn prompt_proxy(
+    current: &str,
+    finish: impl FnOnce(std::io::Result<Option<String>>) + Send + 'static,
+) -> std::io::Result<ProxyProcess> {
     let t = schim_core::i18n::t();
     let initial = if current.is_empty() {
         "http://127.0.0.1:7890"
@@ -223,16 +236,16 @@ pub fn prompt_proxy(current: &str) -> std::io::Result<Option<String>> {
         current
     };
     #[cfg(target_os="macos")]
-    let output = Command::new("/usr/bin/osascript").args(["-e",r#"on run argv
+    let child = Command::new("/usr/bin/osascript").args(["-e",r#"on run argv
 activate
 try
 return text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) with title "Schim")
 on error number -128
 return ""
 end try
-end run"#,t.proxy_prompt,initial]).output()?;
+end run"#,t.proxy_prompt,initial]).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     #[cfg(windows)]
-    let output = crate::windows::dialogs::powershell(
+    let child = crate::windows::dialogs::powershell(
         r#"
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -254,16 +267,41 @@ if ($form.ShowDialog() -eq 'OK') { $box.Text }
     )
     .env("S_PROMPT", t.proxy_prompt)
     .env("S_ADDRESS", initial)
-    .output()?;
+    .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     #[cfg(not(any(windows, target_os = "macos")))]
-    let output = Command::new("zenity")
+    let child = Command::new("zenity")
         .args(["--entry", "--text", t.proxy_prompt, "--entry-text", initial])
-        .output()?;
-    dialog_result(
-        output.status.code(),
-        &output.stdout,
-        cfg!(not(any(windows, target_os = "macos"))),
-    )
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    use std::io::Read;
+    let process = ProxyProcess(Arc::new(Mutex::new(child)));
+    let child = process.0.clone();
+    let mut stdout = child.lock().unwrap().stdout.take().unwrap();
+    std::thread::Builder::new()
+        .name("proxy-dialog".into())
+        .spawn(move || {
+            let mut read = || -> std::io::Result<Option<String>> {
+                let mut bytes = Vec::new();
+                stdout.read_to_end(&mut bytes)?;
+                // Never hold the child lock while waiting for a live dialog.
+                loop {
+                    let status = child.lock().unwrap().try_wait()?;
+                    if let Some(status) = status {
+                        return dialog_result(
+                            status.code(),
+                            &bytes,
+                            cfg!(not(any(windows, target_os = "macos"))),
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            };
+
+            finish(read());
+        })?;
+    Ok(process)
 }
 
 fn dialog_result(
@@ -283,6 +321,16 @@ fn dialog_result(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn dropping_dialog_reaps_child_before_reopen() {
+        let child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let process = ProxyProcess(Arc::new(Mutex::new(child)));
+        let handle = process.0.clone();
+        drop(process);
+        assert!(handle.lock().unwrap().try_wait().unwrap().is_some());
+    }
+
     use super::*;
     #[test]
     fn dialog_status() {

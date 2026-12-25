@@ -202,6 +202,7 @@ fn prepare_proxy_save(message: &mut String, error: &mut bool, until: &mut Option
 }
 
 struct ProxyDialog {
+    _process: Option<schim_pal::network::ProxyProcess>,
     original: schim_core::network::NetworkProxy,
     result: std::sync::mpsc::Receiver<std::io::Result<Option<String>>>,
 }
@@ -229,17 +230,18 @@ impl ProxyDialog {
         let (tx, result) = std::sync::mpsc::channel();
         let window = Arc::downgrade(window);
         let address = original.address().to_owned();
-        std::thread::Builder::new()
-            .name("proxy-dialog".into())
-            .spawn(move || {
-                let answer = schim_pal::network::prompt_proxy(&address);
-                if tx.send(answer).is_ok()
-                    && let Some(window) = window.upgrade()
-                {
-                    window.request_redraw();
-                }
-            })?;
-        Ok(Self { original, result })
+        let process = schim_pal::network::prompt_proxy(&address, move |answer| {
+            if tx.send(answer).is_ok()
+                && let Some(window) = window.upgrade()
+            {
+                window.request_redraw();
+            }
+        })?;
+        Ok(Self {
+            original,
+            result,
+            _process: Some(process),
+        })
     }
 }
 
@@ -1635,6 +1637,7 @@ mod tests {
         for current in [NetworkProxy::default(), custom.clone()] {
             let (tx, result) = std::sync::mpsc::channel();
             let mut pending = Some(ProxyDialog {
+                _process: None,
                 original: NetworkProxy::default(),
                 result,
             });
