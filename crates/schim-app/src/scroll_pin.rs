@@ -44,14 +44,23 @@ impl View {
     }
 }
 
+#[derive(Default)]
+struct Gesture {
+    dragging: bool,
+    shift: bool,
+}
+impl Gesture {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
 pub struct ScrollPin {
     pub window: Arc<Window>,
     surface: WindowSurface<'static>,
     image: Arc<ScrollStitcher>,
     tile: Option<(u32, u32, BaseLayer)>,
     view: View,
-    dragging: bool,
-    shift: bool,
+    gesture: Gesture,
 }
 impl ScrollPin {
     pub fn create(
@@ -73,6 +82,11 @@ impl ScrollPin {
             .with_resizable(false)
             .with_inner_size(LogicalSize::new(w, h))
             .with_position(LogicalPosition::new(region.x, region.y));
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs.with_accepts_first_mouse(true)
+        };
         let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
         place_and_configure_pin_window(
             &*window,
@@ -95,8 +109,7 @@ impl ScrollPin {
                 zoom: 1.,
                 ..Default::default()
             },
-            dragging: false,
-            shift: false,
+            gesture: Gesture::default(),
         };
         pin.render(gpu)?;
         Ok(pin)
@@ -208,13 +221,18 @@ impl ScrollPin {
                 state,
                 ..
             } => {
-                self.dragging = state.is_pressed() && !self.shift;
-                if self.shift && state.is_pressed() {
+                if state.is_pressed() {
+                    self.gesture.shift =
+                        schim_pal::platform::shift_pressed().unwrap_or(self.gesture.shift);
+                }
+                self.gesture.dragging = state.is_pressed() && !self.gesture.shift;
+                if self.gesture.shift && state.is_pressed() {
                     let _ = self.window.drag_window();
+                    self.gesture.reset();
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.shift = m.state().shift_key(),
-            WindowEvent::Focused(false) => self.dragging = false,
+            WindowEvent::ModifiersChanged(m) => self.gesture.shift = m.state().shift_key(),
+            WindowEvent::Focused(false) => self.gesture.reset(),
             WindowEvent::MouseInput {
                 button: MouseButton::Right,
                 state,
@@ -223,7 +241,7 @@ impl ScrollPin {
             WindowEvent::CursorMoved { position, .. } => {
                 let next = [position.x, position.y];
                 let old = std::mem::replace(&mut self.view.cursor, next);
-                if !self.dragging {
+                if !self.gesture.dragging {
                     return false;
                 }
                 for i in 0..2 {
@@ -287,4 +305,14 @@ fn centered_zoom_anchor() {
     assert_eq!(v.origin([200; 2], [200; 2]), [50.; 2]);
     v.zoom_to(2., [200; 2], [200; 2]);
     assert_eq!(v.offset, [80., 50.]);
+}
+
+#[test]
+fn gesture_reset_clears_modifiers_and_pan() {
+    let mut gesture = Gesture {
+        shift: true,
+        dragging: true,
+    };
+    gesture.reset();
+    assert!(!gesture.shift && !gesture.dragging);
 }
