@@ -21,6 +21,7 @@ const GROUP_FLAGS: u16 = 0x1030;
 const LANGUAGE: u16 = 0;
 
 fn main() {
+    translation();
     println!("cargo:rerun-if-changed={ICON}");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
@@ -101,5 +102,39 @@ fn push_entry(res: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) 
     res.extend_from_slice(data);
     while !res.len().is_multiple_of(4) {
         res.push(0);
+    }
+}
+
+fn translation() {
+    println!("cargo:rustc-check-cfg=cfg(apple_translate)");
+    println!("cargo:rerun-if-changed=Translation.swift");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    let arch = if env::var("CARGO_CFG_TARGET_ARCH").unwrap() == "aarch64" {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let out = env::var("OUT_DIR").unwrap();
+    let result = std::process::Command::new("xcrun")
+        .args([
+            "swiftc","-module-name","SchimLocal",
+            "-parse-as-library",
+            "-target",
+            &format!("{arch}-apple-macos13.0"),
+            "-emit-object",
+            "Translation.swift",
+            "-o",
+            &format!("{out}/Translation.o"),
+        ])
+        .status();
+    if result.is_ok_and(|s| s.success()) {
+        println!("cargo:rustc-cfg=apple_translate");
+        println!("cargo:rustc-link-arg={out}/Translation.o");
+        println!("cargo:rustc-link-search=native=/usr/lib/swift");
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,Translation");
+    } else {
+        println!("cargo:warning=Apple offline translation requires SDK 26+")
     }
 }
