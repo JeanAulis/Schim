@@ -215,11 +215,12 @@ impl ScrollPin {
             &outer.inset(-0.5),
         );
         let presented = gpu
-            .render_scene_to_surface(
+            .render_surface_frame(
                 &mut self.surface,
                 &scene,
                 peniko::Color::TRANSPARENT,
                 Some(draw),
+                None,
             )
             .map_err(|e| e.to_string())?;
         self.retry =
