@@ -1,8 +1,8 @@
 //! Native macOS updater platform operations: `.app` bundle inspection, `curl` HTTPS transfers,
 //! `hdiutil` DMG mounting, `codesign` verification, atomic `ditto` + `rename` swap, and relaunch.
 
+use crate::network;
 use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,9 +46,16 @@ pub fn is_update_target_writable(app_bundle: &Path) -> bool {
     }
 }
 
+fn curl(policy: &schim_core::network::NetworkProxy) -> Result<Command, PalError> {
+    let mut cmd = Command::new("/usr/bin/curl");
+    network::configure_curl(&mut cmd, policy)?;
+    Ok(cmd)
+}
+
 /// Fetches a UTF-8 text response using macOS `/usr/bin/curl`.
 pub fn fetch_text_url(url: &str, user_agent: &str, max_secs: u32) -> Result<String, PalError> {
-    let output = Command::new("/usr/bin/curl")
+    let policy = network::proxy();
+    let output = curl(&policy)?
         .args([
             "--fail",
             "--silent",
@@ -68,12 +75,11 @@ pub fn fetch_text_url(url: &str, user_agent: &str, max_secs: u32) -> Result<Stri
         .map_err(|e| PalError::UpdateFailed(format!("failed to run curl: {e}")))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(PalError::UpdateFailed(if stderr.is_empty() {
-            format!("curl exited with {}", output.status)
-        } else {
-            stderr
-        }));
+        return Err(network::transfer_error(
+            output.status.code(),
+            &policy,
+            &output.stderr,
+        ));
     }
     String::from_utf8(output.stdout)
         .map_err(|e| PalError::UpdateFailed(format!("non-UTF-8 response: {e}")))
@@ -89,7 +95,8 @@ pub fn download_file_with_progress(
     cancel: &AtomicBool,
     on_progress: &dyn Fn(u64, u64),
 ) -> Result<bool, PalError> {
-    let mut child = Command::new("/usr/bin/curl")
+    let policy = network::proxy();
+    let mut child = curl(&policy)?
         .args([
             "--fail",
             "--silent",
@@ -126,16 +133,14 @@ pub fn download_file_with_progress(
                     on_progress(final_size, total_bytes.max(final_size));
                     return Ok(true);
                 }
-                let mut stderr = String::new();
-                if let Some(mut pipe) = child.stderr.take() {
-                    let _ = pipe.read_to_string(&mut stderr);
-                }
-                let msg = stderr.trim();
-                return Err(PalError::UpdateFailed(if msg.is_empty() {
-                    format!("download failed ({status})")
-                } else {
-                    msg.to_string()
-                }));
+                let output = child
+                    .wait_with_output()
+                    .map_err(|e| PalError::UpdateFailed(e.to_string()))?;
+                return Err(network::transfer_error(
+                    status.code(),
+                    &policy,
+                    &output.stderr,
+                ));
             }
             Ok(None) => {
                 if let Ok(meta) = fs::metadata(dest_path) {

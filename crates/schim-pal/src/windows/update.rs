@@ -1,7 +1,7 @@
 //! Windows ships a portable, Authenticode signed Schim-windows-<rust arch>.exe.
 //! Signing certificate changes require a manual upgrade. No elevation is requested.
 use super::dialogs::powershell;
-use crate::PalError;
+use crate::{PalError, network};
 use std::{
     fs,
     os::windows::process::CommandExt,
@@ -15,12 +15,18 @@ fn fail(e: impl ToString) -> PalError {
     PalError::UpdateFailed(e.to_string())
 }
 
-fn curl(url: &str, agent: &str, seconds: u32) -> Result<Command, PalError> {
+fn curl(
+    policy: &schim_core::network::NetworkProxy,
+    url: &str,
+    agent: &str,
+    seconds: u32,
+) -> Result<Command, PalError> {
     if !url.starts_with("https://") {
         return Err(fail("HTTPS required"));
     }
     let root = std::env::var_os("SystemRoot").ok_or_else(|| fail("Missing SystemRoot"))?;
     let mut cmd = Command::new(PathBuf::from(root).join(r"System32\curl.exe"));
+    network::configure_curl(&mut cmd, policy)?;
     cmd.creation_flags(0x08000000).args([
         "-q",
         "--fail",
@@ -43,9 +49,14 @@ fn curl(url: &str, agent: &str, seconds: u32) -> Result<Command, PalError> {
     Ok(cmd)
 }
 pub fn fetch_text_url(url: &str, agent: &str, seconds: u32) -> Result<String, PalError> {
-    let out = curl(url, agent, seconds)?.output().map_err(fail)?;
+    let policy = network::proxy();
+    let out = curl(&policy, url, agent, seconds)?.output().map_err(fail)?;
     if !out.status.success() {
-        return Err(fail(String::from_utf8_lossy(&out.stderr)));
+        return Err(network::transfer_error(
+            out.status.code(),
+            &policy,
+            &out.stderr,
+        ));
     }
     String::from_utf8(out.stdout).map_err(fail)
 }
@@ -69,10 +80,15 @@ pub fn download_file_with_progress(
     if cancel.load(Ordering::Relaxed) {
         return Ok(false);
     }
-    let mut cmd = curl(url, agent, 600)?;
+    let policy = network::proxy();
+    let mut cmd = curl(&policy, url, agent, 600)?;
     let file = fs::File::create_new(dest).map_err(fail)?;
     let mut guard = Partial(dest.to_owned(), true);
-    let mut child = cmd.stdout(Stdio::from(file)).spawn().map_err(fail)?;
+    let mut child = cmd
+        .stderr(Stdio::piped())
+        .stdout(Stdio::from(file))
+        .spawn()
+        .map_err(fail)?;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -84,7 +100,15 @@ pub fn download_file_with_progress(
         progress(size, total);
         if let Some(status) = status {
             drop(cmd);
-            if !status.success() || size == 0 || (total != 0 && size != total) {
+            if !status.success() {
+                let output = child.wait_with_output().map_err(fail)?;
+                return Err(network::transfer_error(
+                    status.code(),
+                    &policy,
+                    &output.stderr,
+                ));
+            }
+            if size == 0 || (total != 0 && size != total) {
                 return Err(fail(format!("Download failed ({status}, {size}/{total})")));
             }
             guard.1 = false;
@@ -125,7 +149,11 @@ pub fn stage_executable(src: &Path, target: &Path, hash: &str) -> Result<(), Pal
             .output()
             .map_err(fail)?;
         if !out.status.success() {
-            return Err(fail(String::from_utf8_lossy(&out.stderr)));
+            return Err(network::transfer_error(
+                out.status.code(),
+                &policy,
+                &out.stderr,
+            ));
         }
         *APPROVED
             .lock()
@@ -179,5 +207,5 @@ fn failed_verification_removes_partial_file() {
     fs::File::create_new(&path).unwrap();
     assert!(super::verify_download(&path, "invalid").is_err());
     assert!(!path.exists());
-    assert!(curl("http://example.com", "test", 5).is_err());
+    assert!(curl(&network::proxy(), "http://example.com", "test", 5).is_err());
 }

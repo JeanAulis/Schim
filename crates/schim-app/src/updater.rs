@@ -435,6 +435,9 @@ fn resolve_expected_sha256(
                 tracing::warn!(dmg_name, "SHA256SUMS.txt did not contain entry for DMG");
             }
             Err(err) => {
+                if update.asset_digest_sha256.is_none() {
+                    return Err(err);
+                }
                 tracing::warn!(error = %err, "failed to download SHA256SUMS.txt");
             }
         }
