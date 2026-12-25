@@ -316,12 +316,65 @@ impl ScrollStitcher {
 
     /// Streams the stitched image strip-by-strip as raw RGBA8 rows without
     /// allocating the full uncompressed image in RAM.
-    pub fn for_each_rgba_chunk<E, F>(&self, mut f: F) -> Result<(), E>
+    pub fn for_each_rgba_chunk<E, F>(&self, f: F) -> Result<(), E>
     where
         F: FnMut(u32, &[u8]) -> Result<(), E>,
         E: From<CoreError>,
     {
+        self.visit_rows(0, self.total_height(), f)
+    }
+
+    /// Native pixels for a bounded viewport. Skip compressed strips outside it.
+    pub fn viewport_frame(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<RgbaFrame, CoreError> {
+        if width == 0
+            || height == 0
+            || width > self.width.saturating_sub(x)
+            || height > self.total_height().saturating_sub(y)
+        {
+            return Err(CoreError::InvalidDimensions { width, height });
+        }
+        let stride = self.width as usize * 4;
+        let start = x as usize * 4;
+        let mut data = Vec::new();
+        self.visit_rows(y, y + height, |_, rows| {
+            for row in rows.chunks_exact(stride) {
+                data.extend_from_slice(&row[start..start + width as usize * 4]);
+            }
+            Ok::<_, CoreError>(())
+        })?;
+        RgbaFrame::new(width, height, self.scale_factor(), data)
+    }
+
+    fn visit_rows<E: From<CoreError>>(
+        &self,
+        start: u32,
+        end: u32,
+        mut f: impl FnMut(u32, &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let stride = self.width as usize * 4;
+        let mut emit = |offset: u32, h: u32, bytes: &[u8]| {
+            let a = start.saturating_sub(offset);
+            let b = end.saturating_sub(offset).min(h);
+            if a < b {
+                f(b - a, &bytes[a as usize * stride..b as usize * stride])?;
+            }
+            Ok::<_, E>(())
+        };
+        let mut offset = 0;
         for strip in &self.strips {
+            if offset >= end {
+                return Ok(());
+            }
+            if offset + strip.height <= start {
+                offset += strip.height;
+                continue;
+            }
             let qoi_bytes = lz4_flex::decompress_size_prepended(&strip.compressed)
                 .map_err(|e| CoreError::Compression(e.to_string()))?;
             let (header, rgba) = qoi::decode_to_vec(&qoi_bytes)
@@ -333,13 +386,15 @@ impl ScrollStitcher {
                 }
                 .into());
             }
-            f(strip.height, &rgba)?;
+            emit(offset, strip.height, &rgba)?;
+            offset += strip.height;
         }
         if self.pending_height > 0 {
-            f(self.pending_height, &self.pending_rows)?;
+            emit(offset, self.pending_height, &self.pending_rows)?;
+            offset += self.pending_height;
         }
         if let Some(tail) = self.tail_rows() {
-            f(self.tail_height, tail)?;
+            emit(offset, self.tail_height, tail)?;
         }
         Ok(())
     }
@@ -895,6 +950,15 @@ mod tests {
         let assembled = stitcher.assemble_rgba_frame().unwrap();
         assert_eq!(assembled.width, w);
         assert_eq!(assembled.height, expected_h);
+        let view = stitcher.viewport_frame(3, 7, 10, expected_h - 7).unwrap();
+        for (row, original) in view
+            .data
+            .chunks_exact(40)
+            .zip(page.chunks_exact(w as usize * 4).skip(7))
+        {
+            assert_eq!(row, &original[12..52]);
+        }
+        assert!(stitcher.viewport_frame(0, expected_h, 1, 1).is_err());
         let expected_bytes = (w as usize) * (expected_h as usize) * 4;
         assert_eq!(&assembled.data[..], &page[..expected_bytes]);
     }
