@@ -52,6 +52,8 @@ impl TextStyle {
 
 /// Reusable text shaper supporting macOS CJK + Latin + shortcut symbol font fallback.
 pub struct TextEngine {
+    translations:
+        std::collections::HashMap<(String, u32, u32, u32, ColorRgba), (Layout<[u8; 4]>, f32)>,
     font_cx: FontContext,
     layout_cx: LayoutContext<[u8; 4]>,
 }
@@ -65,6 +67,7 @@ impl Default for TextEngine {
 impl TextEngine {
     pub fn new() -> Self {
         Self {
+            translations: Default::default(),
             font_cx: FontContext::new(),
             layout_cx: LayoutContext::new(),
         }
@@ -97,7 +100,7 @@ impl TextEngine {
         builder.push_default(StyleProperty::FontFamily(FontFamily::Source(
             Cow::Borrowed(stack),
         )));
-        builder.push_default(StyleProperty::FontSize(style.size.max(8.0)));
+        builder.push_default(StyleProperty::FontSize(style.size.max(6.0)));
         builder.push_default(StyleProperty::FontWeight(FontWeight::new(f32::from(
             style.weight,
         ))));
@@ -171,6 +174,61 @@ impl TextEngine {
             return;
         }
         let layout = self.build_styled_layout(text, style, max_width);
+        Self::paint(scene, &layout, origin, base_transform);
+    }
+
+    fn fit_translation(&mut self, b: &schim_core::translation::Block) -> (Layout<[u8; 4]>, f32) {
+        let mut low = 6.;
+        let mut high = b.height.clamp(low, 96.);
+        let mut best = self.build_layout(&b.text, low, b.fg, Some(b.rect.width));
+        while high - low > 0.125 {
+            let mid = (low + high) * 0.5;
+            let layout = self.build_layout(&b.text, mid, b.fg, Some(b.rect.width));
+            if layout.width() <= b.rect.width && layout.height() <= b.rect.height {
+                low = mid;
+                best = layout;
+            } else {
+                high = mid
+            }
+        }
+        // If even 6pt cannot fit, scale the complete layout uniformly instead of cutting off lines.
+        let scale = (b.rect.width / best.width().max(1.))
+            .min(b.rect.height / best.height().max(1.))
+            .min(1.);
+        (best, scale)
+    }
+
+    pub(crate) fn draw_translation(
+        &mut self,
+        scene: &mut Scene,
+        b: &schim_core::translation::Block,
+        tr: Affine,
+    ) {
+        let key = (
+            b.text.clone(),
+            b.rect.width.to_bits(),
+            b.rect.height.to_bits(),
+            b.height.to_bits(),
+            b.fg,
+        );
+        if !self.translations.contains_key(&key) {
+            if self.translations.len() >= 512 {
+                self.translations.clear()
+            }
+            let fit = self.fit_translation(b);
+            self.translations.insert(key.clone(), fit);
+        }
+        let (layout, scale) = &self.translations[&key];
+        let origin = Affine::translate((b.rect.x as f64, b.rect.y as f64));
+        Self::paint(
+            scene,
+            layout,
+            PointF::new(0., 0.),
+            tr * origin * Affine::scale(*scale as f64),
+        );
+    }
+
+    fn paint(scene: &mut Scene, layout: &Layout<[u8; 4]>, origin: PointF, base_transform: Affine) {
         let transform =
             base_transform * Affine::translate((f64::from(origin.x), f64::from(origin.y)));
 
@@ -295,4 +353,23 @@ mod tests {
             "expected rendered '⌘' glyph pixels, found {bright_pixels}"
         );
     }
+}
+
+#[test]
+fn long_translation_fits_without_repeated_shaping() {
+    let mut te = TextEngine::new();
+    let b = schim_core::translation::Block {
+        rect: schim_core::RectF::new(0., 0., 70., 12.),
+        source: String::new(),
+        text: "A long translation that needs more than one line. ".repeat(3),
+        fg: ColorRgba::WHITE,
+        bg: ColorRgba::BLACK,
+        height: 12.,
+    };
+    for _ in 0..2 {
+        te.draw_translation(&mut Scene::new(), &b, Affine::IDENTITY)
+    }
+    assert_eq!(te.translations.len(), 1);
+    let (layout, scale) = te.translations.values().next().unwrap();
+    assert!(layout.height() * scale <= 12.001 && layout.width() * scale <= 70.001 && *scale > 0.);
 }

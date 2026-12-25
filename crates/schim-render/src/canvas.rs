@@ -66,24 +66,8 @@ pub fn draw_annotations(
             if b.bg.a < 255 { 3. } else { 0. },
         );
         scene.fill(Fill::NonZero, base_transform, to_peniko(b.bg), None, &card);
-        let mut size = b.height.min(96.);
-        while size > 4. {
-            let (w, h) = text_engine.measure_text(&b.text, size, Some(b.rect.width));
-            if h <= b.rect.height && w <= b.rect.width {
-                break;
-            }
-            size *= 0.94;
-        }
         scene.push_clip_layer(Fill::NonZero, base_transform, &clip);
-        text_engine.draw_text(
-            scene,
-            &b.text,
-            PointF::new(b.rect.x, b.rect.y),
-            size,
-            b.fg,
-            Some(b.rect.width),
-            base_transform,
-        );
+        text_engine.draw_translation(scene, b, base_transform);
         scene.pop_layer();
     }
     for node in &doc.annotations {
