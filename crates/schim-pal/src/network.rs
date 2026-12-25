@@ -125,8 +125,14 @@ fn static_proxy() -> Option<NetworkProxy> {
     None
 }
 
+/// Call before adding any arguments so -q is the first curl option.
 pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), PalError> {
     debug_assert!(cmd.get_args().next().is_none());
+    if policy.mode == ProxyMode::Custom && policy.address().is_empty() {
+        return Err(PalError::UpdateFailed(
+            schim_core::i18n::t().proxy_invalid.into(),
+        ));
+    }
     cmd.arg("-q");
     if policy.mode != ProxyMode::System {
         for key in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
@@ -143,11 +149,6 @@ pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), Pa
             cmd.args(["--noproxy", "*"]);
         }
         ProxyMode::Custom => {
-            if policy.address().is_empty() {
-                return Err(PalError::UpdateFailed(
-                    schim_core::i18n::t().proxy_invalid.into(),
-                ));
-            }
             cmd.args(["--proxy", policy.address(), "--noproxy", ""]);
         }
     }
