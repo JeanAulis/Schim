@@ -1288,7 +1288,7 @@ impl CaptureSession {
             commit_ime_edit(ime, &mut self.doc);
         }
         if self.auto_save_enabled {
-            let payload = if self.doc.annotations.is_empty() {
+            let payload = if self.doc.translation.is_empty() && self.doc.annotations.is_empty() {
                 Some(AutoSavePayload::FrameCrop {
                     frame: Arc::clone(&self.base_frame),
                     crop: self.doc.crop_rect,

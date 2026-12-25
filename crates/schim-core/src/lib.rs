@@ -5,6 +5,7 @@ pub mod auto_save;
 pub mod color;
 pub mod components;
 pub mod document;
+pub mod translation;
 pub mod frame;
 pub mod geometry;
 pub mod gesture;
