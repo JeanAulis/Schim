@@ -341,7 +341,13 @@ impl ScrollStitcher {
         }
         let stride = self.width as usize * 4;
         let start = x as usize * 4;
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(CoreError::InvalidDimensions { width, height })?;
         let mut data = Vec::new();
+        data.try_reserve_exact(bytes)
+            .map_err(|_| CoreError::InvalidDimensions { width, height })?;
         self.visit_rows(y, y + height, |_, rows| {
             for row in rows.chunks_exact(stride) {
                 data.extend_from_slice(&row[start..start + width as usize * 4]);
@@ -914,6 +920,7 @@ mod tests {
         let page = make_synthetic_page(w, 1600);
         let mut stitcher = ScrollStitcher::new(w, 2.0).unwrap();
 
+        assert!(stitcher.viewport_frame(0, 0, 1, 1).is_err());
         let offsets = [0u32, 0, 90, 210, 355, 500, 680, 860, 1020];
         let expected_outcomes = [
             StitchOutcome::Initialized,
@@ -950,6 +957,17 @@ mod tests {
         let assembled = stitcher.assemble_rgba_frame().unwrap();
         assert_eq!(assembled.width, w);
         assert_eq!(assembled.height, expected_h);
+        assert!(stitcher.viewport_frame(w - 1, expected_h - 1, 1, 1).is_ok());
+        for (x, y, width, height) in [
+            (0, 0, 0, 1),
+            (0, 0, 1, 0),
+            (w, 0, 1, 1),
+            (u32::MAX, 0, 2, 1),
+            (1, 1, u32::MAX, 1),
+            (0, 1, 1, u32::MAX),
+        ] {
+            assert!(stitcher.viewport_frame(x, y, width, height).is_err());
+        }
         let view = stitcher.viewport_frame(3, 7, 10, expected_h - 7).unwrap();
         for (row, original) in view
             .data

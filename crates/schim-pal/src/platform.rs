@@ -362,3 +362,23 @@ fn desktop_language_and_clock() {
 #[cfg(all(test, not(windows)))]
 #[path = "windows/update_script.rs"]
 mod update_script;
+
+pub fn shift_pressed() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+        Some(NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Shift))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+        Some(unsafe { GetKeyState(VK_SHIFT as i32) } < 0)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+pub use crate::windows::{capture_pan, watch_pan};

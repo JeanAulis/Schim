@@ -2262,6 +2262,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 Err(()) => self.dismiss_recording_done_hud(),
             }
         }
+        for pin in self.scroll_pins.values_mut() {
+            if let Some(at) = pin.poll_retry(now) {
+                next_wake = Some(next_wake.map_or(at, |n| n.min(at)));
+            }
+        }
         self.compress_next_pin();
         event_loop.set_control_flow(match next_wake {
             Some(at) => ControlFlow::WaitUntil(at),
@@ -2687,7 +2692,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                                 self.scroll_capture = None;
                                 self.update_pin_menu();
                             }
-                            Err(e) => self.show_save_status(e, true),
+                            Err(e) => {
+                                if sc.is_frozen() {
+                                    self.scroll_capture = None;
+                                    self.release_gpu_memory_if_idle();
+                                }
+                                self.show_save_status(e, true);
+                            }
                         }
                     }
                 }
