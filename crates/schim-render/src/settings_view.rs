@@ -318,6 +318,7 @@ pub enum DropdownId {
     MenuClick,
     DockVisibility,
     GpuPower,
+    NetworkProxy,
     AutoCheckUpdates,
     UpdateChannel,
     DefaultColor,
@@ -428,6 +429,7 @@ pub struct SettingsValuesView<'a> {
     pub menu_bar_click: schim_core::settings::MenuBarClick,
     pub show_in_dock: bool,
     pub gpu_power_preference: GpuPowerPreference,
+    pub proxy_mode: schim_core::network::ProxyMode,
     pub update_check_frequency: UpdateCheckFrequency,
     pub include_prereleases: bool,
     pub default_color: ColorRgba,
@@ -1676,7 +1678,11 @@ fn draw_updates_card(
 
     let card_dd_w = card_dropdown_width(
         text_engine,
-        &[DropdownId::AutoCheckUpdates, DropdownId::UpdateChannel],
+        &[
+            DropdownId::NetworkProxy,
+            DropdownId::AutoCheckUpdates,
+            DropdownId::UpdateChannel,
+        ],
         &view.values,
     );
     let r2_h = measure_dropdown_row_h(
@@ -1685,6 +1691,7 @@ fn draw_updates_card(
         width,
         card_dd_w,
     );
+    let proxy_h = measure_dropdown_row_h(text_engine, t.proxy_desc, width, card_dd_w);
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_update_channel_desc, width, card_dd_w);
 
     let whats_new_desc = match view.update_notes_range {
@@ -1705,7 +1712,7 @@ fn draw_updates_card(
         y,
         width,
         t.sec_software_updates,
-        r1_h + r2_h + r3_h + r4_h,
+        proxy_h + r1_h + r2_h + r3_h + r4_h,
     );
 
     // Row 1: version status + progress bar + action buttons.
@@ -1860,6 +1867,29 @@ fn draw_updates_card(
         None,
     );
     ry += r2_h;
+
+    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
+    draw_dropdown_row(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        RectF::new(x, ry, width, proxy_h),
+        card_dd_w,
+        RowText {
+            title: t.proxy_title,
+            desc: t.proxy_desc,
+            restart_badge: false,
+            restart_pending: false,
+        },
+        DropdownId::NetworkProxy,
+        proxy_label(view.values.proxy_mode),
+        None,
+    );
+    ry += proxy_h;
 
     // Row 3: join beta testing toggle.
     draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
@@ -4845,6 +4875,17 @@ fn build_dropdown_options(
                 selected: values.gpu_power_preference == pref,
             })
             .collect(),
+        DropdownId::NetworkProxy => {
+            use schim_core::network::ProxyMode::*;
+            [System, Direct, Custom]
+                .into_iter()
+                .map(|mode| DropdownOption {
+                    label: proxy_label(mode).into(),
+                    swatch: None,
+                    selected: values.proxy_mode == mode,
+                })
+                .collect()
+        }
         DropdownId::AutoCheckUpdates => UpdateCheckFrequency::ALL
             .into_iter()
             .map(|freq| DropdownOption {
@@ -5112,6 +5153,16 @@ fn gpu_power_label(pref: GpuPowerPreference) -> &'static str {
     }
 }
 
+fn proxy_label(mode: schim_core::network::ProxyMode) -> &'static str {
+    use schim_core::network::ProxyMode::*;
+    let t = i18n::t();
+    match mode {
+        System => t.proxy_system,
+        Direct => t.proxy_direct,
+        Custom => t.proxy_custom,
+    }
+}
+
 fn update_frequency_label(freq: UpdateCheckFrequency) -> &'static str {
     let t = i18n::t();
     match freq {
@@ -5307,6 +5358,7 @@ mod tests {
             menu_bar_click: Default::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
+            proxy_mode: Default::default(),
             update_check_frequency: UpdateCheckFrequency::OnLaunch,
             include_prereleases: false,
             default_color: ColorRgba::RED,

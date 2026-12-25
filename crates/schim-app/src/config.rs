@@ -90,6 +90,7 @@ pub struct AppConfig {
     pub show_in_dock: bool,
     /// `wgpu` adapter power preference (`"high-performance"` or `"low-power"`).
     pub gpu_power_preference: GpuPowerPreference,
+    pub network_proxy: schim_core::network::NetworkProxy,
     /// Silently check GitHub Releases on launch.
     pub auto_check_updates: bool,
     /// Automatic update check frequency.
@@ -145,6 +146,7 @@ impl Default for AppConfig {
             menu_bar_click: MenuBarClick::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
+            network_proxy: Default::default(),
             auto_check_updates: true,
             update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,
             last_update_check_epoch_secs: None,
@@ -197,6 +199,7 @@ impl AppConfig {
                 self.show_in_dock = source.show_in_dock;
                 self.menu_bar_click = source.menu_bar_click;
                 self.gpu_power_preference = source.gpu_power_preference;
+                self.network_proxy = source.network_proxy.clone();
                 self.auto_check_updates = source.auto_check_updates;
                 self.update_check_frequency = source.update_check_frequency;
                 self.include_prereleases = source.include_prereleases;

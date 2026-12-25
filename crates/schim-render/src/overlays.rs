@@ -572,6 +572,7 @@ pub fn draw_recording_done_hud(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollHudButtonKind {
+    Pin,
     Save,
     SaveAs,
     Copy,
@@ -741,7 +742,9 @@ pub fn draw_scroll_capture_hud(
 
     let save_rect = RectF::new(pad, top_row_y, btn_w, btn_h);
     let save_as_rect = RectF::new(save_rect.right() + gap, top_row_y, btn_w, btn_h);
-    let copy_rect = RectF::new(pad, bottom_row_y, btn_w, btn_h);
+    let btn_w = (inner_w - 2.0 * gap) / 3.0;
+    let pin_rect = RectF::new(pad, bottom_row_y, btn_w, btn_h);
+    let copy_rect = RectF::new(pin_rect.right() + gap, bottom_row_y, btn_w, btn_h);
     let cancel_rect = RectF::new(copy_rect.right() + gap, bottom_row_y, btn_w, btn_h);
 
     let specs = [
@@ -755,6 +758,12 @@ pub fn draw_scroll_capture_hud(
             ScrollHudButtonKind::SaveAs,
             save_as_rect,
             t.scroll_hud_save_as,
+            Color::from_rgba8(63, 63, 70, 235),
+        ),
+        (
+            ScrollHudButtonKind::Pin,
+            pin_rect,
+            t.scroll_hud_pin,
             Color::from_rgba8(63, 63, 70, 235),
         ),
         (
@@ -822,8 +831,9 @@ mod tests {
             );
             assert_eq!(warned.buttons, layout.buttons);
         }
-        assert_eq!(layout.buttons.len(), 4);
+        assert_eq!(layout.buttons.len(), 5);
         for kind in [
+            ScrollHudButtonKind::Pin,
             ScrollHudButtonKind::Save,
             ScrollHudButtonKind::SaveAs,
             ScrollHudButtonKind::Copy,
