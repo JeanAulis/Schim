@@ -2,7 +2,7 @@
 use schim_core::{LogicalRect, RectF, ScrollStitcher};
 use schim_pal::platform::place_and_configure_pin_window;
 use schim_render::{BaseDraw, BaseLayer, GpuContext, Scene, WindowSurface, peniko};
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
     event::{MouseButton, MouseScrollDelta, WindowEvent},
@@ -46,12 +46,13 @@ impl View {
 
 #[derive(Default)]
 struct Gesture {
-    dragging: bool,
+    dragging: Rc<Cell<bool>>,
     shift: bool,
 }
 impl Gesture {
     fn reset(&mut self) {
-        *self = Self::default();
+        self.shift = false;
+        self.dragging.set(false);
     }
 }
 pub struct ScrollPin {
@@ -111,6 +112,9 @@ impl ScrollPin {
             },
             gesture: Gesture::default(),
         };
+        #[cfg(windows)]
+        schim_pal::platform::watch_pan(&*pin.window, pin.gesture.dragging.clone())
+            .map_err(|e| e.to_string())?;
         pin.render(gpu)?;
         Ok(pin)
     }
@@ -225,14 +229,22 @@ impl ScrollPin {
                     self.gesture.shift =
                         schim_pal::platform::shift_pressed().unwrap_or(self.gesture.shift);
                 }
-                self.gesture.dragging = state.is_pressed() && !self.gesture.shift;
+                self.gesture
+                    .dragging
+                    .set(state.is_pressed() && !self.gesture.shift);
+                #[cfg(windows)]
+                schim_pal::platform::capture_pan(&*self.window, self.gesture.dragging.get());
                 if self.gesture.shift && state.is_pressed() {
                     let _ = self.window.drag_window();
                     self.gesture.reset();
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.gesture.shift = m.state().shift_key(),
-            WindowEvent::Focused(false) => self.gesture.reset(),
+            WindowEvent::Focused(false) => {
+                self.gesture.reset();
+                #[cfg(windows)]
+                schim_pal::platform::capture_pan(&*self.window, false);
+            }
             WindowEvent::MouseInput {
                 button: MouseButton::Right,
                 state,
@@ -241,7 +253,7 @@ impl ScrollPin {
             WindowEvent::CursorMoved { position, .. } => {
                 let next = [position.x, position.y];
                 let old = std::mem::replace(&mut self.view.cursor, next);
-                if !self.gesture.dragging {
+                if !self.gesture.dragging.get() {
                     return false;
                 }
                 for i in 0..2 {
@@ -311,8 +323,8 @@ fn centered_zoom_anchor() {
 fn gesture_reset_clears_modifiers_and_pan() {
     let mut gesture = Gesture {
         shift: true,
-        dragging: true,
+        dragging: Rc::new(Cell::new(true)),
     };
     gesture.reset();
-    assert!(!gesture.shift && !gesture.dragging);
+    assert!(!gesture.shift && !gesture.dragging.get());
 }

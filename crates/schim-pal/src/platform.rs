@@ -379,3 +379,6 @@ pub fn shift_pressed() -> Option<bool> {
         None
     }
 }
+
+#[cfg(windows)]
+pub use crate::windows::{capture_pan, watch_pan};

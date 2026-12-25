@@ -295,3 +295,51 @@ impl FreezeLayer {
         Ok(Self)
     }
 }
+
+use std::cell::Cell;
+pub fn capture_pan(window: &impl HasWindowHandle, active: bool) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+    if let Ok(handle) = hwnd(window) {
+        unsafe {
+            if active {
+                SetCapture(handle);
+            } else if GetCapture() == handle {
+                ReleaseCapture();
+            }
+        }
+    }
+}
+
+pub fn watch_pan(window: &impl HasWindowHandle, dragging: Rc<Cell<bool>>) -> Result<(), PalError> {
+    unsafe extern "system" fn watch(
+        h: HWND,
+        msg: u32,
+        w: WPARAM,
+        l: LPARAM,
+        id: usize,
+        data: usize,
+    ) -> LRESULT {
+        let ptr = data as *const Cell<bool>;
+        // The subclass owns one strong reference until WM_NCDESTROY.
+        unsafe {
+            if msg == WM_CAPTURECHANGED && l as HWND != h {
+                // Capture has already moved. Releasing here would cancel the new owner's drag.
+                (*ptr).set(false);
+            }
+            if msg == WM_NCDESTROY {
+                RemoveWindowSubclass(h, Some(watch), id);
+                drop(Rc::from_raw(ptr));
+            }
+            DefSubclassProc(h, msg, w, l)
+        }
+    }
+    let h = hwnd(window)?;
+    let ptr = Rc::into_raw(dragging);
+    if unsafe { SetWindowSubclass(h, Some(watch), 2, ptr as usize) } == 0 {
+        unsafe {
+            drop(Rc::from_raw(ptr));
+        }
+        return Err(error("SetWindowSubclass"));
+    }
+    Ok(())
+}

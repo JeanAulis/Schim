@@ -47,3 +47,5 @@ pub fn current_bundle_short_version() -> Option<String> {
 }
 
 mod update_script;
+
+pub use window::{capture_pan, watch_pan};
