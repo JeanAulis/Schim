@@ -81,6 +81,18 @@ cargo build --release
 
 所有快捷键都可以在菜单栏「快捷键设置…」中重新录制：点击右侧的按键胶囊，直接按下新的组合键或 `F1`–`F12`。冲突会自动检测，修改即时生效。
 
+## 原地翻译
+
+按 `Option + Shift + T`（Windows 为 `Alt + Shift + T`）框选，松手翻译一次。也可以先截图，再点工具栏中的翻译图标。默认翻成简体中文，点击语言代码可选择其他目标语言。点「显示原文」可切回原图，打开「双语对照」后将指针移到文字块可查看对应原文和译文。复制文字用浮栏按钮，复制图片、保存或钉住则保留当前可见图层。独立翻译按 Esc 退出。
+
+在设置的「翻译 / Translation」中点击引擎切换，编辑字段后点击「保存翻译设置」。粘贴会替换整个字段。
+
+- Apple 离线为默认选项。使用 macOS 26 SDK 或更新版本构建，在 macOS 26 及以上系统使用已下载的源语言和目标语言包。整组选区自动判断一种源语言。Windows 和较旧系统请切换到云端服务。
+- Azure Translator 需要 Region 和 Subscription Key。
+- OpenAI 兼容服务需要 Base URL、Model 和 API Key。地址包含服务版本路径，如 `https://api.openai.com/v1` 或 `http://127.0.0.1:11434/v1`。服务须支持 Chat Completions 的 JSON 对象响应模式。本地免鉴权服务可填自定的非空占位值。
+
+OCR 在本机执行。云端模式会向所选服务发送识别出的文字，可能产生费用。密钥存放在 macOS 钥匙串或 Windows 凭据管理器，留空保留现有密钥。非密钥设置保存在配置目录的 `translation.toml`。翻译结果仅在内存中缓存，截图保存和自动保存仍遵循现有设置。网络请求使用系统 curl，遵循通用设置中的全局代理策略。尚未配置全局代理时，旧版翻译的合法自定义代理会迁移为全局代理。回环地址直连。
+
 ## 配置
 
 配置文件位于 `~/Library/Application Support/Schim/config.toml`。编辑保存后，在菜单栏点击「重新加载配置文件」即可生效，语言切换也一样，不需要重启。
@@ -92,6 +104,7 @@ language = "auto"
 [shortcuts]
 global_capture = "Cmd+Shift+A"
 global_ocr = "Cmd+Shift+O"
+global_translate = "Alt+Shift+T"
 global_record = "Cmd+Shift+R"
 global_unlock_pins = "Cmd+Shift+U"
 local_pin = "T"

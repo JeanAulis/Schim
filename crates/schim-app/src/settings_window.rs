@@ -161,6 +161,7 @@ struct PendingAutoSaveCleanup {
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
+    translation: crate::translation_ui::Preferences,
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     scale_factor: f32,
@@ -258,6 +259,7 @@ impl SettingsWindow {
             window,
             win_surface,
             scale_factor,
+            translation: Default::default(),
             config,
             boot,
             app_version,
@@ -543,6 +545,10 @@ impl SettingsWindow {
             status_is_error: self.status_is_error,
         };
         self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
+        if self.pending_confirmation.is_none() {
+            self.translation
+                .draw(&mut self.scene, text_engine, self.scale_factor, dark);
+        }
         self.body_scroll_y = self.body_scroll_y.clamp(0.0, self.layout.body_max_scroll);
         self.log_scroll_y = self.log_scroll_y.clamp(0.0, self.layout.log_max_scroll);
 
@@ -570,6 +576,9 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
+        if self.translation.open {
+            return SettingsOutcome::None;
+        }
         if self.pending_confirmation.is_some() {
             return SettingsOutcome::None;
         }
@@ -609,6 +618,15 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
+        if self.recording_slot.is_none()
+            && self.pending_confirmation.is_none()
+            && button == MouseButton::Left
+            && state == ElementState::Pressed
+            && self.translation.click(self.cursor_logical)
+        {
+            self.open_dropdown = None;
+            return SettingsOutcome::Redraw;
+        }
         if state == ElementState::Pressed
             && let Some(slot) = self.recording_slot
             && let Some(outcome) = self.record_mouse_press(slot, button)
@@ -839,6 +857,13 @@ impl SettingsWindow {
     }
 
     pub fn on_key_input(&mut self, event: &KeyEvent) -> SettingsOutcome {
+        if self.translation.open {
+            if event.state == ElementState::Pressed {
+                self.translation
+                    .key(event, primary_modifier(self.modifiers));
+            }
+            return SettingsOutcome::Redraw;
+        }
         if event.state != ElementState::Pressed {
             return SettingsOutcome::None;
         }

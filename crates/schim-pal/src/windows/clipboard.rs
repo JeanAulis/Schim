@@ -71,6 +71,35 @@ fn publish(format: u32, size: usize, fill: impl FnOnce(&mut [u8])) -> Result<(),
 #[derive(Debug, Default)]
 pub struct WindowsClipboard;
 impl WindowsClipboard {
+    pub fn read_unicode_text() -> Option<String> {
+        // Keep the clipboard open and HGLOBAL locked until UTF-16 has been copied.
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return None;
+            }
+            let _open = Open;
+            let handle = GetClipboardData(CF_UNICODETEXT.into());
+            if handle.is_null() {
+                return None;
+            }
+            let len = GlobalSize(handle) / 2;
+            if len == 0 || len > 65536 {
+                return None;
+            }
+            let ptr = GlobalLock(handle).cast::<u16>();
+            if ptr.is_null() {
+                return None;
+            }
+            let words = std::slice::from_raw_parts(ptr, len);
+            let result = words
+                .iter()
+                .position(|&x| x == 0)
+                .and_then(|end| String::from_utf16(&words[..end]).ok());
+            GlobalUnlock(handle);
+            result
+        }
+    }
+
     pub fn new() -> Self {
         Self
     }

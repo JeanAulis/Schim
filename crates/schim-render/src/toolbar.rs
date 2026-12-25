@@ -29,6 +29,7 @@ pub enum ToolbarButtonKind {
     Redo,
     Pin,
     Ocr,
+    Translate,
     RecordMp4,
     RecordGif,
     ScrollCapture,
@@ -195,6 +196,7 @@ fn capture_groups(active_tool: ToolKind, filter_mode: FilterMode) -> Vec<Group> 
     groups.push(icons([
         (Pin, Icon::Pin),
         (Ocr, Icon::Ocr),
+        (ToolbarButtonKind::Translate, Icon::Translate),
         (ScrollCapture, Icon::ScrollCapture),
         (RecordMp4, Icon::Video),
         (RecordGif, Icon::Gif),

@@ -44,6 +44,7 @@ use crate::settings_window::{key_event_to_binding, shortcut_modifiers};
 pub enum CaptureIntent {
     Standard,
     QuickOcr,
+    Translate,
     StartRecording(RecordingFormat),
 }
 
@@ -117,6 +118,7 @@ pub struct CaptureSession {
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     intent: CaptureIntent,
+    tr: crate::translation_ui::Overlay,
     doc: SchimDocument,
     /// CPU pixels, shared with `doc` (no copy): read by the loupe, colour picker and OCR.
     base_frame: Arc<RgbaFrame>,
@@ -225,6 +227,7 @@ impl CaptureSession {
             monitor,
             window,
             win_surface,
+            tr: Default::default(),
             intent,
             doc,
             base_frame: frame,
@@ -318,6 +321,7 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         engine: &mut Option<TextEngine>,
     ) {
+        self.tr.poll(&mut self.doc);
         let now = || self.first_render.map_or(0, |(trace, _)| trace.elapsed_us());
         let redraw = now();
         let text_engine = engine.get_or_insert_with(TextEngine::new);
@@ -366,6 +370,15 @@ impl CaptureSession {
         };
 
         self.toolbar_layout = draw_capture_overlay(&mut self.scene, &view, text_engine);
+        self.tr.draw(
+            &mut self.scene,
+            text_engine,
+            view.scale_factor,
+            view.viewport_logical,
+            self.toolbar_layout.bar_rect,
+            &self.doc,
+            self.cursor_logical,
+        );
         if let Some(hint) = if self.quick_ocr_busy() {
             Some(schim_core::i18n::t().quick_ocr_busy)
         } else {
@@ -729,6 +742,15 @@ impl CaptureSession {
         let pt = self.cursor_logical;
         match state {
             ElementState::Pressed => {
+                if let Some(close) = self.tr.click(pt, &mut self.doc, &self.window) {
+                    if close {
+                        self.ocr_pending.cancel();
+                        if self.intent == CaptureIntent::Translate {
+                            return SessionAction::CloseAll;
+                        }
+                    }
+                    return SessionAction::Redraw;
+                }
                 let is_double_click = self.clicks.press(ClickButton::Left, Instant::now(), pt);
 
                 if let Some(ime) = self.ime_edit.take() {
@@ -895,6 +917,9 @@ impl CaptureSession {
                             self.sync_crop_rect(sel);
 
                             match self.intent {
+                                CaptureIntent::Translate => {
+                                    return self.start_translation();
+                                }
                                 CaptureIntent::QuickOcr => {
                                     self.quick_error = None;
                                     self.request_ocr();
@@ -1032,6 +1057,8 @@ impl CaptureSession {
             return SessionAction::Redraw;
         }
         if self.selection_confirmed {
+            self.tr
+                .invalidate(&mut self.doc, &mut self.ocr_pending, true);
             self.selection_confirmed = false;
             self.selection_rect = None;
             self.doc.selected_node = None;
@@ -1092,6 +1119,11 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
+        if self.intent == CaptureIntent::Translate
+            && event.logical_key == Key::Named(NamedKey::Escape)
+        {
+            return SessionAction::CloseAll;
+        }
         let action = self.handle_key_input(event, gpu, filters, text_engine);
         self.refresh_cursor();
         action
@@ -1258,7 +1290,11 @@ impl CaptureSession {
                 SessionAction::Redraw
             }
             ToolbarButtonKind::Pin => self.build_pin_handoff(gpu, filters, text_engine),
+            ToolbarButtonKind::Translate => self.start_translation(),
             ToolbarButtonKind::Ocr => {
+                if self.tr.recognizing {
+                    return SessionAction::None;
+                }
                 self.toggle_ocr_mode();
                 SessionAction::Redraw
             }
@@ -1288,7 +1324,7 @@ impl CaptureSession {
             commit_ime_edit(ime, &mut self.doc);
         }
         if self.auto_save_enabled {
-            let payload = if self.doc.annotations.is_empty() {
+            let payload = if self.doc.translation.is_empty() && self.doc.annotations.is_empty() {
                 Some(AutoSavePayload::FrameCrop {
                     frame: Arc::clone(&self.base_frame),
                     crop: self.doc.crop_rect,
@@ -1371,6 +1407,9 @@ impl CaptureSession {
     }
 
     fn exit_ocr_mode(&mut self) {
+        if self.tr.recognizing {
+            self.tr = Default::default();
+        }
         self.ocr_mode = false;
         self.ocr_selected_rects.clear();
         self.ocr_pending.cancel();
@@ -1401,6 +1440,15 @@ impl CaptureSession {
         self.quick_error = Some(hint);
     }
 
+    fn start_translation(&mut self) -> SessionAction {
+        self.exit_ocr_mode();
+        self.tr.begin(&mut self.doc);
+        self.request_ocr();
+        if !self.ocr_pending.is_waiting() {
+            self.tr.fail()
+        }
+        SessionAction::Redraw
+    }
     fn request_ocr(&mut self) {
         let target = self.window.id();
         let ticket = self.ocr_pending.begin();
@@ -1425,6 +1473,16 @@ impl CaptureSession {
     pub fn on_ocr_done(&mut self, done: OcrDone) -> SessionAction {
         if !self.ocr_pending.finish(done.ticket) || done.crop != self.doc.crop_rect {
             return SessionAction::None;
+        }
+        if self.tr.recognizing {
+            match done.result {
+                Ok(d) => self.tr.send(
+                    schim_core::translation::paragraphs(&d, &self.base_frame),
+                    &self.window,
+                ),
+                Err(_) => self.tr.fail(),
+            }
+            return SessionAction::Redraw;
         }
         if self.intent == CaptureIntent::QuickOcr {
             let result = done.result.map(|doc| doc.merged_text());
@@ -1480,9 +1538,13 @@ impl CaptureSession {
         let phys = PhysicalRect::from_logical_rect_f(rect, self.monitor.scale_factor)
             .clamp_to_bounds(self.base_frame.width, self.base_frame.height);
         self.doc.crop_rect = phys;
+        self.tr
+            .invalidate(&mut self.doc, &mut self.ocr_pending, false);
     }
 
     fn sync_selection_from_doc(&mut self) {
+        self.tr
+            .invalidate(&mut self.doc, &mut self.ocr_pending, false);
         self.selection_rect = Some(self.doc.crop_logical_rect());
     }
 

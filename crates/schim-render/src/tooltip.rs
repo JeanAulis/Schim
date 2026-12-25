@@ -81,6 +81,7 @@ pub fn toolbar_tooltip(
         ToolbarButtonKind::Redo => with_key(t.tip_redo, REDO),
         ToolbarButtonKind::Pin => with_key(t.tip_pin, &shortcuts.local_pin.display_platform()),
         ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_platform()),
+        ToolbarButtonKind::Translate => "翻译 / Translate".into(),
         ToolbarButtonKind::RecordMp4 => t.tip_record_mp4.to_owned(),
         ToolbarButtonKind::RecordGif => t.tip_record_gif.to_owned(),
         ToolbarButtonKind::ScrollCapture => with_key(
