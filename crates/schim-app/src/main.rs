@@ -9,7 +9,6 @@ mod auto_save;
 mod capture_session;
 mod components;
 mod config;
-mod translate;
 mod editor_helpers;
 mod hover_tooltip;
 #[cfg(target_os = "macos")]
@@ -18,6 +17,8 @@ mod logging;
 mod ocr_job;
 #[cfg(target_os = "macos")]
 mod ocr_worker;
+mod translate;
+mod translation_ui;
 #[cfg(not(target_os = "macos"))]
 mod ocr_worker {
     // Only Vision needs the subprocess and its Unix pipe protocol.
@@ -2073,6 +2074,9 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Action(SystemAction::StartCapture, started) => {
                 tracing::info!("starting area capture");
                 self.start_capture_session(event_loop, CaptureIntent::Standard, started);
+            }
+            AppUserEvent::Action(SystemAction::StartTranslation, started) => {
+                self.start_capture_session(event_loop, CaptureIntent::Translate, started);
             }
             AppUserEvent::Action(SystemAction::StartOcrCapture, started) => {
                 tracing::info!("starting quick OCR capture");

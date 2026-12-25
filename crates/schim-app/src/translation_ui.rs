@@ -1,0 +1,213 @@
+use crate::translate::{self, LANG};
+use schim_core::{ColorRgba, PointF, RectF, SchimDocument, translation::Block};
+use schim_render::{
+    Scene, TextEngine,
+    kurbo::{Affine, RoundedRect},
+    peniko::{Color, Fill},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use winit::window::Window;
+
+pub fn label(scene: &mut Scene, te: &mut TextEngine, s: f32, r: RectF, text: &str, active: bool) {
+    let tr = Affine::scale(s.into());
+    let bg = if active {
+        Color::from_rgb8(29, 97, 180)
+    } else {
+        Color::from_rgb8(36, 40, 50)
+    };
+    let card = RoundedRect::new(
+        r.x.into(),
+        r.y.into(),
+        r.right().into(),
+        r.bottom().into(),
+        6.,
+    );
+    scene.fill(Fill::NonZero, tr, bg, None, &card);
+    scene.push_clip_layer(Fill::NonZero, tr, &card);
+    te.draw_text(
+        scene,
+        text,
+        PointF::new(r.x + 9., r.y + 6.),
+        13.,
+        ColorRgba::WHITE,
+        Some(r.width - 16.),
+        tr,
+    );
+    scene.pop_layer();
+}
+
+#[derive(Default)]
+pub struct Overlay {
+    pub recognizing: bool,
+    status: &'static str,
+    cancel: Arc<AtomicBool>,
+    rx: Option<mpsc::Receiver<Result<Vec<Block>, &'static str>>>,
+    blocks: Vec<Block>,
+    lang: usize,
+    compare: bool,
+    hits: Vec<RectF>,
+}
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed)
+    }
+}
+impl Overlay {
+    pub fn begin(&mut self, doc: &mut SchimDocument) {
+        doc.translation.clear();
+        *self = Self::default();
+        self.recognizing = true;
+        self.status = "识别中…";
+    }
+    pub fn fail(&mut self) {
+        self.recognizing = false;
+        self.status = "未识别到文字，请重新框选"
+    }
+    pub fn send(&mut self, blocks: Vec<Block>, window: &Arc<Window>) {
+        self.recognizing = false;
+        if blocks.is_empty() {
+            self.fail();
+            return;
+        }
+        self.status = "翻译中…";
+        self.blocks = blocks.clone();
+        let lang = LANG[self.lang];
+        let cancel = self.cancel.clone();
+        let win = Arc::downgrade(window);
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        std::thread::spawn(move || {
+            let result = translate::run(blocks, lang, &cancel);
+            if tx.send(result).is_ok()
+                && let Some(w) = win.upgrade()
+            {
+                w.request_redraw()
+            }
+        });
+    }
+    pub fn poll(&mut self, doc: &mut SchimDocument) {
+        if let Some(rx) = &self.rx
+            && let Ok(result) = rx.try_recv()
+        {
+            self.rx = None;
+            match result {
+                Ok(blocks) => {
+                    self.status = "";
+                    self.blocks = blocks.clone();
+                    doc.translation = blocks
+                }
+                Err(e) => self.status = e,
+            }
+        }
+    }
+    pub fn click(
+        &mut self,
+        p: PointF,
+        doc: &mut SchimDocument,
+        window: &Arc<Window>,
+    ) -> Option<bool> {
+        let i = self.hits.iter().position(|r| r.contains(p))?;
+        if i == self.hits.len() - 1 {
+            doc.translation.clear();
+            *self = Self::default();
+            return Some(true);
+        }
+        match i {
+            0 if self.status.is_empty() => {
+                if doc.translation.is_empty() {
+                    doc.translation = self.blocks.clone()
+                } else {
+                    doc.translation.clear()
+                }
+            }
+            1 => self.compare = !self.compare,
+            2 | 3 => {
+                let text = self
+                    .blocks
+                    .iter()
+                    .map(|b| {
+                        if i == 2 {
+                            b.source.as_str()
+                        } else {
+                            b.text.as_str()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let _ = schim_pal::platform::default_clipboard().copy_text(&text);
+            }
+            4 => {
+                self.lang = (self.lang + 1) % LANG.len();
+                doc.translation.clear();
+                self.send(self.blocks.clone(), window)
+            }
+            _ => {}
+        }
+        Some(false)
+    }
+    pub fn draw(
+        &mut self,
+        scene: &mut Scene,
+        te: &mut TextEngine,
+        s: f32,
+        viewport: (f32, f32),
+        doc: &SchimDocument,
+        p: PointF,
+    ) {
+        self.hits.clear();
+        if self.status.is_empty() && self.blocks.is_empty() {
+            return;
+        }
+        let crop = doc.crop_logical_rect();
+        let x = ((crop.x + crop.right() - 488.) / 2.).clamp(6., (viewport.0 - 500.).max(6.));
+        let y = if crop.y > 96. {
+            crop.y - 88.
+        } else {
+            (crop.bottom() + 80.).min(viewport.1 - 40.)
+        };
+        let toggle = if doc.translation.is_empty() {
+            "显示译文"
+        } else {
+            "显示原文"
+        };
+        let items = if self.status.is_empty() {
+            vec![
+                toggle,
+                "双语对照",
+                "复制原文",
+                "复制译文",
+                LANG[self.lang],
+                "关闭 ×",
+            ]
+        } else {
+            vec![self.status, "关闭 ×"]
+        };
+        let mut left = x;
+        for (i, t) in items.iter().enumerate() {
+            let w = if !self.status.is_empty() && i == 0 {
+                402.
+            } else {
+                78.
+            };
+            let r = RectF::new(left, y, w, 32.);
+            label(scene, te, s, r, t, i == 0 || i == 1 && self.compare);
+            self.hits.push(r);
+            left += w + 3.;
+        }
+        if self.compare && self.status.is_empty() {
+            let b = self
+                .blocks
+                .iter()
+                .find(|b| b.rect.contains(p))
+                .unwrap_or(&self.blocks[0]);
+            let text = format!("{}\n\n{}", b.source, b.text);
+            let h = (te.measure_text(&text, 13., Some(465.)).1 + 20.).min(viewport.1 * 0.45);
+            let top = if y > h + 8. { y - h - 4. } else { y + 36. };
+            label(scene, te, s, RectF::new(x, top, 484., h), &text, false);
+        }
+    }
+}
