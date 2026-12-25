@@ -1,0 +1,234 @@
+//! Read-only pin backed by the frozen lossless scroll strips.
+use schim_core::{LogicalRect, RectF, ScrollStitcher};
+use schim_pal::platform::place_and_configure_pin_window;
+use schim_render::{BaseDraw, BaseLayer, GpuContext, Scene, WindowSurface, peniko};
+use std::sync::Arc;
+use winit::{
+    dpi::{LogicalPosition, LogicalSize},
+    event::{MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::ActiveEventLoop,
+    keyboard::{Key, NamedKey},
+    window::Window,
+};
+
+#[derive(Default)]
+struct View {
+    // Physical destination pixels per native source pixel.
+    zoom: f64,
+    offset: [f64; 2],
+    cursor: [f64; 2],
+}
+impl View {
+    fn zoom_to(&mut self, z: f64) {
+        for i in 0..2 {
+            self.offset[i] += self.cursor[i] * (1. / self.zoom - 1. / z);
+        }
+        self.zoom = z;
+    }
+    fn constrain(&mut self, size: [u32; 2], image: [u32; 2]) {
+        for i in 0..2 {
+            self.offset[i] =
+                self.offset[i].clamp(0., (image[i] as f64 - size[i] as f64 / self.zoom).max(0.));
+        }
+    }
+}
+
+pub struct ScrollPin {
+    pub window: Arc<Window>,
+    surface: WindowSurface<'static>,
+    image: Arc<ScrollStitcher>,
+    tile: Option<(u32, u32, BaseLayer)>,
+    view: View,
+    dragging: bool,
+    shift: bool,
+}
+impl ScrollPin {
+    pub fn create(
+        events: &ActiveEventLoop,
+        gpu: &GpuContext,
+        image: Arc<ScrollStitcher>,
+        region: LogicalRect,
+    ) -> Result<Self, String> {
+        let scale = image.scale_factor().max(1.) as f64;
+        let w = region.width.min(2048. / scale).max(40.);
+        let h = region
+            .height
+            .min(image.total_height() as f64 / scale)
+            .min(1600. / scale)
+            .max(40.);
+        let attrs = Window::default_attributes()
+            .with_title("Schim Scroll Pin")
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_inner_size(LogicalSize::new(w, h))
+            .with_position(LogicalPosition::new(region.x, region.y));
+        let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
+        place_and_configure_pin_window(
+            &*window,
+            Some(LogicalRect::new(region.x, region.y, w, h)),
+            true,
+            false,
+            1.,
+        )
+        .map_err(|e| e.to_string())?;
+        let size = window.inner_size();
+        let surface = gpu
+            .create_surface_from_target(window.clone(), size.width.max(1), size.height.max(1))
+            .map_err(|e| e.to_string())?;
+        let mut pin = Self {
+            window,
+            surface,
+            image,
+            tile: None,
+            view: View {
+                zoom: 1.,
+                ..Default::default()
+            },
+            dragging: false,
+            shift: false,
+        };
+        pin.render(gpu)?;
+        Ok(pin)
+    }
+
+    fn render(&mut self, gpu: &GpuContext) -> Result<(), String> {
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        let dims = [self.image.width(), self.image.total_height()];
+        // A DPI change can increase the physical viewport on another monitor.
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        let min_zoom = size.width.max(size.height) as f64 / (limit - 2) as f64;
+        if self.view.zoom < min_zoom {
+            self.view.zoom_to(min_zoom);
+        }
+        self.view.constrain([size.width, size.height], dims);
+        let z = self.view.zoom;
+        let [x, y] = self
+            .view
+            .offset
+            .map(|v| if z == 1. { v.round() } else { v });
+
+        let w = (size.width as f64 / z)
+            .min(dims[0] as f64)
+            .min(limit as f64 - 2.);
+        let h = (size.height as f64 / z)
+            .min(dims[1] as f64)
+            .min(limit as f64 - 2.);
+        let right = ((x + w).ceil() as u32).min(dims[0]);
+        let bottom = ((y + h).ceil() as u32).min(dims[1]);
+        if !self.tile.as_ref().is_some_and(|(a, b, t)| {
+            *a <= x as u32 && *b <= y as u32 && *a + t.width() >= right && *b + t.height() >= bottom
+        }) {
+            // Overscan avoids decoding again on each small pan.
+            let axis = |start: f64, end: u32, total: u32| {
+                let pad = 128.min((limit - (end - start as u32)) / 2);
+                let origin = (start as u32).saturating_sub(pad);
+                (origin, end.saturating_add(pad).min(total) - origin)
+            };
+            let (a, tw) = axis(x, right, dims[0]);
+            let (b, th) = axis(y, bottom, dims[1]);
+            let frame = self
+                .image
+                .viewport_frame(a, b, tw, th)
+                .map_err(|e| e.to_string())?;
+            self.tile = Some((a, b, BaseLayer::from_frame(gpu, &frame)));
+        }
+        let (a, b, layer) = self.tile.as_ref().unwrap();
+        let draw = BaseDraw {
+            layer,
+            src: RectF::new(
+                (x - *a as f64) as f32,
+                (y - *b as f64) as f32,
+                w as f32,
+                h as f32,
+            ),
+            dest: RectF::new(0., 0., (w * z) as f32, (h * z) as f32),
+        };
+        gpu.render_scene_to_surface(
+            &mut self.surface,
+            &Scene::new(),
+            peniko::Color::TRANSPARENT,
+            Some(draw),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn handle(&mut self, gpu: &GpuContext, event: WindowEvent) -> bool {
+        match event {
+            WindowEvent::CloseRequested => return true,
+            WindowEvent::RedrawRequested => {
+                if let Err(e) = self.render(gpu) {
+                    tracing::warn!("scroll pin: {e}");
+                }
+                return false;
+            }
+            WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
+                gpu.resize_surface(&mut self.surface, s.width, s.height)
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state,
+                ..
+            } => {
+                self.dragging = state.is_pressed() && !self.shift;
+                if self.shift && state.is_pressed() {
+                    let _ = self.window.drag_window();
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.shift = m.state().shift_key(),
+            WindowEvent::Focused(false) => self.dragging = false,
+            WindowEvent::MouseInput {
+                button: MouseButton::Right,
+                state,
+                ..
+            } if state.is_pressed() => return true,
+            WindowEvent::CursorMoved { position, .. } => {
+                let next = [position.x, position.y];
+                let old = std::mem::replace(&mut self.view.cursor, next);
+                if !self.dragging {
+                    return false;
+                }
+                for i in 0..2 {
+                    self.view.offset[i] += (old[i] - next[i]) / self.view.zoom;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y / 100.,
+                };
+                self.view
+                    .zoom_to((self.view.zoom * 1.15_f64.powf(steps)).clamp(0.5, 8.));
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::Escape) => return true,
+                    Key::Character("0") => self.view.zoom_to(1.),
+                    Key::Character("+" | "=") => self.view.zoom_to((self.view.zoom * 1.2).min(8.)),
+                    Key::Character("-") => self.view.zoom_to((self.view.zoom / 1.2).max(0.5)),
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+        self.window.request_redraw();
+        false
+    }
+}
+
+#[test]
+fn zoom_preserves_anchor_and_clamps_long_tail() {
+    let mut view = View {
+        zoom: 1.,
+        cursor: [90., 200.],
+        offset: [0., 90000.],
+    };
+    view.zoom_to(2.);
+    assert_eq!(view.offset, [45., 90100.]);
+    view.zoom_to(1.);
+    view.constrain([800, 1200], [400, 91000]);
+    assert_eq!(view.offset, [0., 89800.]);
+}

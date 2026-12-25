@@ -134,6 +134,7 @@ pub enum ScrollHudOutcome {
     FinishSave,
     FinishSaveAs,
     FinishCopy,
+    Pin,
     Cancel,
 }
 
@@ -205,6 +206,7 @@ impl ScrollCaptureSource {
 /// Active scrolling screenshot session: click-through native border around the capture area
 /// plus a floating side panel showing live stitched preview and Save/Copy/Cancel controls.
 pub struct ScrollCaptureSession {
+    global_region: LogicalRect,
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     /// Native click-through border highlighting the capture region (0 GPU swapchain overhead).
@@ -384,6 +386,7 @@ impl ScrollCaptureSession {
         });
 
         Ok(Self {
+            global_region,
             window,
             win_surface,
             frame_overlay,
@@ -405,6 +408,22 @@ impl ScrollCaptureSession {
             stop_flag,
             source: Some(ScrollCaptureSource::Running(worker)),
         })
+    }
+
+    pub fn pin(
+        &mut self,
+        events: &ActiveEventLoop,
+        gpu: &GpuContext,
+    ) -> Result<crate::scroll_pin::ScrollPin, String> {
+        let image = self
+            .source
+            .as_mut()
+            .ok_or("scroll capture already finished")?
+            .freeze(&self.stop_flag)?;
+        if image.total_height() == 0 {
+            return Err("scroll capture finished with no rows".into());
+        }
+        crate::scroll_pin::ScrollPin::create(events, gpu, image, self.global_region)
     }
 
     pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) {
@@ -501,6 +520,7 @@ impl ScrollCaptureSession {
         match self.hud_layout.hit_test(self.cursor_view) {
             Some(ScrollHudButtonKind::Save) => ScrollHudOutcome::FinishSave,
             Some(ScrollHudButtonKind::SaveAs) => ScrollHudOutcome::FinishSaveAs,
+            Some(ScrollHudButtonKind::Pin) => ScrollHudOutcome::Pin,
             Some(ScrollHudButtonKind::Copy) => ScrollHudOutcome::FinishCopy,
             Some(ScrollHudButtonKind::Cancel) => ScrollHudOutcome::Cancel,
             None => {

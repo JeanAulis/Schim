@@ -32,6 +32,7 @@ It's written entirely in Rust. Rendering runs on the GPU through `wgpu` (Metal) 
 | **Instant capture** | `ScreenCaptureKit` capture with Z-ordered window detection via `CGWindowListCopyWindowInfo` for snapping; a single shared GPU context freezes the screen on keypress |
 | **Non-destructive annotation** | Rectangles, ellipses, straight and curved arrows, smoothed pen, highlighter, step counters, GPU mosaic and Kawase blur, and IME-aware text. Every shape can be reselected, moved, reshaped and recolored, with unlimited undo/redo |
 | **Lossless pins** | Pins share one `SchimDocument` with the capture, so vector annotations stay sharp at any zoom. Idle pins compress their source with `QOI + LZ4` (about 70% less memory) and return to editing in under 2 ms with `E` |
+| **Scrolling capture pins** | Select **Pin** to open a read-only view. Zoom with the wheel or `+` / `-`, and press `0` for native pixels. Drag to pan, hold `Shift` and drag to move the window, and right-click or press `Esc` to close. |
 | **Offline OCR** | Uses the system `Vision.framework` at zero extra size. Copy all text at once, or drag over part of a pin to copy it, Live Text style |
 | **Hardware recording** | H.264 MP4 through `SCRecordingOutput` + `VideoToolbox`, system audio included, or streamed GIF export. The floating control bar is hidden from the recording |
 | **Bilingual UI** | Simplified Chinese and English, following the system by default or set in `config.toml` |

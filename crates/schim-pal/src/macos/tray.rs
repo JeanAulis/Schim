@@ -34,6 +34,16 @@ fn opens_menu(event: NSEventType, flags: NSEventModifierFlags) -> bool {
         || (event == NSEventType::LeftMouseUp && flags.contains(NSEventModifierFlags::Control))
 }
 
+fn left_click_action(click: MenuBarClick) -> Option<SystemAction> {
+    Some(match click {
+        MenuBarClick::Capture | MenuBarClick::Unknown => SystemAction::StartCapture,
+        MenuBarClick::QuickOcr => SystemAction::StartOcrCapture,
+        MenuBarClick::Record => SystemAction::StartRecording,
+        MenuBarClick::OpenSettings => SystemAction::OpenShortcutSettings,
+        MenuBarClick::Disabled => return None,
+    })
+}
+
 fn key_equivalent(key: ShortcutKey) -> Option<char> {
     match key {
         ShortcutKey::Char(c) => Some(c.to_ascii_lowercase()),
@@ -85,13 +95,7 @@ define_class!(
                     None, NSPoint::new(0.0, bottom), Some(button),
                 );
                 button.highlight(false);
-            } else {
-                let action = match self.ivars().click.get() {
-                    MenuBarClick::Capture | MenuBarClick::Unknown => SystemAction::StartCapture,
-                    MenuBarClick::QuickOcr => SystemAction::StartOcrCapture,
-                    MenuBarClick::Record => SystemAction::StartRecording,
-                    MenuBarClick::Disabled => return,
-                };
+            } else if let Some(action) = left_click_action(self.ivars().click.get()) {
                 (self.ivars().on_action)(action);
             }
         }
@@ -393,6 +397,10 @@ fn status_item_avoids_native_tooltips() {
 
 #[test]
 fn status_click_routing() {
+    assert!(matches!(
+        left_click_action(MenuBarClick::OpenSettings),
+        Some(SystemAction::OpenShortcutSettings)
+    ));
     assert!(!opens_menu(
         NSEventType::LeftMouseUp,
         NSEventModifierFlags::empty()

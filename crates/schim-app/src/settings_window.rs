@@ -480,6 +480,7 @@ impl SettingsWindow {
                 menu_bar_click: self.config.menu_bar_click,
                 show_in_dock: self.config.show_in_dock,
                 gpu_power_preference: self.config.gpu_power_preference,
+                proxy_mode: self.config.network_proxy.mode,
                 update_check_frequency: self.config.update_check_frequency,
                 include_prereleases: self.config.include_prereleases,
                 default_color: self.config.default_color,
@@ -1108,6 +1109,31 @@ impl SettingsWindow {
                     restart_item = true;
                 } else {
                     changed = false;
+                }
+            }
+            DropdownId::NetworkProxy => {
+                use schim_core::network::{NetworkProxy, ProxyMode};
+                match idx {
+                    0 => self.config.network_proxy.mode = ProxyMode::System,
+                    1 => self.config.network_proxy.mode = ProxyMode::Direct,
+                    2 => {
+                        match schim_pal::network::prompt_proxy(self.config.network_proxy.address())
+                        {
+                            Ok(Some(value)) => {
+                                let Some(proxy) = NetworkProxy::custom(&value) else {
+                                    self.set_status(i18n::t().proxy_invalid.into(), true);
+                                    return SettingsOutcome::Redraw;
+                                };
+                                self.config.network_proxy = proxy;
+                            }
+                            Ok(None) => return SettingsOutcome::Redraw,
+                            Err(_) => {
+                                self.set_status(i18n::t().proxy_dialog_error.into(), true);
+                                return SettingsOutcome::Redraw;
+                            }
+                        }
+                    }
+                    _ => changed = false,
                 }
             }
             DropdownId::AutoCheckUpdates => {

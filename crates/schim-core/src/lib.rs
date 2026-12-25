@@ -10,6 +10,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod history;
 pub mod i18n;
+pub mod network;
 pub mod ocr;
 pub mod recording;
 pub mod scroll_stitch;

@@ -1,6 +1,7 @@
 //! Platform Abstraction Layer (PAL) defining cross-platform OS contracts
 //! and native macOS and Windows implementations (other targets fall back to stubs).
 
+pub mod network;
 pub mod paths;
 pub mod platform;
 pub mod stubs;

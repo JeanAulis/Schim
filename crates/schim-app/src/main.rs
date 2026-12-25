@@ -30,6 +30,7 @@ mod ocr_worker {
 }
 mod pin_window;
 mod recording_session;
+mod scroll_pin;
 mod scroll_session;
 mod settings_window;
 mod updater;
@@ -305,6 +306,7 @@ fn main() -> ExitCode {
     let immediate_capture = args.iter().any(|a| a == "--capture");
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
+    schim_pal::network::set_proxy(&config.network_proxy);
     logging::init(&config.logging);
     set_preferred_gpu_power(config.gpu_power_preference);
     config.apply_language();
@@ -393,6 +395,7 @@ struct SchimApp {
     capturer: Arc<dyn ScreenCapturer>,
     capture_cache_expires: Option<Instant>,
     capture_sessions: HashMap<WindowId, CaptureSession>,
+    scroll_pins: HashMap<WindowId, scroll_pin::ScrollPin>,
     pins: HashMap<WindowId, PinWindow>,
     compressing_pin: bool,
     latest_output: u64,
@@ -441,6 +444,7 @@ impl SchimApp {
             pending_capture: None,
             capture_generation: 0,
             capture_sessions: HashMap::new(),
+            scroll_pins: HashMap::new(),
             pins: HashMap::new(),
             compressing_pin: false,
             latest_output: 0,
@@ -611,7 +615,7 @@ impl SchimApp {
         let proxy = self.proxy.clone();
         // An app-wide exclusion is safe only when no other Schim window
         // (notably a pin) should be visible in the screenshot.
-        let exclude_app = self.pins.is_empty()
+        let exclude_app = (self.pins.is_empty() && self.scroll_pins.is_empty())
             && self.settings_win.is_none()
             && self.whats_new_win.is_none()
             && self.recording.is_none()
@@ -819,7 +823,7 @@ impl SchimApp {
 
     fn update_pin_menu(&self) {
         if let Some(tray) = &self.tray {
-            tray.set_has_pins(!self.pins.is_empty());
+            tray.set_has_pins(!(self.pins.is_empty() && self.scroll_pins.is_empty()));
         }
     }
 
@@ -840,6 +844,7 @@ impl SchimApp {
             }
         }
         self.pins.clear();
+        self.scroll_pins.clear();
         self.update_pin_menu();
         self.release_gpu_memory_if_idle();
     }
@@ -870,7 +875,7 @@ impl SchimApp {
     fn release_gpu_memory_if_idle(&mut self) {
         let idle = self.pending_capture.is_none()
             && self.capture_sessions.is_empty()
-            && self.pins.is_empty()
+            && (self.pins.is_empty() && self.scroll_pins.is_empty())
             && self.settings_win.is_none()
             && self.whats_new_win.is_none()
             && self.recording.is_none()
@@ -1360,6 +1365,7 @@ impl SchimApp {
             tray.set_capture_cursor(new_cfg.show_capture_cursor);
         }
         self.config = new_cfg;
+        schim_pal::network::set_proxy(&self.config.network_proxy);
         self.config.apply_language();
         logging::apply_config(
             &self.config.logging,
@@ -1742,6 +1748,7 @@ impl SchimApp {
                 self.stop_recording_session();
                 self.close_all_capture_sessions();
                 self.pins.clear();
+                self.scroll_pins.clear();
                 self.settings_win = None;
                 self.whats_new_win = None;
                 event_loop.exit();
@@ -2289,6 +2296,15 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             return;
         }
 
+        if let Some(pin) = self.scroll_pins.get_mut(&window_id) {
+            if pin.handle(&gpu, event) {
+                self.scroll_pins.remove(&window_id);
+                self.update_pin_menu();
+                self.release_gpu_memory_if_idle();
+            }
+            return;
+        }
+
         // 1a. Scrolling ("long") screenshot HUD events
         if self
             .scroll_capture
@@ -2327,6 +2343,18 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             };
             match outcome {
                 ScrollHudOutcome::None => {}
+                ScrollHudOutcome::Pin => {
+                    if let Some(sc) = self.scroll_capture.as_mut() {
+                        match sc.pin(event_loop, &gpu) {
+                            Ok(pin) => {
+                                self.scroll_pins.insert(pin.window.id(), pin);
+                                self.scroll_capture = None;
+                                self.update_pin_menu();
+                            }
+                            Err(e) => self.show_save_status(e, true),
+                        }
+                    }
+                }
                 ScrollHudOutcome::FinishSave | ScrollHudOutcome::FinishCopy => {
                     if let Some(sc) = self.scroll_capture.take() {
                         let auto_save = self.make_scroll_auto_save();
