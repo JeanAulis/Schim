@@ -40,6 +40,7 @@ pub struct ScrollPin {
     tile: Option<(u32, u32, BaseLayer)>,
     view: View,
     dragging: bool,
+    shift: bool,
 }
 impl ScrollPin {
     pub fn create(
@@ -62,13 +63,14 @@ impl ScrollPin {
             .with_inner_size(LogicalSize::new(w, h))
             .with_position(LogicalPosition::new(region.x, region.y));
         let window = Arc::new(events.create_window(attrs).map_err(|e| e.to_string())?);
-        let _ = place_and_configure_pin_window(
+        place_and_configure_pin_window(
             &*window,
             Some(LogicalRect::new(region.x, region.y, w, h)),
             true,
             false,
             1.,
-        );
+        )
+        .map_err(|e| e.to_string())?;
         let size = window.inner_size();
         let surface = gpu
             .create_surface_from_target(window.clone(), size.width.max(1), size.height.max(1))
@@ -83,6 +85,7 @@ impl ScrollPin {
                 ..Default::default()
             },
             dragging: false,
+            shift: false,
         };
         pin.render(gpu)?;
         Ok(pin)
@@ -94,13 +97,19 @@ impl ScrollPin {
             return Ok(());
         }
         let dims = [self.image.width(), self.image.total_height()];
+        // A DPI change can increase the physical viewport on another monitor.
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        let min_zoom = size.width.max(size.height) as f64 / (limit - 2) as f64;
+        if self.view.zoom < min_zoom {
+            self.view.zoom_to(min_zoom);
+        }
         self.view.constrain([size.width, size.height], dims);
         let z = self.view.zoom;
         let [x, y] = self
             .view
             .offset
             .map(|v| if z == 1. { v.round() } else { v });
-        let limit = gpu.device.limits().max_texture_dimension_2d;
+
         let w = (size.width as f64 / z)
             .min(dims[0] as f64)
             .min(limit as f64 - 2.);
@@ -140,7 +149,7 @@ impl ScrollPin {
         gpu.render_scene_to_surface(
             &mut self.surface,
             &Scene::new(),
-            peniko::Color::BLACK,
+            peniko::Color::TRANSPARENT,
             Some(draw),
         )
         .map_err(|e| e.to_string())?;
@@ -163,15 +172,19 @@ impl ScrollPin {
                 button: MouseButton::Left,
                 state,
                 ..
-            } => self.dragging = state.is_pressed(),
+            } => {
+                self.dragging = state.is_pressed() && !self.shift;
+                if self.shift && state.is_pressed() {
+                    let _ = self.window.drag_window();
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => self.shift = m.state().shift_key(),
             WindowEvent::Focused(false) => self.dragging = false,
             WindowEvent::MouseInput {
                 button: MouseButton::Right,
                 state,
                 ..
-            } if state.is_pressed() => {
-                let _ = self.window.drag_window();
-            }
+            } if state.is_pressed() => return true,
             WindowEvent::CursorMoved { position, .. } => {
                 let next = [position.x, position.y];
                 let old = std::mem::replace(&mut self.view.cursor, next);
