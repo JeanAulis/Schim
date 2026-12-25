@@ -15,6 +15,7 @@ pub mod recording;
 pub mod scroll_stitch;
 pub mod settings;
 pub mod shortcut;
+pub mod network;
 pub mod update;
 
 use thiserror::Error;
