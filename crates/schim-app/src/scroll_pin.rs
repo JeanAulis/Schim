@@ -62,6 +62,7 @@ pub struct ScrollPin {
     tile: Option<(u32, u32, BaseLayer)>,
     view: View,
     gesture: Gesture,
+    retry: Option<std::time::Instant>,
 }
 impl ScrollPin {
     pub fn create(
@@ -111,14 +112,25 @@ impl ScrollPin {
                 ..Default::default()
             },
             gesture: Gesture::default(),
+            retry: None,
         };
         #[cfg(windows)]
         schim_pal::platform::watch_pan(&*pin.window, pin.gesture.dragging.clone())
             .map_err(|e| e.to_string())?;
         pin.render(gpu)?;
+        pin.window.request_redraw();
         Ok(pin)
     }
 
+    pub fn poll_retry(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
+        let at = self.retry?;
+        if at > now {
+            return Some(at);
+        }
+        self.retry = None;
+        self.window.request_redraw();
+        None
+    }
     fn render(&mut self, gpu: &GpuContext) -> Result<(), String> {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -195,13 +207,16 @@ impl ScrollPin {
             None,
             &outer.inset(-0.5),
         );
-        gpu.render_scene_to_surface(
-            &mut self.surface,
-            &scene,
-            peniko::Color::TRANSPARENT,
-            Some(draw),
-        )
-        .map_err(|e| e.to_string())?;
+        let presented = gpu
+            .render_scene_to_surface(
+                &mut self.surface,
+                &scene,
+                peniko::Color::TRANSPARENT,
+                Some(draw),
+            )
+            .map_err(|e| e.to_string())?;
+        self.retry =
+            (!presented).then(|| std::time::Instant::now() + std::time::Duration::from_millis(100));
         Ok(())
     }
 
@@ -210,6 +225,7 @@ impl ScrollPin {
         let size = [size.width, size.height];
         let dims = [self.image.width(), self.image.total_height()];
         match event {
+            WindowEvent::Occluded(false) => {}
             WindowEvent::CloseRequested => return true,
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.render(gpu) {
