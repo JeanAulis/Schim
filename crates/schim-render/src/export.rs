@@ -37,7 +37,7 @@ pub fn export_document_rgba(
 ) -> Result<RgbaFrame, RenderError> {
     // Nothing to composite: a CPU crop is cheaper than a GPU round trip, as long as the full
     // frame is already resident (a compressed pin is better served by its GPU layer).
-    if doc.annotations.is_empty() && !doc.base_frame.is_compressed() {
+    if doc.translation.is_empty() && doc.annotations.is_empty() && !doc.base_frame.is_compressed() {
         let full_frame = doc
             .ensure_base_frame()
             .map_err(|e| RenderError::Export(e.to_string()))?;
@@ -536,6 +536,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn translation_only_export_respects_crop_scale_and_visibility() {
+        use schim_core::{ColorRgba, RectF, translation::Block};
+        let gpu = GpuContext::global().unwrap();
+        let mut filters = FilterPipelineCache::new(Arc::clone(&gpu));
+        let mut te = TextEngine::new();
+        let frame = noise_frame(300, 200, 2.);
+        let mut doc = SchimDocument::new(1, frame.clone(), PhysicalRect::new(40, 20, 180, 100));
+        let layer = BaseLayer::from_frame(&gpu, &frame);
+        doc.translation.push(Block {
+            source: "test".into(),
+            text: "译".into(),
+            rect: RectF::new(30., 20., 60., 25.),
+            height: 20.,
+            bg: ColorRgba::WHITE,
+            fg: ColorRgba::BLACK,
+        });
+        for base in [None, Some(&layer)] {
+            let out = export_document_rgba(&gpu, &mut filters, &mut te, &mut doc, base).unwrap();
+            assert_eq!(px(&out, 130, 45), [255; 4]);
+            assert_eq!(px(&out, 5, 5), px(&frame, 45, 25));
+            assert!((24..65).any(|y| (24..70).any(|x| px(&out, x, y)[0] < 100)));
+        }
+        doc.translation.clear();
+        let out = export_document_rgba(&gpu, &mut filters, &mut te, &mut doc, None).unwrap();
+        assert_eq!(px(&out, 130, 45), px(&frame, 170, 65));
     }
 
     #[test]

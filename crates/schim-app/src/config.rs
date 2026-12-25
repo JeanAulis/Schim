@@ -247,6 +247,11 @@ impl AppConfig {
             && let Ok(mut parsed) = toml::from_str::<Self>(&raw)
         {
             parsed.sanitize();
+            // A global policy explicitly saved by the user always wins, even System.
+            if let Some(proxy) = crate::translate::legacy_proxy(&raw) {
+                parsed.network_proxy = proxy;
+                parsed.save_best_effort();
+            }
             return parsed;
         }
         Self::default()

@@ -59,6 +59,17 @@ pub fn draw_annotations(
 ) {
     let img_to_logical = base_transform * Affine::scale(1.0 / f64::from(scale_factor.max(0.1)));
 
+    for b in &doc.translation {
+        let clip = to_kurbo_rect(b.rect);
+        let card = RoundedRect::from_rect(
+            clip.inflate(1.5 / scale_factor as f64, 1.5 / scale_factor as f64),
+            if b.bg.a < 255 { 3. } else { 0. },
+        );
+        scene.fill(Fill::NonZero, base_transform, to_peniko(b.bg), None, &card);
+        scene.push_clip_layer(Fill::NonZero, base_transform, &clip);
+        text_engine.draw_translation(scene, b, base_transform);
+        scene.pop_layer();
+    }
     for node in &doc.annotations {
         if hidden_text_node == Some(node.id()) {
             continue;

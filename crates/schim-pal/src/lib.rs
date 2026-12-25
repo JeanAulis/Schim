@@ -206,6 +206,7 @@ pub trait MediaRecorder: Send {
 pub enum SystemAction {
     StartCapture,
     StartOcrCapture,
+    StartTranslation,
     StartRecording,
     StopRecording,
     UnlockAllPins,
