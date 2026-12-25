@@ -10,7 +10,7 @@ use windows_sys::{
     w,
 };
 
-pub(super) fn powershell(script: &str) -> Command {
+pub(crate) fn powershell(script: &str) -> Command {
     let mut cmd = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),

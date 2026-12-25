@@ -73,3 +73,42 @@ mod tests {
         );
     }
 }
+
+/// Pass dialog data separately from script source.
+pub fn prompt_proxy(current: &str) -> std::io::Result<Option<String>> {
+    let t = schim_core::i18n::t();
+    let initial = if current.is_empty() {
+        "http://127.0.0.1:7890"
+    } else {
+        current
+    };
+    #[cfg(target_os="macos")]
+    let output = Command::new("/usr/bin/osascript").args(["-e",r#"on run argv
+try
+return text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) with title "Schim")
+on error number -128
+return ""
+end try
+end run"#,t.proxy_prompt,initial]).output()?;
+    #[cfg(windows)]
+    let output = crate::windows::dialogs::powershell(
+        r#"
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName Microsoft.VisualBasic
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+[Microsoft.VisualBasic.Interaction]::InputBox($env:S_PROMPT,'Schim',$env:S_ADDRESS)
+"#,
+    )
+    .env("S_PROMPT", t.proxy_prompt)
+    .env("S_ADDRESS", initial)
+    .output()?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let output = Command::new("zenity")
+        .args(["--entry", "--text", t.proxy_prompt, "--entry-text", initial])
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other("proxy dialog failed"));
+    }
+    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((!value.is_empty()).then_some(value))
+}
