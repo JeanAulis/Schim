@@ -31,12 +31,30 @@ impl Config {
             .and_then(|s| toml::from_str(&s).ok())
             .unwrap_or_default()
     }
-    pub fn entry(&self) -> Result<keyring::Entry> {
-        let account = if self.engine == 1 {
+    pub fn validate(&self, secret: &str) -> Result<()> {
+        if [secret, &self.region, &self.url, &self.model, &self.proxy]
+            .iter()
+            .any(|s| s.chars().any(char::is_control))
+        {
+            return Err("配置包含控制字符");
+        }
+        if [&self.url, &self.proxy]
+            .iter()
+            .any(|s| s.contains(['@', '?', '#']) || s.chars().any(char::is_whitespace))
+        {
+            return Err("地址不能包含凭据、空格或参数");
+        }
+        Ok(())
+    }
+    fn account(&self) -> String {
+        if self.engine == 1 {
             "Azure".into()
         } else {
-            format!("OpenAI-{}", self.url)
-        };
+            format!("OpenAI-{}", self.url.trim_end_matches('/'))
+        }
+    }
+    pub fn entry(&self) -> Result<keyring::Entry> {
+        let account = self.account();
         keyring::Entry::new("Schim.Translator", &account).map_err(|_| "系统凭据不可用")
     }
 }
@@ -71,6 +89,7 @@ impl TranslationProvider for Config {
             .entry()?
             .get_password()
             .map_err(|_| "请在设置页配置翻译密钥")?;
+        self.validate(&key)?;
         let (url, headers, body) = if azure {
             if self.region.is_empty() {
                 return Err("请配置 Region");
@@ -425,4 +444,22 @@ fn request_preserves_quoted_ocr_and_handles_cancel() {
     });
     assert_eq!(request(config, &AtomicBool::new(false)).unwrap(), json!([]));
     server.join().unwrap();
+}
+
+#[test]
+fn normalized_accounts_and_invalid_controls() {
+    let mut c = Config {
+        engine: 2,
+        url: "https://example.org/v1/".into(),
+        ..Default::default()
+    };
+    let name = c.account();
+    c.url.pop();
+    assert_eq!(c.account(), name);
+    assert!(c.validate("a\nb").is_err());
+    c.model = "a\rb".into();
+    assert!(c.validate("").is_err());
+    c.model.clear();
+    c.region = "a\tb".into();
+    assert!(c.validate("").is_err());
 }

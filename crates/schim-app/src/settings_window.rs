@@ -547,7 +547,7 @@ impl SettingsWindow {
         self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
         if self.pending_confirmation.is_none() {
             self.translation
-                .draw(&mut self.scene, text_engine, self.scale_factor);
+                .draw(&mut self.scene, text_engine, self.scale_factor, dark);
         }
         self.body_scroll_y = self.body_scroll_y.clamp(0.0, self.layout.body_max_scroll);
         self.log_scroll_y = self.log_scroll_y.clamp(0.0, self.layout.log_max_scroll);
@@ -576,6 +576,9 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
+        if self.translation.open {
+            return SettingsOutcome::None;
+        }
         if self.pending_confirmation.is_some() {
             return SettingsOutcome::None;
         }

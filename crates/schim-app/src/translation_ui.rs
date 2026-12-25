@@ -13,9 +13,22 @@ use std::sync::{
 use winit::window::Window;
 
 pub fn label(scene: &mut Scene, te: &mut TextEngine, s: f32, r: RectF, text: &str, active: bool) {
+    themed_label(scene, te, s, r, text, active, true)
+}
+fn themed_label(
+    scene: &mut Scene,
+    te: &mut TextEngine,
+    s: f32,
+    r: RectF,
+    text: &str,
+    active: bool,
+    dark: bool,
+) {
     let tr = Affine::scale(s.into());
     let bg = if active {
         Color::from_rgb8(29, 97, 180)
+    } else if !dark {
+        Color::from_rgb8(236, 238, 243)
     } else {
         Color::from_rgb8(36, 40, 50)
     };
@@ -33,7 +46,11 @@ pub fn label(scene: &mut Scene, te: &mut TextEngine, s: f32, r: RectF, text: &st
         text,
         PointF::new(r.x + 9., r.y + 6.),
         13.,
-        ColorRgba::WHITE,
+        if dark || active {
+            ColorRgba::WHITE
+        } else {
+            ColorRgba::BLACK
+        },
         Some(r.width - 16.),
         tr,
     );
@@ -273,7 +290,10 @@ pub struct Preferences {
     message: &'static str,
 }
 impl Preferences {
-    pub fn draw(&self, scene: &mut Scene, te: &mut TextEngine, s: f32) {
+    pub fn draw(&self, scene: &mut Scene, te: &mut TextEngine, s: f32, dark: bool) {
+        let label = |scene: &mut Scene, te: &mut TextEngine, s, r, text: &str, active| {
+            themed_label(scene, te, s, r, text, active, dark)
+        };
         label(
             scene,
             te,
@@ -292,7 +312,7 @@ impl Preferences {
             format!("Azure Region     {}", c.region),
             format!("Base URL     {}", c.url),
             format!("Model     {}", c.model),
-            format!("代理 URL（留空跟随系统）   {}", c.proxy),
+            "清除已保存密钥".into(),
             format!(
                 "API / Subscription Key（留空保留）   {}",
                 "•".repeat(self.secret.len().min(12))
@@ -321,7 +341,7 @@ impl Preferences {
                 if c.engine == 0 {
                     translate::OFFLINE
                 } else {
-                    "点击字段输入，支持粘贴。代理地址请勿包含密码。"
+                    "点击字段输入，支持粘贴。代理请在通用设置中配置。"
                 },
                 self.message
             ),
@@ -340,13 +360,31 @@ impl Preferences {
         if !self.open {
             return false;
         }
-        if RectF::new(193., 30., 482., 288.).contains(p) {
+        if !RectF::new(184., 20., 500., 400.).contains(p) {
+            *self = Self::default();
+            return false;
+        }
+        if RectF::new(193., 30., 482., 288.).contains(p) && (p.y - 30.) % 36. < 32. {
             self.field = ((p.y - 30.) / 36.) as usize;
             self.message = "";
             match self.field {
                 0 => {
                     self.config.engine = (self.config.engine + 1) % 3;
                     self.secret.clear()
+                }
+                4 if self.config.engine != 0 => {
+                    self.secret.clear();
+                    self.message =
+                        match self
+                            .config
+                            .entry()
+                            .and_then(|e| match e.delete_credential() {
+                                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                                Err(_) => Err("无法清除系统密钥"),
+                            }) {
+                            Ok(()) => "已清除密钥",
+                            Err(e) => e,
+                        };
                 }
                 6 => {
                     self.message = match self.save() {
@@ -365,12 +403,7 @@ impl Preferences {
     }
     fn save(&self) -> Result<(), &'static str> {
         let c = &self.config;
-        if [&c.url, &c.proxy]
-            .iter()
-            .any(|s| s.contains(['@', '?', '#']) || s.chars().any(char::is_whitespace))
-        {
-            return Err("地址不能包含凭据、空格或参数");
-        }
+        c.validate(&self.secret)?;
         if c.engine != 0 && !self.secret.is_empty() {
             c.entry()?
                 .set_password(&self.secret)
@@ -391,7 +424,7 @@ impl Preferences {
             1 => &mut self.config.region,
             2 => &mut self.config.url,
             3 => &mut self.config.model,
-            4 => &mut self.config.proxy,
+
             5 => &mut self.secret,
             _ => return,
         };
@@ -401,18 +434,14 @@ impl Preferences {
             }
             Key::Character(k) if primary && k.eq_ignore_ascii_case("v") => {
                 #[cfg(windows)]
-                let result = translate::hidden(r"WindowsPowerShell\v1.0\powershell.exe")
-                    .args([
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        "Get-Clipboard -Raw",
-                    ])
-                    .output();
+                let pasted = schim_pal::windows::WindowsClipboard::read_unicode_text();
                 #[cfg(not(windows))]
-                let result = std::process::Command::new("/usr/bin/pbpaste").output();
-                if let Ok(out) = result {
-                    *value = String::from_utf8_lossy(&out.stdout).trim().into()
+                let pasted = std::process::Command::new("/usr/bin/pbpaste")
+                    .output()
+                    .ok()
+                    .and_then(|out| String::from_utf8(out.stdout).ok());
+                if let Some(text) = pasted {
+                    *value = text
                 }
             }
             Key::Character(k) if !primary => value.push_str(k),
@@ -446,4 +475,15 @@ fn dismissal_and_crop_history_cancel_translation() {
         overlay.invalidate(&mut doc, &mut pending, action == 0);
         assert!(!pending.is_waiting() && cancel.load(Ordering::Relaxed) && !overlay.recognizing);
     }
+}
+
+#[test]
+fn preferences_release_outside_clicks() {
+    let mut p = Preferences {
+        open: true,
+        ..Default::default()
+    };
+    assert!(p.click(PointF::new(225., 350.)));
+    assert!(!p.click(PointF::new(30., 90.)));
+    assert!(!p.open);
 }
