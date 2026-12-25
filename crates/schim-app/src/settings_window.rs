@@ -195,6 +195,12 @@ pub struct SettingsWindow {
     scene: Scene,
 }
 
+fn prepare_proxy_save(message: &mut String, error: &mut bool, until: &mut Option<Instant>) {
+    *until = None;
+    *message = i18n::t().settings_status_pref_saved.to_string();
+    *error = false;
+}
+
 struct ProxyDialog {
     original: schim_core::network::NetworkProxy,
     result: std::sync::mpsc::Receiver<std::io::Result<Option<String>>>,
@@ -1124,6 +1130,11 @@ impl SettingsWindow {
             Ok(Some(value)) => {
                 if let Some(proxy) = schim_core::network::NetworkProxy::custom(&value) {
                     self.config.network_proxy = proxy;
+                    prepare_proxy_save(
+                        &mut self.status_message,
+                        &mut self.status_is_error,
+                        &mut self.saved_until,
+                    );
                     return SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit);
                 }
                 self.set_status(i18n::t().proxy_invalid.into(), true);
@@ -1601,6 +1612,21 @@ pub fn primary_modifier(modifiers: ModifiersState) -> bool {
 mod tests {
     use super::*;
     use schim_core::ShortcutConfig;
+
+    #[test]
+    fn proxy_save_clears_error_and_previous_timestamp() {
+        let mut message = String::from("invalid");
+        let mut error = true;
+        let mut until = None;
+        for _ in 0..2 {
+            prepare_proxy_save(&mut message, &mut error, &mut until);
+            assert!(!error);
+            assert_eq!(message, i18n::t().settings_status_pref_saved);
+            assert!(until.is_none());
+            message.push_str(" · 12:34");
+            until = Some(Instant::now());
+        }
+    }
 
     #[test]
     fn proxy_dialog_consumes_once_and_ignores_stale_results() {
