@@ -200,6 +200,21 @@ struct ProxyDialog {
 }
 
 impl ProxyDialog {
+    fn poll(
+        pending: &mut Option<Self>,
+        current: &schim_core::network::NetworkProxy,
+    ) -> Option<std::io::Result<Option<String>>> {
+        let dialog = pending.as_ref()?;
+        let result = match dialog.result.try_recv() {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(_) => Err(std::io::Error::other("proxy dialog disconnected")),
+        };
+        let unchanged = dialog.original == *current;
+        *pending = None;
+        unchanged.then_some(result)
+    }
+
     fn start(
         window: &Arc<Window>,
         original: schim_core::network::NetworkProxy,
@@ -1076,19 +1091,10 @@ impl SettingsWindow {
     }
 
     pub fn poll_proxy_dialog(&mut self) -> SettingsOutcome {
-        let Some(dialog) = &self.proxy_dialog else {
+        let Some(result) = ProxyDialog::poll(&mut self.proxy_dialog, &self.config.network_proxy)
+        else {
             return SettingsOutcome::None;
         };
-        let result = match dialog.result.try_recv() {
-            Ok(answer) => answer,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return SettingsOutcome::None,
-            Err(_) => Err(std::io::Error::other("proxy dialog disconnected")),
-        };
-        let stale = dialog.original != self.config.network_proxy;
-        self.proxy_dialog = None;
-        if stale {
-            return SettingsOutcome::None;
-        }
         match result {
             Ok(Some(value)) => {
                 if let Some(proxy) = schim_core::network::NetworkProxy::custom(&value) {
@@ -1570,6 +1576,30 @@ pub fn primary_modifier(modifiers: ModifiersState) -> bool {
 mod tests {
     use super::*;
     use schim_core::ShortcutConfig;
+
+    #[test]
+    fn proxy_dialog_consumes_once_and_ignores_stale_results() {
+        use schim_core::network::NetworkProxy;
+        let custom = NetworkProxy::custom("http://host:80").unwrap();
+        for current in [NetworkProxy::default(), custom.clone()] {
+            let (tx, result) = std::sync::mpsc::channel();
+            let mut pending = Some(ProxyDialog {
+                original: NetworkProxy::default(),
+                result,
+            });
+            assert!(ProxyDialog::poll(&mut pending, &current).is_none());
+            assert!(pending.is_some());
+            tx.send(Ok(Some(custom.address().into()))).unwrap();
+            let answer = ProxyDialog::poll(&mut pending, &current);
+            if current == custom {
+                assert!(answer.is_none());
+            } else {
+                assert_eq!(answer.unwrap().unwrap().as_deref(), Some(custom.address()));
+            }
+            assert!(pending.is_none());
+            assert!(ProxyDialog::poll(&mut pending, &current).is_none());
+        }
+    }
 
     #[test]
     fn enter_and_escape_map_to_bindable_keys() {
