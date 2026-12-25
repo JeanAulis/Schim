@@ -94,6 +94,8 @@ fn static_proxy() -> Option<NetworkProxy> {
 }
 
 pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), PalError> {
+    debug_assert!(cmd.get_args().next().is_none());
+    cmd.arg("-q");
     if policy.mode != ProxyMode::System {
         for key in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
             cmd.env_remove(key).env_remove(key.to_ascii_uppercase());
@@ -106,7 +108,7 @@ pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), Pa
             }
         }
         ProxyMode::Direct => {
-            cmd.args(["-q", "--noproxy", "*"]);
+            cmd.args(["--noproxy", "*"]);
         }
         ProxyMode::Custom => {
             if policy.address().is_empty() {
@@ -114,7 +116,7 @@ pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), Pa
                     schim_core::i18n::t().proxy_invalid.into(),
                 ));
             }
-            cmd.args(["-q", "--proxy", policy.address(), "--noproxy", ""]);
+            cmd.args(["--proxy", policy.address(), "--noproxy", ""]);
         }
     }
     Ok(())
@@ -184,6 +186,14 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn system_ignores_curlrc_first() {
+        let mut cmd = Command::new("curl");
+        configure_curl(&mut cmd, &NetworkProxy::default()).unwrap();
+        assert_eq!(cmd.get_args().next().unwrap(), "-q");
+        assert_eq!(cmd.get_args().filter(|a| *a == "-q").count(), 1);
+    }
+
     #[test]
     fn explicit_modes_override_curl_defaults() {
         let mut cmd = Command::new("curl");

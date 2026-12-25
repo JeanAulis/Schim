@@ -28,7 +28,6 @@ fn curl(
     let mut cmd = Command::new(PathBuf::from(root).join(r"System32\curl.exe"));
     network::configure_curl(&mut cmd, policy)?;
     cmd.creation_flags(0x08000000).args([
-        "-q",
         "--fail",
         "--silent",
         "--show-error",
