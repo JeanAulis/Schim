@@ -30,7 +30,7 @@ pub enum UpdateParseError {
     InvalidJson(String),
 }
 
-/// SemVer-compatible application version (e.g. `0.5.0`, `v0.3.0-pre`, `0.4.1-rc.1`).
+/// SemVer-compatible application version (e.g. `0.6.0`, `1.0.0-alpha.1`, `2.0.0-canary.20261225`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppVersion {
     pub major: u64,
@@ -46,11 +46,19 @@ impl AppVersion {
             .strip_prefix('v')
             .or_else(|| trimmed.strip_prefix('V'))
             .unwrap_or(trimmed);
-        // Drop optional build metadata (`+...`) per SemVer 2.0.0.
-        let without_build = stripped.split('+').next().unwrap_or(stripped);
+        // Validate and drop optional build metadata (`+...`) per SemVer 2.0.0.
+        let without_build = match stripped.split_once('+') {
+            Some((before, build)) => {
+                if !is_valid_build_metadata(build) {
+                    return Err(UpdateParseError::InvalidVersion(raw.to_string()));
+                }
+                before
+            }
+            None => stripped,
+        };
         let (core, prerelease) = match without_build.split_once('-') {
             Some((c, pre)) => {
-                if pre.is_empty() {
+                if !is_valid_prerelease(pre) {
                     return Err(UpdateParseError::InvalidVersion(raw.to_string()));
                 }
                 (c, Some(pre.to_string()))
@@ -61,16 +69,14 @@ impl AppVersion {
         let mut parts = core.split('.');
         let major = parts
             .next()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| UpdateParseError::InvalidVersion(raw.to_string()))?;
+            .ok_or_else(|| UpdateParseError::InvalidVersion(raw.to_string()))
+            .and_then(|s| parse_core_component(s, raw))?;
         let minor = parts
             .next()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or_else(|| UpdateParseError::InvalidVersion(raw.to_string()))?;
+            .ok_or_else(|| UpdateParseError::InvalidVersion(raw.to_string()))
+            .and_then(|s| parse_core_component(s, raw))?;
         let patch = match parts.next() {
-            Some(s) => s
-                .parse::<u64>()
-                .map_err(|_| UpdateParseError::InvalidVersion(raw.to_string()))?,
+            Some(s) => parse_core_component(s, raw)?,
             None => 0,
         };
         if parts.next().is_some() {
@@ -88,6 +94,45 @@ impl AppVersion {
     pub fn is_prerelease(&self) -> bool {
         self.prerelease.is_some()
     }
+}
+
+fn is_numeric_ident(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn parse_core_component(s: &str, raw: &str) -> Result<u64, UpdateParseError> {
+    if !is_numeric_ident(s) || (s.len() > 1 && s.starts_with('0')) {
+        return Err(UpdateParseError::InvalidVersion(raw.to_string()));
+    }
+    s.parse::<u64>()
+        .map_err(|_| UpdateParseError::InvalidVersion(raw.to_string()))
+}
+
+fn is_valid_prerelease(pre: &str) -> bool {
+    !pre.is_empty()
+        && pre.split('.').all(|ident| {
+            !ident.is_empty()
+                && ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !(is_numeric_ident(ident) && ident.len() > 1 && ident.starts_with('0'))
+        })
+}
+
+fn is_valid_build_metadata(build: &str) -> bool {
+    !build.is_empty()
+        && build.split('.').all(|ident| {
+            !ident.is_empty()
+                && ident
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn cmp_numeric_ident(a: &str, b: &str) -> Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
 impl FromStr for AppVersion {
@@ -137,11 +182,11 @@ fn compare_prerelease(a: Option<&str>, b: Option<&str>) -> Ordering {
                     (None, Some(_)) => return Ordering::Less,
                     (Some(_), None) => return Ordering::Greater,
                     (Some(la), Some(rb)) => {
-                        let ord = match (la.parse::<u64>(), rb.parse::<u64>()) {
-                            (Ok(na), Ok(nb)) => na.cmp(&nb),
-                            (Ok(_), Err(_)) => Ordering::Less,
-                            (Err(_), Ok(_)) => Ordering::Greater,
-                            (Err(_), Err(_)) => la.cmp(rb),
+                        let ord = match (is_numeric_ident(la), is_numeric_ident(rb)) {
+                            (true, true) => cmp_numeric_ident(la, rb),
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => la.cmp(rb),
                         };
                         if ord != Ordering::Equal {
                             return ord;
@@ -1409,5 +1454,212 @@ mod tests {
         let reloaded: PostUpdateRecord = toml::from_str(&saved_read).unwrap();
         assert!(reloaded.shown);
         assert!(!reloaded.should_auto_show(&target));
+    }
+
+    #[test]
+    fn semver_prerelease_ordering_covers_all_channels_and_boundaries() {
+        let ordered = [
+            "0.6.0",
+            "1.0.0-alpha",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha.2",
+            "1.0.0-alpha.10",
+            "1.0.0-alpha.1-a",
+            "1.0.0-alpha.beta",
+            "1.0.0-beta",
+            "1.0.0-beta.1",
+            "1.0.0-beta.3",
+            "1.0.0-beta.11",
+            "1.0.0-canary.20261224",
+            "1.0.0-canary.20261225",
+            "1.0.0-canary.20261225.1",
+            "1.0.0-dev",
+            "1.0.0-dev.1",
+            "1.0.0-dev.2",
+            "1.0.0-dev.10",
+            "1.0.0-dev.a",
+            "1.0.0-nightly.20261225",
+            "1.0.0-preview.1",
+            "1.0.0-preview.2",
+            "1.0.0-rc.1",
+            "1.0.0-rc.2",
+            "1.0.0-rc.10",
+            "1.0.0",
+            "2.0.0-canary.20261225",
+            "2.0.0",
+        ];
+        let parsed: Vec<AppVersion> = ordered
+            .iter()
+            .map(|raw| AppVersion::parse(raw).unwrap_or_else(|e| panic!("parse {raw}: {e}")))
+            .collect();
+
+        for (i, a) in parsed.iter().enumerate() {
+            assert_eq!(a.cmp(a), Ordering::Equal);
+            for (j, b) in parsed.iter().enumerate() {
+                assert_eq!(
+                    a.cmp(b),
+                    i.cmp(&j),
+                    "expected {} {:?} {}",
+                    ordered[i],
+                    i.cmp(&j),
+                    ordered[j]
+                );
+            }
+        }
+
+        // Numeric identifiers exceeding u64::MAX still compare numerically.
+        let big_a = AppVersion::parse("1.0.0-nightly.99999999999999999999").unwrap();
+        let big_b = AppVersion::parse("1.0.0-nightly.100000000000000000000").unwrap();
+        assert!(big_a < big_b);
+
+        // Build metadata is ignored in precedence and equality.
+        let meta_a = AppVersion::parse("v1.0.0-alpha.1+build.001").unwrap();
+        let meta_b = AppVersion::parse("1.0.0-alpha.1+sha.abc123").unwrap();
+        let plain = AppVersion::parse("1.0.0-alpha.1").unwrap();
+        assert_eq!(meta_a, meta_b);
+        assert_eq!(meta_a, plain);
+        assert_eq!(meta_a.cmp(&meta_b), Ordering::Equal);
+
+        // Leading zero in alphanumeric identifier is valid per SemVer 2.0.0.
+        assert!(AppVersion::parse("1.0.0-01a").is_ok());
+        assert!(AppVersion::parse("1.0.0-0.3.7").is_ok());
+
+        // Malformed SemVer strings are rejected.
+        for bad in [
+            "",
+            "not-a-version",
+            "01.0.0",
+            "1.01.0",
+            "1.0.01",
+            "+1.0.0",
+            "1.0.0-",
+            "1.0.0-alpha.",
+            "1.0.0-.alpha",
+            "1.0.0-alpha..1",
+            "1.0.0-alpha.01",
+            "1.0.0-alpha 1",
+            "1.0.0-alpha/1",
+            "1.0.0+",
+            "1.0.0+a+b",
+            "1.0.0+a..b",
+            "1.0.0.0",
+        ] {
+            assert!(
+                AppVersion::parse(bad).is_err(),
+                "expected invalid version to fail: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stable_channel_isolates_all_prerelease_channels_and_mismarked_tags() {
+        let mut releases = vec![
+            mk_release("v0.6.0", "Schim v0.6.0", false, false, "stable"),
+            // Intentionally mark prerelease=false on some SemVer prerelease tags to verify
+            // version-based isolation still protects stable users.
+            mk_release("v1.0.0-dev", "v1.0.0-dev", false, false, "dev"),
+            mk_release(
+                "v1.0.0-nightly.20261225",
+                "v1.0.0-nightly.20261225",
+                false,
+                true,
+                "nightly",
+            ),
+            mk_release(
+                "v2.0.0-canary.20261225",
+                "v2.0.0-canary.20261225",
+                false,
+                false,
+                "canary",
+            ),
+            mk_release("v1.0.0-alpha.1", "v1.0.0-alpha.1", false, true, "alpha 1"),
+            mk_release("v1.0.0-alpha.2", "v1.0.0-alpha.2", false, true, "alpha 2"),
+            mk_release("v1.0.0-beta.3", "v1.0.0-beta.3", false, true, "beta 3"),
+            mk_release(
+                "v1.0.0-preview.1",
+                "v1.0.0-preview.1",
+                false,
+                true,
+                "preview 1",
+            ),
+            mk_release("v1.0.0-rc.1", "v1.0.0-rc.1", false, true, "rc 1"),
+            // Tag without prerelease suffix but flagged prerelease on GitHub must also be isolated.
+            mk_release("v1.1.0", "v1.1.0", false, true, "github-flagged prerelease"),
+        ];
+
+        // Stable user on 0.6.0 with include_prerelease=false must NOT be pushed any prerelease.
+        let stable_060 = AppVersion::parse("0.6.0").unwrap();
+        match evaluate_releases(&releases, &stable_060, false) {
+            ReleaseCheckResult::UpToDate { latest } => {
+                assert_eq!(latest.map(|r| r.tag_name.as_str()), Some("v0.6.0"));
+            }
+            other => panic!("stable user must not receive prereleases, got {other:?}"),
+        }
+
+        // Older stable user on 0.5.0 with include_prerelease=false only receives stable 0.6.0.
+        let stable_050 = AppVersion::parse("0.5.0").unwrap();
+        match evaluate_releases(&releases, &stable_050, false) {
+            ReleaseCheckResult::UpdateAvailable(rel) => assert_eq!(rel.tag_name, "v0.6.0"),
+            other => panic!("expected stable v0.6.0, got {other:?}"),
+        }
+
+        // Prerelease user on 1.0.0-alpha.1 with include_prerelease=false neither receives
+        // 1.0.0-alpha.2 nor downgrades to 0.6.0.
+        let alpha_1 = AppVersion::parse("1.0.0-alpha.1").unwrap();
+        assert!(matches!(
+            evaluate_releases(&releases, &alpha_1, false),
+            ReleaseCheckResult::UpToDate { .. }
+        ));
+
+        // Opt-in user (include_prerelease=true) receives the highest SemVer release.
+        match evaluate_releases(&releases, &alpha_1, true) {
+            ReleaseCheckResult::UpdateAvailable(rel) => {
+                assert_eq!(rel.tag_name, "v2.0.0-canary.20261225");
+                assert!(AvailableUpdate::from_release(rel, "aarch64").prerelease);
+            }
+            other => panic!("expected v2.0.0-canary.20261225, got {other:?}"),
+        }
+
+        // Once stable v1.0.0 is published, both 0.6.0 and 1.0.0-alpha.1 on stable channel upgrade to it.
+        releases.push(mk_release("v1.0.0", "Schim v1.0.0", false, false, "GA"));
+        match evaluate_releases(&releases, &stable_060, false) {
+            ReleaseCheckResult::UpdateAvailable(rel) => assert_eq!(rel.tag_name, "v1.0.0"),
+            other => panic!("expected stable v1.0.0 for 0.6.0, got {other:?}"),
+        }
+        match evaluate_releases(&releases, &alpha_1, false) {
+            ReleaseCheckResult::UpdateAvailable(rel) => assert_eq!(rel.tag_name, "v1.0.0"),
+            other => panic!("expected stable v1.0.0 for 1.0.0-alpha.1, got {other:?}"),
+        }
+
+        // When only prereleases exist, stable channel reports UpToDate { latest: None }.
+        let prerelease_only = vec![
+            mk_release("v1.0.0-alpha.1", "v1.0.0-alpha.1", false, true, "alpha"),
+            mk_release("v1.0.0-beta.1", "v1.0.0-beta.1", false, false, "beta"),
+        ];
+        assert_eq!(
+            evaluate_releases(&prerelease_only, &stable_060, false),
+            ReleaseCheckResult::UpToDate { latest: None }
+        );
+    }
+
+    #[test]
+    fn sha256sums_handles_prerelease_artifact_names() {
+        let sums = "\
+1111111111111111111111111111111111111111111111111111111111111111  Schim-1.0.0-alpha.1-macos-universal.dmg
+2222222222222222222222222222222222222222222222222222222222222222  Schim-2.0.0-canary.20261225-macos-universal.dmg
+3333333333333333333333333333333333333333333333333333333333333333  Schim-1.0.0-preview.1-windows-x64-setup.exe
+";
+        assert_eq!(
+            parse_sha256sums(sums, "Schim-1.0.0-alpha.1-macos-universal.dmg").as_deref(),
+            Some("1111111111111111111111111111111111111111111111111111111111111111")
+        );
+        assert_eq!(
+            parse_sha256sums(sums, "Schim-2.0.0-canary.20261225-macos-universal.dmg").as_deref(),
+            Some("2222222222222222222222222222222222222222222222222222222222222222")
+        );
+        assert_eq!(
+            parse_sha256sums(sums, "Schim-1.0.0-preview.1-windows-x64-setup.exe").as_deref(),
+            Some("3333333333333333333333333333333333333333333333333333333333333333")
+        );
     }
 }
