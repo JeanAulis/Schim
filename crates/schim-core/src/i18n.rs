@@ -545,6 +545,7 @@ catalog! {
     scroll_hud_nomatch => { zh: "滚动过快，请慢一点", en: "Too fast — scroll slower" },
     scroll_hud_save => { zh: "保存", en: "Save" },
     scroll_hud_save_as => { zh: "另存为…", en: "Save As…" },
+    scroll_hud_pin => { zh: "钉住", en: "Pin" },
     scroll_hud_copy => { zh: "复制", en: "Copy" },
     scroll_hud_cancel => { zh: "取消", en: "Cancel" },
 
