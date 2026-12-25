@@ -42,6 +42,7 @@ pub fn label(scene: &mut Scene, te: &mut TextEngine, s: f32, r: RectF, text: &st
 
 #[derive(Default)]
 pub struct Overlay {
+    crop: Option<schim_core::PhysicalRect>,
     pub recognizing: bool,
     status: &'static str,
     cancel: Arc<AtomicBool>,
@@ -61,8 +62,21 @@ impl Overlay {
     pub fn begin(&mut self, doc: &mut SchimDocument) {
         doc.translation.clear();
         *self = Self::default();
+        self.crop = Some(doc.crop_rect);
         self.recognizing = true;
         self.status = "识别中…";
+    }
+    pub fn invalidate(
+        &mut self,
+        doc: &mut SchimDocument,
+        pending: &mut crate::ocr_job::OcrPending,
+        dismiss: bool,
+    ) {
+        if dismiss || self.crop.is_some_and(|crop| crop != doc.crop_rect) {
+            *self = Self::default();
+            doc.translation.clear();
+            pending.cancel();
+        }
     }
     pub fn fail(&mut self) {
         self.recognizing = false;
@@ -405,5 +419,31 @@ impl Preferences {
             _ => {}
         }
         self.message = "";
+    }
+}
+
+#[test]
+fn dismissal_and_crop_history_cancel_translation() {
+    use schim_core::{PhysicalRect, RgbaFrame};
+    let mut doc = SchimDocument::new(
+        1,
+        Arc::new(RgbaFrame::new(8, 8, 1., vec![0; 256]).unwrap()),
+        PhysicalRect::new(0, 0, 8, 8),
+    );
+    let mut overlay = Overlay::default();
+    let mut pending = crate::ocr_job::OcrPending::default();
+    for action in 0..3 {
+        overlay.begin(&mut doc);
+        pending.begin();
+        let cancel = overlay.cancel.clone();
+        overlay.invalidate(&mut doc, &mut pending, false);
+        assert!(pending.is_waiting());
+        match action {
+            0 => doc.set_crop_rect_recorded(PhysicalRect::new(1, 1, 4, 4)),
+            1 => assert!(doc.undo()),
+            _ => assert!(doc.redo()),
+        }
+        overlay.invalidate(&mut doc, &mut pending, action == 0);
+        assert!(!pending.is_waiting() && cancel.load(Ordering::Relaxed) && !overlay.recognizing);
     }
 }

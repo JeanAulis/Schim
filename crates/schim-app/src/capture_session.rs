@@ -1056,6 +1056,8 @@ impl CaptureSession {
             return SessionAction::Redraw;
         }
         if self.selection_confirmed {
+            self.tr
+                .invalidate(&mut self.doc, &mut self.ocr_pending, true);
             self.selection_confirmed = false;
             self.selection_rect = None;
             self.doc.selected_node = None;
@@ -1534,14 +1536,14 @@ impl CaptureSession {
     fn sync_crop_rect(&mut self, rect: RectF) {
         let phys = PhysicalRect::from_logical_rect_f(rect, self.monitor.scale_factor)
             .clamp_to_bounds(self.base_frame.width, self.base_frame.height);
-        if self.doc.crop_rect != phys {
-            self.tr = Default::default();
-            self.doc.translation.clear();
-        }
         self.doc.crop_rect = phys;
+        self.tr
+            .invalidate(&mut self.doc, &mut self.ocr_pending, false);
     }
 
     fn sync_selection_from_doc(&mut self) {
+        self.tr
+            .invalidate(&mut self.doc, &mut self.ocr_pending, false);
         self.selection_rect = Some(self.doc.crop_logical_rect());
     }
 
