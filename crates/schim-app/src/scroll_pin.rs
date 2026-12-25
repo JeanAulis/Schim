@@ -220,6 +220,8 @@ impl ScrollPin {
         }
         let (a, b, layer) = self.tile.as_ref().unwrap();
         let [dx, dy] = self.view.origin([size.width, size.height], dims);
+        let dw = (w * z).round().max(1.);
+        let dh = (h * z).round().max(1.);
         let draw = BaseDraw {
             layer,
             src: RectF::new(
@@ -228,14 +230,14 @@ impl ScrollPin {
                 w as f32,
                 h as f32,
             ),
-            dest: RectF::new(dx as f32, dy as f32, (w * z) as f32, (h * z) as f32),
+            dest: RectF::new(dx as f32, dy as f32, dw as f32, dh as f32),
         };
         // The scene overlays the image. Leave the image rectangle clear.
         use schim_render::kurbo::{Affine, Rect, Shape, Stroke};
         let mut scene = Scene::new();
         let outer = Rect::new(0., 0., size.width as f64, size.height as f64);
         let mut bars = outer.to_path(0.1);
-        bars.extend(Rect::new(dx, dy, dx + w * z, dy + h * z).to_path(0.1));
+        bars.extend(Rect::new(dx, dy, dx + dw, dy + dh).to_path(0.1));
         scene.fill(
             peniko::Fill::EvenOdd,
             Affine::IDENTITY,
@@ -324,6 +326,7 @@ impl ScrollPin {
                 for i in 0..2 {
                     self.view.offset[i] += (old[i] - next[i]) / self.view.zoom;
                 }
+                self.view.constrain(size, dims);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {

@@ -341,7 +341,13 @@ impl ScrollStitcher {
         }
         let stride = self.width as usize * 4;
         let start = x as usize * 4;
+        let bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(CoreError::InvalidDimensions { width, height })?;
         let mut data = Vec::new();
+        data.try_reserve_exact(bytes)
+            .map_err(|_| CoreError::InvalidDimensions { width, height })?;
         self.visit_rows(y, y + height, |_, rows| {
             for row in rows.chunks_exact(stride) {
                 data.extend_from_slice(&row[start..start + width as usize * 4]);

@@ -2359,6 +2359,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                             Err(e) => {
                                 if sc.is_frozen() {
                                     self.scroll_capture = None;
+                                    self.release_gpu_memory_if_idle();
                                 }
                                 self.show_save_status(e, true);
                             }
