@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyMode {
-    #[default]
-    System,
     Direct,
     Custom,
+    #[default]
+    #[serde(other)]
+    System,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,7 +20,7 @@ pub struct NetworkProxy {
 }
 
 fn read_address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let value = String::deserialize(d)?;
+    let value = String::deserialize(d)?.trim().to_owned();
     // Keep invalid manual edits fail-closed without logging or re-saving secrets.
     Ok(if valid_address(&value) {
         value

@@ -224,7 +224,6 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消");
     }
-    cmd.arg("-q");
     let policy = schim_pal::network::proxy();
     schim_pal::network::configure_curl(&mut cmd, &policy).map_err(|_| NET)?;
     if policy.mode != schim_core::network::ProxyMode::Direct

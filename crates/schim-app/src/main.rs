@@ -207,6 +207,7 @@ impl CaptureOutput {
 
 #[derive(Debug)]
 enum AppUserEvent {
+    ProxyDialogFinished,
     Action(SystemAction, Instant),
     Preview(u64, Instant, schim_pal::CapturePreview),
     Captured(u64, Instant, Result<CaptureSnapshot, PalError>),
@@ -419,6 +420,334 @@ struct SchimApp {
 }
 
 impl SchimApp {
+    fn handle_settings_outcome(&mut self, event_loop: &ActiveEventLoop, outcome: SettingsOutcome) {
+        match outcome {
+            SettingsOutcome::None => {}
+            SettingsOutcome::Redraw => {
+                if let Some(sw) = &self.settings_win {
+                    sw.window.request_redraw();
+                }
+            }
+            SettingsOutcome::ConfigUpdated(..) | SettingsOutcome::UndoRequested => {
+                let (new_cfg, change) = if let SettingsOutcome::ConfigUpdated(cfg, change) = outcome
+                {
+                    if matches!(change, ConfigChange::ResetPage(_) | ConfigChange::ResetAll) {
+                        self.reset_snapshot = Some(ResetSnapshot {
+                            page: if let ConfigChange::ResetPage(page) = change {
+                                Some(page)
+                            } else {
+                                None
+                            },
+                            expires: Instant::now() + Duration::from_secs(3600),
+                            config: Some(Box::new(self.config.clone())),
+                        });
+                    }
+                    (cfg, change)
+                } else {
+                    let Some(snapshot) = &mut self.reset_snapshot else {
+                        return;
+                    };
+                    if Instant::now() >= snapshot.expires {
+                        return;
+                    }
+                    let Some(old) = snapshot.config.take() else {
+                        return;
+                    };
+                    let restored = if let Some(page) = snapshot.page {
+                        let mut current = self.config.clone();
+                        current.restore_page(page, *old);
+                        current
+                    } else {
+                        *old
+                    };
+                    self.reset_snapshot = None;
+                    (restored, ConfigChange::Undo)
+                };
+                let logging_changed = new_cfg.logging != self.config.logging;
+                let lang_changed = new_cfg.language != self.config.language;
+                let channel_changed =
+                    new_cfg.include_prereleases != self.config.include_prereleases;
+                let (conflicts, saved) = self.apply_config(new_cfg, change);
+                if saved.is_ok() && matches!(change, ConfigChange::Edit) {
+                    tracing::info!("settings updated and saved to config.toml");
+                }
+                if let Some(sw) = &mut self.settings_win {
+                    if lang_changed {
+                        sw.refresh_title();
+                        sw.set_status(i18n::t().settings_status_pref_saved.to_string(), false);
+                    }
+                    if matches!(change, ConfigChange::ResetAll | ConfigChange::ResetPage(_)) {
+                        let t = i18n::t();
+                        let status = if self.config.needs_restart_since(&self.boot_config) {
+                            t.settings_status_pref_restart
+                        } else if matches!(change, ConfigChange::ResetAll) {
+                            t.settings_status_reset_all
+                        } else {
+                            t.settings_status_reset
+                        };
+                        sw.set_status(status.to_string(), false);
+                    }
+                    if matches!(change, ConfigChange::Undo) {
+                        sw.sync_from_app(
+                            self.config.clone(),
+                            conflicts.clone(),
+                            i18n::t().undo_done.to_string(),
+                            false,
+                        );
+                    }
+                    if logging_changed {
+                        sw.refresh_usage();
+                    }
+                    sw.show_save_result(saved);
+                    sw.set_os_conflicts(conflicts);
+                    sw.refresh_logs_if_needed();
+                    sw.window.request_redraw();
+                }
+                if channel_changed && !self.update_status.is_busy() {
+                    self.start_update_check(false, None);
+                }
+            }
+            SettingsOutcome::ChooseDirectoryRequested(target) => {
+                let initial = self.target_dir_ref(target).to_path_buf();
+                if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
+                    if target == DirectoryTarget::AutoSaveDir
+                        && let Err(err) = schim_core::validate_writable_directory(&chosen)
+                    {
+                        tracing::warn!(
+                            dir = %chosen.display(),
+                            error = %err,
+                            "rejected unwritable auto-save directory"
+                        );
+                        if let Some(sw) = &mut self.settings_win {
+                            sw.set_status(
+                                i18n::fill(i18n::t().auto_save_dir_invalid, &[&err]),
+                                true,
+                            );
+                        }
+                        return;
+                    }
+                    self.set_target_dir(target, chosen.clone());
+                    let (conflicts, saved) =
+                        self.apply_config(self.config.clone(), ConfigChange::Edit);
+                    let msg = if target == DirectoryTarget::AutoSaveDir
+                        && schim_core::paths_refer_to_same_dir(&chosen, &self.config.save_directory)
+                    {
+                        i18n::fill(
+                            i18n::t().auto_save_dir_same_as_save,
+                            &[&pretty_display_path(&chosen)],
+                        )
+                    } else {
+                        i18n::fill(
+                            i18n::t().settings_status_dir_updated,
+                            &[&pretty_display_path(&chosen)],
+                        )
+                    };
+                    tracing::info!(dir = %chosen.display(), "updated directory setting");
+                    if let Some(sw) = &mut self.settings_win {
+                        sw.sync_from_app(self.config.clone(), conflicts, msg, false);
+                        sw.show_save_result(saved);
+                    }
+                }
+            }
+            SettingsOutcome::OpenDirectoryRequested(target) => {
+                let dir = self.target_dir_ref(target).to_path_buf();
+                if let Err(err) = fs::create_dir_all(&dir) {
+                    tracing::warn!(dir = %dir.display(), error = %err, "failed to open directory");
+                    if let Some(sw) = &mut self.settings_win {
+                        let msg = if target == DirectoryTarget::AutoSaveDir {
+                            i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err])
+                        } else {
+                            i18n::fill(
+                                i18n::t().settings_status_open_dir_failed,
+                                &[&pretty_display_path(&dir), &err],
+                            )
+                        };
+                        sw.set_status(msg, true);
+                    }
+                } else {
+                    open_file_in_default_app(&dir);
+                }
+            }
+            SettingsOutcome::OpenLogFileRequested => {
+                let log_path = logging::log_file_path();
+                if let Some(parent) = log_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                if log_path.exists() {
+                    open_file_in_default_app(&log_path);
+                } else if let Some(parent) = log_path.parent() {
+                    open_file_in_default_app(parent);
+                }
+            }
+            SettingsOutcome::CopyLogsRequested => {
+                let text = if let Some(sw) = &self.settings_win {
+                    logging::format_entries_plain(sw.current_logs())
+                } else {
+                    logging::format_entries_plain(&logging::snapshot_entries())
+                };
+                let _ = default_clipboard().copy_text(&text);
+                if let Some(sw) = &mut self.settings_win {
+                    sw.set_status(i18n::t().settings_status_logs_copied.to_string(), false);
+                }
+            }
+            SettingsOutcome::BackupRequested => {
+                if let Some(dir) = choose_directory_dialog(None) {
+                    let result = self.config.backup(&dir);
+                    if let Some(sw) = &mut self.settings_win {
+                        let t = i18n::t();
+                        match result {
+                            Ok(path) => sw.set_status(
+                                i18n::fill(t.backup_ok, &[&path.display().to_string()]),
+                                false,
+                            ),
+                            Err(e) => {
+                                sw.set_status(i18n::fill(t.backup_failed, &[&e.to_string()]), true)
+                            }
+                        }
+                    }
+                }
+            }
+            SettingsOutcome::ClearLogsRequested => {
+                let success = logging::clear();
+                if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_usage();
+                    sw.refresh_logs_if_needed();
+                    let msg = if success {
+                        i18n::t().settings_status_logs_cleared
+                    } else {
+                        i18n::t().settings_status_logs_failed
+                    };
+                    sw.set_status(msg.to_string(), !success);
+                }
+            }
+            SettingsOutcome::CleanAutoSavesRequested(scope, updated_config) => {
+                let config_apply =
+                    updated_config.map(|new_cfg| self.apply_config(new_cfg, ConfigChange::Edit));
+                let res = schim_core::execute_cleanup(
+                    &self.config.auto_save.directory,
+                    scope,
+                    std::time::SystemTime::now(),
+                );
+                self.last_auto_save_cleanup = Some(Instant::now());
+                if let Some(sw) = &mut self.settings_win {
+                    sw.refresh_auto_save_summary();
+                    let t = i18n::t();
+                    match res {
+                        Ok(report) if report.failed_files == 0 => {
+                            tracing::info!(
+                                deleted = report.deleted_files,
+                                freed = report.freed_bytes,
+                                "cleaned auto-saved screenshots"
+                            );
+                            let freed = schim_core::format_bytes(report.freed_bytes);
+                            sw.set_status(
+                                i18n::fill(
+                                    t.auto_save_status_cleaned,
+                                    &[&report.deleted_files, &freed],
+                                ),
+                                false,
+                            );
+                        }
+                        Ok(report) => {
+                            tracing::warn!(
+                                deleted = report.deleted_files,
+                                freed = report.freed_bytes,
+                                failed = report.failed_files,
+                                "partially cleaned auto-saved screenshots"
+                            );
+                            let freed = schim_core::format_bytes(report.freed_bytes);
+                            sw.set_status(
+                                i18n::fill(
+                                    t.auto_save_status_cleaned_partial,
+                                    &[&report.deleted_files, &freed, &report.failed_files],
+                                ),
+                                true,
+                            );
+                        }
+                        Err(err) => {
+                            tracing::error!(error = %err, "auto-save cleanup failed");
+                            sw.set_status(
+                                i18n::fill(t.auto_save_status_scan_failed, &[&err]),
+                                true,
+                            );
+                        }
+                    }
+                    if let Some((conflicts, saved)) = config_apply {
+                        sw.show_save_result(saved);
+                        sw.set_os_conflicts(conflicts);
+                    }
+                }
+            }
+            SettingsOutcome::ReloadRequested => {
+                self.reload_config_from_disk();
+            }
+            SettingsOutcome::OpenConfigRequested => {
+                self.config.save_best_effort();
+                open_file_in_default_app(&AppConfig::config_path());
+                if let Some(sw) = &self.settings_win {
+                    sw.window.request_redraw();
+                }
+            }
+            SettingsOutcome::CheckForUpdatesRequested => {
+                self.start_update_check(false, None);
+            }
+            SettingsOutcome::InstallUpdateRequested => {
+                self.start_update_install();
+            }
+            SettingsOutcome::CancelUpdateRequested => {
+                self.cancel_update_install();
+            }
+            SettingsOutcome::OpenFeedbackRequested => {
+                if !open_url_in_browser(schim_core::GITHUB_FEEDBACK_URL)
+                    && let Some(sw) = &mut self.settings_win
+                {
+                    sw.set_status(i18n::t().settings_status_feedback_failed.to_string(), true);
+                }
+            }
+            SettingsOutcome::OpenReleasePageRequested => {
+                let url = self
+                    .update_status
+                    .release_url()
+                    .unwrap_or(GITHUB_RELEASES_PAGE_URL);
+                open_url_in_browser(url);
+            }
+            SettingsOutcome::OpenWhatsNewRequested => {
+                self.open_or_focus_whats_new_window(event_loop);
+            }
+            SettingsOutcome::InstallComponentRequested(idx) => {
+                if let Some(id) = self.components.id_at(idx) {
+                    let proxy = self.proxy.clone();
+                    let res = self.components.start_user_confirmed_install(id, move |ev| {
+                        let _ = proxy.send_event(AppUserEvent::Component(Box::new(ev)));
+                    });
+                    if let Some(sw) = &mut self.settings_win {
+                        if let Err(err) = res {
+                            let name = self.components.display_name(id).unwrap_or(id);
+                            sw.set_status(
+                                i18n::fill(i18n::t().comp_status_msg_failed, &[&name, &err]),
+                                true,
+                            );
+                        } else {
+                            sw.window.request_redraw();
+                        }
+                    }
+                }
+            }
+            SettingsOutcome::CancelComponentRequested(idx) => {
+                if let Some(id) = self.components.id_at(idx) {
+                    self.components.cancel_install(id);
+                }
+            }
+            SettingsOutcome::RestartAppRequested => {
+                self.begin_shutdown(Shutdown::Restart, event_loop);
+            }
+            SettingsOutcome::CloseWindow => {
+                self.settings_win = None;
+                self.release_gpu_memory_if_idle();
+            }
+        }
+    }
+
     fn new(
         config: AppConfig,
         proxy: EventLoopProxy<AppUserEvent>,
@@ -1522,6 +1851,7 @@ impl SchimApp {
             }
         };
         match SettingsWindow::create(
+            self.proxy.clone(),
             event_loop,
             &gpu,
             self.config.clone(),
@@ -2054,6 +2384,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     pin.doc.base_frame = store;
                 }
             }
+            AppUserEvent::ProxyDialogFinished => {
+                if let Some(sw) = &mut self.settings_win {
+                    let outcome = sw.poll_proxy_dialog();
+                    self.handle_settings_outcome(event_loop, outcome);
+                }
+            }
             AppUserEvent::OcrDone(done) => self.on_ocr_done(*done),
             AppUserEvent::Update(ev) => self.on_update_event(event_loop, *ev),
             AppUserEvent::Component(ev) => {
@@ -2515,335 +2851,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             } else {
                 SettingsOutcome::None
             };
-            match outcome {
-                SettingsOutcome::None => {}
-                SettingsOutcome::Redraw => {
-                    if let Some(sw) = &self.settings_win {
-                        sw.window.request_redraw();
-                    }
-                }
-                SettingsOutcome::ConfigUpdated(..) | SettingsOutcome::UndoRequested => {
-                    let (new_cfg, change) = if let SettingsOutcome::ConfigUpdated(cfg, change) =
-                        outcome
-                    {
-                        if matches!(change, ConfigChange::ResetPage(_) | ConfigChange::ResetAll) {
-                            self.reset_snapshot = Some(ResetSnapshot {
-                                page: if let ConfigChange::ResetPage(page) = change {
-                                    Some(page)
-                                } else {
-                                    None
-                                },
-                                expires: Instant::now() + Duration::from_secs(3600),
-                                config: Some(Box::new(self.config.clone())),
-                            });
-                        }
-                        (cfg, change)
-                    } else {
-                        let Some(snapshot) = &mut self.reset_snapshot else {
-                            return;
-                        };
-                        if Instant::now() >= snapshot.expires {
-                            return;
-                        }
-                        let Some(old) = snapshot.config.take() else {
-                            return;
-                        };
-                        let restored = if let Some(page) = snapshot.page {
-                            let mut current = self.config.clone();
-                            current.restore_page(page, *old);
-                            current
-                        } else {
-                            *old
-                        };
-                        self.reset_snapshot = None;
-                        (restored, ConfigChange::Undo)
-                    };
-                    let logging_changed = new_cfg.logging != self.config.logging;
-                    let lang_changed = new_cfg.language != self.config.language;
-                    let channel_changed =
-                        new_cfg.include_prereleases != self.config.include_prereleases;
-                    let (conflicts, saved) = self.apply_config(new_cfg, change);
-                    if saved.is_ok() && matches!(change, ConfigChange::Edit) {
-                        tracing::info!("settings updated and saved to config.toml");
-                    }
-                    if let Some(sw) = &mut self.settings_win {
-                        if lang_changed {
-                            sw.refresh_title();
-                            sw.set_status(i18n::t().settings_status_pref_saved.to_string(), false);
-                        }
-                        if matches!(change, ConfigChange::ResetAll | ConfigChange::ResetPage(_)) {
-                            let t = i18n::t();
-                            let status = if self.config.needs_restart_since(&self.boot_config) {
-                                t.settings_status_pref_restart
-                            } else if matches!(change, ConfigChange::ResetAll) {
-                                t.settings_status_reset_all
-                            } else {
-                                t.settings_status_reset
-                            };
-                            sw.set_status(status.to_string(), false);
-                        }
-                        if matches!(change, ConfigChange::Undo) {
-                            sw.sync_from_app(
-                                self.config.clone(),
-                                conflicts.clone(),
-                                i18n::t().undo_done.to_string(),
-                                false,
-                            );
-                        }
-                        if logging_changed {
-                            sw.refresh_usage();
-                        }
-                        sw.show_save_result(saved);
-                        sw.set_os_conflicts(conflicts);
-                        sw.refresh_logs_if_needed();
-                        sw.window.request_redraw();
-                    }
-                    if channel_changed && !self.update_status.is_busy() {
-                        self.start_update_check(false, None);
-                    }
-                }
-                SettingsOutcome::ChooseDirectoryRequested(target) => {
-                    let initial = self.target_dir_ref(target).to_path_buf();
-                    if let Some(chosen) = choose_directory_dialog(Some(&initial)) {
-                        if target == DirectoryTarget::AutoSaveDir
-                            && let Err(err) = schim_core::validate_writable_directory(&chosen)
-                        {
-                            tracing::warn!(
-                                dir = %chosen.display(),
-                                error = %err,
-                                "rejected unwritable auto-save directory"
-                            );
-                            if let Some(sw) = &mut self.settings_win {
-                                sw.set_status(
-                                    i18n::fill(i18n::t().auto_save_dir_invalid, &[&err]),
-                                    true,
-                                );
-                            }
-                            return;
-                        }
-                        self.set_target_dir(target, chosen.clone());
-                        let (conflicts, saved) =
-                            self.apply_config(self.config.clone(), ConfigChange::Edit);
-                        let msg = if target == DirectoryTarget::AutoSaveDir
-                            && schim_core::paths_refer_to_same_dir(
-                                &chosen,
-                                &self.config.save_directory,
-                            ) {
-                            i18n::fill(
-                                i18n::t().auto_save_dir_same_as_save,
-                                &[&pretty_display_path(&chosen)],
-                            )
-                        } else {
-                            i18n::fill(
-                                i18n::t().settings_status_dir_updated,
-                                &[&pretty_display_path(&chosen)],
-                            )
-                        };
-                        tracing::info!(dir = %chosen.display(), "updated directory setting");
-                        if let Some(sw) = &mut self.settings_win {
-                            sw.sync_from_app(self.config.clone(), conflicts, msg, false);
-                            sw.show_save_result(saved);
-                        }
-                    }
-                }
-                SettingsOutcome::OpenDirectoryRequested(target) => {
-                    let dir = self.target_dir_ref(target).to_path_buf();
-                    if let Err(err) = fs::create_dir_all(&dir) {
-                        tracing::warn!(dir = %dir.display(), error = %err, "failed to open directory");
-                        if let Some(sw) = &mut self.settings_win {
-                            let msg = if target == DirectoryTarget::AutoSaveDir {
-                                i18n::fill(i18n::t().auto_save_status_scan_failed, &[&err])
-                            } else {
-                                i18n::fill(
-                                    i18n::t().settings_status_open_dir_failed,
-                                    &[&pretty_display_path(&dir), &err],
-                                )
-                            };
-                            sw.set_status(msg, true);
-                        }
-                    } else {
-                        open_file_in_default_app(&dir);
-                    }
-                }
-                SettingsOutcome::OpenLogFileRequested => {
-                    let log_path = logging::log_file_path();
-                    if let Some(parent) = log_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if log_path.exists() {
-                        open_file_in_default_app(&log_path);
-                    } else if let Some(parent) = log_path.parent() {
-                        open_file_in_default_app(parent);
-                    }
-                }
-                SettingsOutcome::CopyLogsRequested => {
-                    let text = if let Some(sw) = &self.settings_win {
-                        logging::format_entries_plain(sw.current_logs())
-                    } else {
-                        logging::format_entries_plain(&logging::snapshot_entries())
-                    };
-                    let _ = default_clipboard().copy_text(&text);
-                    if let Some(sw) = &mut self.settings_win {
-                        sw.set_status(i18n::t().settings_status_logs_copied.to_string(), false);
-                    }
-                }
-                SettingsOutcome::BackupRequested => {
-                    if let Some(dir) = choose_directory_dialog(None) {
-                        let result = self.config.backup(&dir);
-                        if let Some(sw) = &mut self.settings_win {
-                            let t = i18n::t();
-                            match result {
-                                Ok(path) => sw.set_status(
-                                    i18n::fill(t.backup_ok, &[&path.display().to_string()]),
-                                    false,
-                                ),
-                                Err(e) => sw.set_status(
-                                    i18n::fill(t.backup_failed, &[&e.to_string()]),
-                                    true,
-                                ),
-                            }
-                        }
-                    }
-                }
-                SettingsOutcome::ClearLogsRequested => {
-                    let success = logging::clear();
-                    if let Some(sw) = &mut self.settings_win {
-                        sw.refresh_usage();
-                        sw.refresh_logs_if_needed();
-                        let msg = if success {
-                            i18n::t().settings_status_logs_cleared
-                        } else {
-                            i18n::t().settings_status_logs_failed
-                        };
-                        sw.set_status(msg.to_string(), !success);
-                    }
-                }
-                SettingsOutcome::CleanAutoSavesRequested(scope, updated_config) => {
-                    let config_apply = updated_config
-                        .map(|new_cfg| self.apply_config(new_cfg, ConfigChange::Edit));
-                    let res = schim_core::execute_cleanup(
-                        &self.config.auto_save.directory,
-                        scope,
-                        std::time::SystemTime::now(),
-                    );
-                    self.last_auto_save_cleanup = Some(Instant::now());
-                    if let Some(sw) = &mut self.settings_win {
-                        sw.refresh_auto_save_summary();
-                        let t = i18n::t();
-                        match res {
-                            Ok(report) if report.failed_files == 0 => {
-                                tracing::info!(
-                                    deleted = report.deleted_files,
-                                    freed = report.freed_bytes,
-                                    "cleaned auto-saved screenshots"
-                                );
-                                let freed = schim_core::format_bytes(report.freed_bytes);
-                                sw.set_status(
-                                    i18n::fill(
-                                        t.auto_save_status_cleaned,
-                                        &[&report.deleted_files, &freed],
-                                    ),
-                                    false,
-                                );
-                            }
-                            Ok(report) => {
-                                tracing::warn!(
-                                    deleted = report.deleted_files,
-                                    freed = report.freed_bytes,
-                                    failed = report.failed_files,
-                                    "partially cleaned auto-saved screenshots"
-                                );
-                                let freed = schim_core::format_bytes(report.freed_bytes);
-                                sw.set_status(
-                                    i18n::fill(
-                                        t.auto_save_status_cleaned_partial,
-                                        &[&report.deleted_files, &freed, &report.failed_files],
-                                    ),
-                                    true,
-                                );
-                            }
-                            Err(err) => {
-                                tracing::error!(error = %err, "auto-save cleanup failed");
-                                sw.set_status(
-                                    i18n::fill(t.auto_save_status_scan_failed, &[&err]),
-                                    true,
-                                );
-                            }
-                        }
-                        if let Some((conflicts, saved)) = config_apply {
-                            sw.show_save_result(saved);
-                            sw.set_os_conflicts(conflicts);
-                        }
-                    }
-                }
-                SettingsOutcome::ReloadRequested => {
-                    self.reload_config_from_disk();
-                }
-                SettingsOutcome::OpenConfigRequested => {
-                    self.config.save_best_effort();
-                    open_file_in_default_app(&AppConfig::config_path());
-                    if let Some(sw) = &self.settings_win {
-                        sw.window.request_redraw();
-                    }
-                }
-                SettingsOutcome::CheckForUpdatesRequested => {
-                    self.start_update_check(false, None);
-                }
-                SettingsOutcome::InstallUpdateRequested => {
-                    self.start_update_install();
-                }
-                SettingsOutcome::CancelUpdateRequested => {
-                    self.cancel_update_install();
-                }
-                SettingsOutcome::OpenFeedbackRequested => {
-                    if !open_url_in_browser(schim_core::GITHUB_FEEDBACK_URL)
-                        && let Some(sw) = &mut self.settings_win
-                    {
-                        sw.set_status(i18n::t().settings_status_feedback_failed.to_string(), true);
-                    }
-                }
-                SettingsOutcome::OpenReleasePageRequested => {
-                    let url = self
-                        .update_status
-                        .release_url()
-                        .unwrap_or(GITHUB_RELEASES_PAGE_URL);
-                    open_url_in_browser(url);
-                }
-                SettingsOutcome::OpenWhatsNewRequested => {
-                    self.open_or_focus_whats_new_window(event_loop);
-                }
-                SettingsOutcome::InstallComponentRequested(idx) => {
-                    if let Some(id) = self.components.id_at(idx) {
-                        let proxy = self.proxy.clone();
-                        let res = self.components.start_user_confirmed_install(id, move |ev| {
-                            let _ = proxy.send_event(AppUserEvent::Component(Box::new(ev)));
-                        });
-                        if let Some(sw) = &mut self.settings_win {
-                            if let Err(err) = res {
-                                let name = self.components.display_name(id).unwrap_or(id);
-                                sw.set_status(
-                                    i18n::fill(i18n::t().comp_status_msg_failed, &[&name, &err]),
-                                    true,
-                                );
-                            } else {
-                                sw.window.request_redraw();
-                            }
-                        }
-                    }
-                }
-                SettingsOutcome::CancelComponentRequested(idx) => {
-                    if let Some(id) = self.components.id_at(idx) {
-                        self.components.cancel_install(id);
-                    }
-                }
-                SettingsOutcome::RestartAppRequested => {
-                    self.begin_shutdown(Shutdown::Restart, event_loop);
-                }
-                SettingsOutcome::CloseWindow => {
-                    self.settings_win = None;
-                    self.release_gpu_memory_if_idle();
-                }
-            }
+            self.handle_settings_outcome(event_loop, outcome);
             return;
         }
 
