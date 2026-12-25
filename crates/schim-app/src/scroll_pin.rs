@@ -2,7 +2,12 @@
 use schim_core::{LogicalRect, RectF, ScrollStitcher};
 use schim_pal::platform::place_and_configure_pin_window;
 use schim_render::{BaseDraw, BaseLayer, GpuContext, Scene, WindowSurface, peniko};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
     event::{MouseButton, MouseScrollDelta, WindowEvent},
@@ -62,6 +67,42 @@ impl Gesture {
         self.dragging.set(false);
     }
 }
+#[derive(Default)]
+struct Retry {
+    deadline: Option<Instant>,
+    attempts: u8,
+    occluded: bool,
+}
+
+impl Retry {
+    fn set_occluded(&mut self, occluded: bool) {
+        *self = Self {
+            occluded,
+            ..Default::default()
+        };
+    }
+
+    fn after_frame(&mut self, presented: bool, now: Instant) {
+        if presented {
+            self.attempts = 0;
+            self.deadline = None;
+        } else if !self.occluded && self.deadline.is_none() && self.attempts < 8 {
+            self.deadline = Some(now + Duration::from_millis(16 << self.attempts.min(5)));
+            self.attempts += 1;
+        }
+    }
+
+    fn poll_retry(&mut self, now: Instant, redraw: impl FnOnce()) -> Option<Instant> {
+        let at = self.deadline?;
+        if now < at {
+            return Some(at);
+        }
+        self.deadline = None;
+        redraw();
+        None
+    }
+}
+
 pub struct ScrollPin {
     pub window: Arc<Window>,
     surface: WindowSurface<'static>,
@@ -69,7 +110,7 @@ pub struct ScrollPin {
     tile: Option<(u32, u32, BaseLayer)>,
     view: View,
     gesture: Gesture,
-    retry: Option<std::time::Instant>,
+    retry: Retry,
 }
 impl ScrollPin {
     pub fn create(
@@ -119,7 +160,7 @@ impl ScrollPin {
                 ..Default::default()
             },
             gesture: Gesture::default(),
-            retry: None,
+            retry: Retry::default(),
         };
         #[cfg(windows)]
         schim_pal::platform::watch_pan(&*pin.window, pin.gesture.dragging.clone())
@@ -129,15 +170,10 @@ impl ScrollPin {
         Ok(pin)
     }
 
-    pub fn poll_retry(&mut self, now: std::time::Instant) -> Option<std::time::Instant> {
-        let at = self.retry?;
-        if at > now {
-            return Some(at);
-        }
-        self.retry = None;
-        self.window.request_redraw();
-        None
+    pub fn poll_retry(&mut self, now: Instant) -> Option<Instant> {
+        self.retry.poll_retry(now, || self.window.request_redraw())
     }
+
     fn render(&mut self, gpu: &GpuContext) -> Result<(), String> {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -223,8 +259,7 @@ impl ScrollPin {
                 None,
             )
             .map_err(|e| e.to_string())?;
-        self.retry =
-            (!presented).then(|| std::time::Instant::now() + std::time::Duration::from_millis(100));
+        self.retry.after_frame(presented, Instant::now());
         Ok(())
     }
 
@@ -233,8 +268,14 @@ impl ScrollPin {
         let size = [size.width, size.height];
         let dims = [self.image.width(), self.image.total_height()];
         match event {
-            WindowEvent::Occluded(false) => {}
+            WindowEvent::Occluded(hidden) => {
+                self.retry.set_occluded(hidden);
+                if hidden {
+                    return false;
+                }
+            }
             WindowEvent::CloseRequested => return true,
+            WindowEvent::RedrawRequested if self.retry.occluded => return false,
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.render(gpu) {
                     tracing::warn!("scroll pin: {e}");
@@ -362,4 +403,41 @@ fn center_zoom_clips_stale_pan_first() {
     };
     view.zoom_center(2., [100; 2], [200; 2]);
     assert_eq!(view.offset, [25., 125.]);
+}
+
+#[test]
+fn skipped_frames_stop_after_eight_retries_until_success() {
+    let mut r = Retry::default();
+    let mut now = Instant::now();
+    let mut draws = 0;
+    for ms in [16, 32, 64, 128, 256, 512, 512, 512] {
+        r.after_frame(false, now);
+        let due = now + Duration::from_millis(ms);
+        assert_eq!(r.poll_retry(now, || panic!()), Some(due));
+        now = due;
+        assert_eq!(r.poll_retry(now, || draws += 1), None);
+    }
+    assert_eq!(draws, 8);
+    r.after_frame(false, now);
+    assert_eq!(r.poll_retry(now, || panic!()), None);
+    r.after_frame(true, now);
+    r.after_frame(false, now);
+    assert_eq!(r.deadline, Some(now + Duration::from_millis(16)));
+}
+
+#[test]
+fn occlusion_cancels_pending_and_suppresses_late_retries() {
+    let mut r = Retry::default();
+    let now = Instant::now();
+    r.after_frame(false, now);
+    assert!(r.deadline.is_some());
+    r.set_occluded(true);
+    r.after_frame(false, now);
+    assert_eq!(
+        r.poll_retry(now + Duration::from_secs(1), || panic!()),
+        None
+    );
+    r.set_occluded(false);
+    r.after_frame(false, now);
+    assert_eq!(r.deadline, Some(now + Duration::from_millis(16)));
 }
