@@ -119,7 +119,7 @@ impl Overlay {
         }
         if self.choosing {
             self.choosing = false;
-            if i != self.lang {
+            if i != self.lang || !self.status.is_empty() {
                 self.lang = i;
                 doc.translation.clear();
                 self.send(self.blocks.clone(), window)
@@ -134,6 +134,10 @@ impl Overlay {
                 } else {
                     doc.translation.clear()
                 }
+            }
+            1 if !self.status.is_empty() => {
+                self.choosing = true;
+                self.hits.clear();
             }
             1 => self.compare = !self.compare,
             2 | 3 => {
@@ -203,12 +207,16 @@ impl Overlay {
                 "关闭 ×",
             ]
         } else {
-            vec![self.status, "关闭 ×"]
+            if self.rx.is_none() && !self.blocks.is_empty() {
+                vec![self.status, "目标语言", "关闭 ×"]
+            } else {
+                vec![self.status, "关闭 ×"]
+            }
         };
         let mut left = x;
         for (i, t) in items.iter().enumerate() {
-            let w = if !self.status.is_empty() && i == 0 {
-                402.
+            let w = if !self.choosing && !self.status.is_empty() && i == 0 {
+                if items.len() == 3 { 321. } else { 402. }
             } else {
                 78.
             };

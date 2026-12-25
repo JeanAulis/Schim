@@ -610,7 +610,14 @@ impl Default for ShortcutConfig {
         Self {
             global_capture: HotkeyBinding::new(primary_shift, ShortcutKey::Char('A')),
             global_ocr: HotkeyBinding::new(primary_shift, ShortcutKey::Char('O')),
-            global_translate: HotkeyBinding::new(primary_shift, ShortcutKey::Char('T')),
+            global_translate: HotkeyBinding::new(
+                ShortcutModifiers {
+                    alt: true,
+                    shift: true,
+                    ..ShortcutModifiers::NONE
+                },
+                ShortcutKey::Char('T'),
+            ),
             global_record: HotkeyBinding::new(primary_shift, ShortcutKey::Char('R')),
             global_unlock_pins: HotkeyBinding::new(primary_shift, ShortcutKey::Char('U')),
             global_toggle_cursor: HotkeyBinding::new(
