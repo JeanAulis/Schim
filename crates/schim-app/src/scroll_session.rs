@@ -172,6 +172,22 @@ enum ScrollCaptureSource {
 }
 
 impl ScrollCaptureSource {
+    fn pin<T>(
+        &mut self,
+        rows: u32,
+        stop: &AtomicBool,
+        create: impl FnOnce(Arc<ScrollStitcher>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if rows == 0 {
+            return Err("scroll capture has no rows yet".into());
+        }
+        let image = self.freeze(stop)?;
+        if image.total_height() == 0 {
+            return Err("scroll capture finished with no rows".into());
+        }
+        create(image)
+    }
+
     fn freeze(&mut self, stop_flag: &AtomicBool) -> Result<Arc<ScrollStitcher>, String> {
         match self {
             Self::Frozen(stitcher) => Ok(Arc::clone(stitcher)),
@@ -253,7 +269,7 @@ impl ScrollCaptureSession {
         )
         .map_err(|e| format!("failed to create scroll stitcher: {e}"))?;
         let pending_preview = Arc::new(Mutex::new(None));
-        let stitched_height = Arc::new(AtomicU32::new(phys_h));
+        let stitched_height = Arc::new(AtomicU32::new(0));
         let frame_count = Arc::new(AtomicU32::new(0));
         let warning = Arc::new(Mutex::new(None));
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -415,15 +431,16 @@ impl ScrollCaptureSession {
         events: &ActiveEventLoop,
         gpu: &GpuContext,
     ) -> Result<crate::scroll_pin::ScrollPin, String> {
-        let image = self
-            .source
+        self.source
             .as_mut()
             .ok_or("scroll capture already finished")?
-            .freeze(&self.stop_flag)?;
-        if image.total_height() == 0 {
-            return Err("scroll capture finished with no rows".into());
-        }
-        crate::scroll_pin::ScrollPin::create(events, gpu, image, self.global_region)
+            .pin(
+                self.stitched_height.load(Ordering::Relaxed),
+                &self.stop_flag,
+                |image| {
+                    crate::scroll_pin::ScrollPin::create(events, gpu, image, self.global_region)
+                },
+            )
     }
 
     pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) {
@@ -1269,7 +1286,17 @@ mod tests {
         let mut source = ScrollCaptureSource::Running(worker);
         assert!(!source.is_frozen());
 
-        // First freeze (e.g. opening Save As) stops & joins the worker cleanly.
+        assert!(source.pin(0, &stop_flag, |_| Ok(())).is_err());
+        assert!(!stop_flag.load(Ordering::Acquire));
+        assert!(!source.is_frozen());
+        assert_eq!(
+            source
+                .pin(32, &stop_flag, |_| Err::<(), _>("surface".into()))
+                .unwrap_err(),
+            "surface"
+        );
+        assert!(source.is_frozen());
+        // Frozen data remains valid until the owner drops the failed session.
         let first = source.freeze(&stop_flag).unwrap();
         assert!(source.is_frozen());
         assert!(exited.load(Ordering::Acquire));

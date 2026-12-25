@@ -2346,7 +2346,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                                 self.scroll_capture = None;
                                 self.update_pin_menu();
                             }
-                            Err(e) => self.show_save_status(e, true),
+                            Err(e) => {
+                                if sc.is_frozen() {
+                                    self.scroll_capture = None;
+                                }
+                                self.show_save_status(e, true);
+                            }
                         }
                     }
                 }
