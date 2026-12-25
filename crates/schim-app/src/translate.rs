@@ -218,6 +218,8 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
         .args([
             "-q",
             "-gs",
+            "--noproxy",
+            "localhost,127.0.0.1,::1",
             "--max-time",
             "35",
             "--max-filesize",
@@ -346,4 +348,35 @@ fn local(rows: &[String], target: &str) -> Result<Vec<String>> {
         .ok()
         .flatten()
         .ok_or(OFFLINE)
+}
+
+#[test]
+fn request_preserves_quoted_ocr_and_handles_cancel() {
+    use std::net::TcpListener;
+    let cancelled = AtomicBool::new(true);
+    assert_eq!(request(String::new(), &cancelled), Err("已取消"));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = json!({"text":"翻译\n\"x\" \\ path"}).to_string();
+    let config = format!("url = \"http://{addr}/\"\ndata-binary = {}\n", json!(body));
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut data = Vec::new();
+        let mut byte = [0];
+        while !data.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            data.push(byte[0]);
+        }
+        let mut received = vec![0; body.len()];
+        stream.read_exact(&mut received).unwrap();
+        assert_eq!(received, body.as_bytes());
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]")
+            .unwrap();
+    });
+    assert_eq!(request(config, &AtomicBool::new(false)).unwrap(), json!([]));
+    server.join().unwrap();
 }

@@ -48,6 +48,7 @@ pub struct Overlay {
     rx: Option<mpsc::Receiver<Result<Vec<Block>, &'static str>>>,
     blocks: Vec<Block>,
     lang: usize,
+    choosing: bool,
     compare: bool,
     hits: Vec<RectF>,
 }
@@ -116,6 +117,16 @@ impl Overlay {
             *self = Self::default();
             return Some(true);
         }
+        if self.choosing {
+            self.choosing = false;
+            if i != self.lang {
+                self.lang = i;
+                doc.translation.clear();
+                self.send(self.blocks.clone(), window)
+            }
+            self.hits.clear();
+            return Some(false);
+        }
         match i {
             0 if self.status.is_empty() => {
                 if doc.translation.is_empty() {
@@ -141,9 +152,8 @@ impl Overlay {
                 let _ = schim_pal::platform::default_clipboard().copy_text(&text);
             }
             4 => {
-                self.lang = (self.lang + 1) % LANG.len();
-                doc.translation.clear();
-                self.send(self.blocks.clone(), window)
+                self.choosing = true;
+                self.hits.clear();
             }
             _ => {}
         }
@@ -174,7 +184,16 @@ impl Overlay {
         } else {
             "显示原文"
         };
-        let items = if self.status.is_empty() {
+        let items = if self.choosing {
+            vec![
+                "简体中文",
+                "English",
+                "日本語",
+                "한국어",
+                "Français",
+                "关闭 ×",
+            ]
+        } else if self.status.is_empty() {
             vec![
                 toggle,
                 "双语对照",
@@ -194,11 +213,22 @@ impl Overlay {
                 78.
             };
             let r = RectF::new(left, y, w, 32.);
-            label(scene, te, s, r, t, i == 0 || i == 1 && self.compare);
+            label(
+                scene,
+                te,
+                s,
+                r,
+                t,
+                if self.choosing {
+                    i == self.lang
+                } else {
+                    i == 0 || i == 1 && self.compare
+                },
+            );
             self.hits.push(r);
             left += w + 3.;
         }
-        if self.compare && self.status.is_empty() {
+        if !self.choosing && self.compare && self.status.is_empty() {
             let b = self
                 .blocks
                 .iter()

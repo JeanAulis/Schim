@@ -1404,6 +1404,9 @@ impl CaptureSession {
     }
 
     fn exit_ocr_mode(&mut self) {
+        if self.tr.recognizing {
+            self.tr = Default::default();
+        }
         self.ocr_mode = false;
         self.ocr_selected_rects.clear();
         self.ocr_pending.cancel();
