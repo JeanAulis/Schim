@@ -19,11 +19,22 @@ struct View {
     cursor: [f64; 2],
 }
 impl View {
-    fn zoom_to(&mut self, z: f64) {
-        for i in 0..2 {
-            self.offset[i] += self.cursor[i] * (1. / self.zoom - 1. / z);
-        }
+    fn origin(&self, size: [u32; 2], image: [u32; 2]) -> [f64; 2] {
+        std::array::from_fn(|i| {
+            ((size[i] as f64 - image[i] as f64 * self.zoom) * 0.5)
+                .max(0.)
+                .floor()
+        })
+    }
+    fn zoom_to(&mut self, z: f64, size: [u32; 2], image: [u32; 2]) {
+        let old = self.origin(size, image);
+        let prev = self.zoom;
         self.zoom = z;
+        let new = self.origin(size, image);
+        for i in 0..2 {
+            self.offset[i] += (self.cursor[i] - old[i]) / prev - (self.cursor[i] - new[i]) / z;
+        }
+        self.constrain(size, image);
     }
     fn constrain(&mut self, size: [u32; 2], image: [u32; 2]) {
         for i in 0..2 {
@@ -101,7 +112,7 @@ impl ScrollPin {
         let limit = gpu.device.limits().max_texture_dimension_2d;
         let min_zoom = size.width.max(size.height) as f64 / (limit - 2) as f64;
         if self.view.zoom < min_zoom {
-            self.view.zoom_to(min_zoom);
+            self.view.zoom_to(min_zoom, [size.width, size.height], dims);
         }
         self.view.constrain([size.width, size.height], dims);
         let z = self.view.zoom;
@@ -136,6 +147,7 @@ impl ScrollPin {
             self.tile = Some((a, b, BaseLayer::from_frame(gpu, &frame)));
         }
         let (a, b, layer) = self.tile.as_ref().unwrap();
+        let [dx, dy] = self.view.origin([size.width, size.height], dims);
         let draw = BaseDraw {
             layer,
             src: RectF::new(
@@ -144,11 +156,31 @@ impl ScrollPin {
                 w as f32,
                 h as f32,
             ),
-            dest: RectF::new(0., 0., (w * z) as f32, (h * z) as f32),
+            dest: RectF::new(dx as f32, dy as f32, (w * z) as f32, (h * z) as f32),
         };
+        // The scene overlays the image. Leave the image rectangle clear.
+        use schim_render::kurbo::{Affine, Rect, Shape, Stroke};
+        let mut scene = Scene::new();
+        let outer = Rect::new(0., 0., size.width as f64, size.height as f64);
+        let mut bars = outer.to_path(0.1);
+        bars.extend(Rect::new(dx, dy, dx + w * z, dy + h * z).to_path(0.1));
+        scene.fill(
+            peniko::Fill::EvenOdd,
+            Affine::IDENTITY,
+            peniko::Color::from_rgb8(32, 32, 34),
+            None,
+            &bars,
+        );
+        scene.stroke(
+            &Stroke::new(1.),
+            Affine::IDENTITY,
+            peniko::Color::from_rgb8(90, 90, 94),
+            None,
+            &outer.inset(-0.5),
+        );
         gpu.render_scene_to_surface(
             &mut self.surface,
-            &Scene::new(),
+            &scene,
             peniko::Color::TRANSPARENT,
             Some(draw),
         )
@@ -157,6 +189,9 @@ impl ScrollPin {
     }
 
     pub fn handle(&mut self, gpu: &GpuContext, event: WindowEvent) -> bool {
+        let size = self.window.inner_size();
+        let size = [size.width, size.height];
+        let dims = [self.image.width(), self.image.total_height()];
         match event {
             WindowEvent::CloseRequested => return true,
             WindowEvent::RedrawRequested => {
@@ -200,15 +235,24 @@ impl ScrollPin {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,
                     MouseScrollDelta::PixelDelta(p) => p.y / 100.,
                 };
-                self.view
-                    .zoom_to((self.view.zoom * 1.15_f64.powf(steps)).clamp(0.5, 8.));
+                self.view.zoom_to(
+                    (self.view.zoom * 1.15_f64.powf(steps)).clamp(0.5, 8.),
+                    size,
+                    dims,
+                );
             }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 match event.logical_key.as_ref() {
                     Key::Named(NamedKey::Escape) => return true,
-                    Key::Character("0") => self.view.zoom_to(1.),
-                    Key::Character("+" | "=") => self.view.zoom_to((self.view.zoom * 1.2).min(8.)),
-                    Key::Character("-") => self.view.zoom_to((self.view.zoom / 1.2).max(0.5)),
+                    Key::Character("0") => self.view.zoom_to(1., size, dims),
+                    Key::Character("+" | "=") => {
+                        self.view
+                            .zoom_to((self.view.zoom * 1.2).min(8.), size, dims)
+                    }
+                    Key::Character("-") => {
+                        self.view
+                            .zoom_to((self.view.zoom / 1.2).max(0.5), size, dims)
+                    }
                     _ => return false,
                 }
             }
@@ -226,9 +270,21 @@ fn zoom_preserves_anchor_and_clamps_long_tail() {
         cursor: [90., 200.],
         offset: [0., 90000.],
     };
-    view.zoom_to(2.);
+    view.zoom_to(2., [800, 1200], [900, 92000]);
     assert_eq!(view.offset, [45., 90100.]);
-    view.zoom_to(1.);
+    view.zoom_to(1., [800, 1200], [900, 92000]);
     view.constrain([800, 1200], [400, 91000]);
     assert_eq!(view.offset, [0., 89800.]);
+}
+
+#[test]
+fn centered_zoom_anchor() {
+    let mut v = View {
+        zoom: 0.5,
+        cursor: [120., 100.],
+        ..Default::default()
+    };
+    assert_eq!(v.origin([200; 2], [200; 2]), [50.; 2]);
+    v.zoom_to(2., [200; 2], [200; 2]);
+    assert_eq!(v.offset, [80., 50.]);
 }
