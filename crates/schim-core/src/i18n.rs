@@ -299,7 +299,7 @@ catalog! {
     pref_update_installing_desc => { zh: "正在安装 v{} 并准备重启…", en: "Installing v{} and restarting…" },
     pref_update_failed_desc => { zh: "更新失败：{}", en: "Update failed: {}" },
     proxy_title => { zh: "网络代理", en: "Network Proxy" },
-    proxy_desc => { zh: "用于更新和组件下载。跟随系统时使用 curl 的代理环境变量。", en: "For updates and components. System mode uses curl proxy environment variables." },
+    proxy_desc => { zh: "用于更新和组件下载。跟随系统时优先使用代理环境变量，其次使用系统静态代理。", en: "For updates and components. System mode checks environment variables before static system proxies." },
     proxy_system => { zh: "跟随系统代理", en: "System proxy" },
     proxy_direct => { zh: "不使用代理（直连）", en: "Direct connection" },
     proxy_custom => { zh: "自定义代理…", en: "Custom proxy…" },

@@ -16,6 +16,83 @@ pub fn proxy() -> NetworkProxy {
     POLICY.read().unwrap().clone()
 }
 
+// curl itself reads environment settings but not OS static proxy preferences.
+// Supply a fallback for HTTPS transfers without overriding inherited settings.
+fn system_proxy() -> Option<NetworkProxy> {
+    if ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty()))
+    {
+        return None;
+    }
+    static_proxy()
+}
+
+#[cfg(target_os = "macos")]
+fn static_proxy() -> Option<NetworkProxy> {
+    let output = Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .output()
+        .ok()?;
+    let settings = String::from_utf8_lossy(&output.stdout);
+    let get = |name: &str| {
+        settings
+            .lines()
+            .filter_map(|line| line.trim().split_once(" : "))
+            .find(|(key, _)| *key == name)
+            .map(|(_, v)| v)
+    };
+    for (prefix, scheme) in [("HTTPS", "http"), ("SOCKS", "socks5h")] {
+        if get(&format!("{prefix}Enable")) == Some("1") {
+            let host = get(&format!("{prefix}Proxy"))?;
+            let port = get(&format!("{prefix}Port"))?;
+            return NetworkProxy::custom(&format!("{scheme}://{host}:{port}"));
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn static_proxy() -> Option<NetworkProxy> {
+    use std::os::windows::process::CommandExt;
+    let root = std::path::PathBuf::from(std::env::var_os("SystemRoot")?);
+    let out = Command::new(root.join(r"System32\reg.exe"))
+        .creation_flags(0x08000000)
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ])
+        .output()
+        .ok()?;
+    let settings = String::from_utf8_lossy(&out.stdout);
+    let get = |name: &str| {
+        settings
+            .lines()
+            .map(str::split_whitespace)
+            .find_map(|mut fields| {
+                if fields.next()? != name {
+                    return None;
+                }
+                fields.nth(1)
+            })
+    };
+    if get("ProxyEnable")? != "0x1" {
+        return None;
+    }
+    let servers = get("ProxyServer")?;
+    let server = if servers.contains('=') {
+        servers.split(';').find_map(|s| s.strip_prefix("https="))?
+    } else {
+        servers
+    };
+    NetworkProxy::custom(&format!("http://{server}"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn static_proxy() -> Option<NetworkProxy> {
+    None
+}
+
 pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), PalError> {
     if policy.mode != ProxyMode::System {
         for key in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
@@ -23,7 +100,11 @@ pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), Pa
         }
     }
     match policy.mode {
-        ProxyMode::System => (),
+        ProxyMode::System => {
+            if let Some(proxy) = system_proxy() {
+                cmd.args(["--proxy", proxy.address()]);
+            }
+        }
         ProxyMode::Direct => {
             cmd.args(["-q", "--noproxy", "*"]);
         }
@@ -107,8 +188,7 @@ mod tests {
     fn explicit_modes_override_curl_defaults() {
         let mut cmd = Command::new("curl");
         let mut p = NetworkProxy::default();
-        configure_curl(&mut cmd, &p).unwrap();
-        assert_eq!(cmd.get_args().count(), 0);
+
         cmd.env("HTTPS_PROXY", "http://127.0.0.1:7897");
         p.mode = ProxyMode::Direct;
         configure_curl(&mut cmd, &p).unwrap();
