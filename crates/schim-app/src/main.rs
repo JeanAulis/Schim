@@ -2477,7 +2477,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                             update_notes_range,
                             &comp_views,
                         );
-                        SettingsOutcome::None
+                        sw.poll_proxy_dialog()
                     }
                     WindowEvent::Resized(sz) => {
                         sw.resize(&gpu, sz.width, sz.height);

@@ -161,6 +161,7 @@ struct PendingAutoSaveCleanup {
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
+    proxy_dialog: Option<ProxyDialog>,
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     scale_factor: f32,
@@ -191,6 +192,33 @@ pub struct SettingsWindow {
     modifiers: ModifiersState,
     layout: SettingsLayout,
     scene: Scene,
+}
+
+struct ProxyDialog {
+    original: schim_core::network::NetworkProxy,
+    result: std::sync::mpsc::Receiver<std::io::Result<Option<String>>>,
+}
+
+impl ProxyDialog {
+    fn start(
+        window: &Arc<Window>,
+        original: schim_core::network::NetworkProxy,
+    ) -> std::io::Result<Self> {
+        let (tx, result) = std::sync::mpsc::channel();
+        let window = Arc::downgrade(window);
+        let address = original.address().to_owned();
+        std::thread::Builder::new()
+            .name("proxy-dialog".into())
+            .spawn(move || {
+                let answer = schim_pal::network::prompt_proxy(&address);
+                if tx.send(answer).is_ok()
+                    && let Some(window) = window.upgrade()
+                {
+                    window.request_redraw();
+                }
+            })?;
+        Ok(Self { original, result })
+    }
 }
 
 fn winit_theme(mode: ThemeMode) -> Option<Theme> {
@@ -256,6 +284,7 @@ impl SettingsWindow {
 
         Ok(Self {
             window,
+            proxy_dialog: None,
             win_surface,
             scale_factor,
             config,
@@ -1046,6 +1075,34 @@ impl SettingsWindow {
         }
     }
 
+    pub fn poll_proxy_dialog(&mut self) -> SettingsOutcome {
+        let Some(dialog) = &self.proxy_dialog else {
+            return SettingsOutcome::None;
+        };
+        let result = match dialog.result.try_recv() {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return SettingsOutcome::None,
+            Err(_) => Err(std::io::Error::other("proxy dialog disconnected")),
+        };
+        let stale = dialog.original != self.config.network_proxy;
+        self.proxy_dialog = None;
+        if stale {
+            return SettingsOutcome::None;
+        }
+        match result {
+            Ok(Some(value)) => {
+                if let Some(proxy) = schim_core::network::NetworkProxy::custom(&value) {
+                    self.config.network_proxy = proxy;
+                    return SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit);
+                }
+                self.set_status(i18n::t().proxy_invalid.into(), true);
+            }
+            Ok(None) => return SettingsOutcome::None,
+            Err(_) => self.set_status(i18n::t().proxy_dialog_error.into(), true),
+        }
+        SettingsOutcome::Redraw
+    }
+
     fn apply_dropdown_option(&mut self, dd_id: DropdownId, idx: usize) -> SettingsOutcome {
         let mut changed = true;
         let mut restart_item = false;
@@ -1090,26 +1147,23 @@ impl SettingsWindow {
                 }
             }
             DropdownId::NetworkProxy => {
-                use schim_core::network::{NetworkProxy, ProxyMode};
+                use schim_core::network::ProxyMode;
                 match idx {
                     0 => self.config.network_proxy.mode = ProxyMode::System,
                     1 => self.config.network_proxy.mode = ProxyMode::Direct,
                     2 => {
-                        match schim_pal::network::prompt_proxy(self.config.network_proxy.address())
-                        {
-                            Ok(Some(value)) => {
-                                let Some(proxy) = NetworkProxy::custom(&value) else {
-                                    self.set_status(i18n::t().proxy_invalid.into(), true);
-                                    return SettingsOutcome::Redraw;
-                                };
-                                self.config.network_proxy = proxy;
-                            }
-                            Ok(None) => return SettingsOutcome::Redraw,
-                            Err(_) => {
-                                self.set_status(i18n::t().proxy_dialog_error.into(), true);
-                                return SettingsOutcome::Redraw;
+                        if self.proxy_dialog.is_none() {
+                            match ProxyDialog::start(
+                                &self.window,
+                                self.config.network_proxy.clone(),
+                            ) {
+                                Ok(dialog) => self.proxy_dialog = Some(dialog),
+                                Err(_) => {
+                                    self.set_status(i18n::t().proxy_dialog_error.into(), true)
+                                }
                             }
                         }
+                        return SettingsOutcome::Redraw;
                     }
                     _ => changed = false,
                 }

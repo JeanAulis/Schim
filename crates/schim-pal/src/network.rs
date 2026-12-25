@@ -223,6 +223,7 @@ pub fn prompt_proxy(current: &str) -> std::io::Result<Option<String>> {
     };
     #[cfg(target_os="macos")]
     let output = Command::new("/usr/bin/osascript").args(["-e",r#"on run argv
+activate
 try
 return text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) with title "Schim")
 on error number -128
@@ -233,9 +234,21 @@ end run"#,t.proxy_prompt,initial]).output()?;
     let output = crate::windows::dialogs::powershell(
         r#"
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName Microsoft.VisualBasic
+Add-Type -AssemblyName System.Windows.Forms
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-[Microsoft.VisualBasic.Interaction]::InputBox($env:S_PROMPT,'Schim',$env:S_ADDRESS)
+$form = New-Object Windows.Forms.Form -Property @{
+ Text='Schim'; TopMost=$true; StartPosition='CenterScreen'; FormBorderStyle='FixedDialog'
+ MaximizeBox=$false; MinimizeBox=$false; ClientSize='520,155'
+}
+$label = New-Object Windows.Forms.Label -Property @{Text=$env:S_PROMPT; Location='12,12'; Size='496,50'}
+$box = New-Object Windows.Forms.TextBox -Property @{Text=$env:S_ADDRESS; Location='12,65'; Width=496}
+$ok = New-Object Windows.Forms.Button -Property @{Text='OK'; Location='342,110'; DialogResult='OK'}
+$cancel = New-Object Windows.Forms.Button -Property @{Text='Cancel'; Location='430,110'; DialogResult='Cancel'}
+$form.Controls.AddRange(@($label,$box,$ok,$cancel))
+$form.AcceptButton=$ok
+$form.CancelButton=$cancel
+$form.Add_Shown({$form.Activate(); $box.Select(); $box.SelectAll()})
+if ($form.ShowDialog() -eq 'OK') { $box.Text }
 "#,
     )
     .env("S_PROMPT", t.proxy_prompt)
@@ -245,16 +258,43 @@ Add-Type -AssemblyName Microsoft.VisualBasic
     let output = Command::new("zenity")
         .args(["--entry", "--text", t.proxy_prompt, "--entry-text", initial])
         .output()?;
-    if !output.status.success() {
+    dialog_result(
+        output.status.code(),
+        &output.stdout,
+        cfg!(not(any(windows, target_os = "macos"))),
+    )
+}
+
+fn dialog_result(
+    code: Option<i32>,
+    stdout: &[u8],
+    zenity: bool,
+) -> std::io::Result<Option<String>> {
+    if zenity && code == Some(1) {
+        return Ok(None);
+    }
+    if code != Some(0) {
         return Err(std::io::Error::other("proxy dialog failed"));
     }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let value = String::from_utf8_lossy(stdout).trim().to_owned();
     Ok((!value.is_empty()).then_some(value))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dialog_status() {
+        assert_eq!(dialog_result(Some(1), b"", true).unwrap(), None);
+        assert!(dialog_result(Some(1), b"", false).is_err());
+        assert!(dialog_result(None, b"", true).is_err());
+        assert_eq!(dialog_result(Some(0), b" ", false).unwrap(), None);
+        assert_eq!(
+            dialog_result(Some(0), b" host ", true).unwrap().as_deref(),
+            Some("host")
+        );
+    }
+
     #[test]
     fn errors() {
         use ProxyMode::*;
