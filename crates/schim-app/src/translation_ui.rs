@@ -211,3 +211,161 @@ impl Overlay {
         }
     }
 }
+
+#[derive(Default)]
+pub struct Preferences {
+    pub open: bool,
+    config: translate::Config,
+    secret: String,
+    field: usize,
+    message: &'static str,
+}
+impl Preferences {
+    pub fn draw(&self, scene: &mut Scene, te: &mut TextEngine, s: f32) {
+        label(
+            scene,
+            te,
+            s,
+            RectF::new(10., 270., 160., 32.),
+            "翻译 / Translation",
+            self.open,
+        );
+        if !self.open {
+            return;
+        }
+        let c = &self.config;
+        let provider = ["Apple 离线", "Azure", "OpenAI 兼容"][c.engine.min(2)];
+        let rows = [
+            format!("翻译引擎    {provider}    ›   点击切换"),
+            format!("Azure Region     {}", c.region),
+            format!("Base URL     {}", c.url),
+            format!("Model     {}", c.model),
+            format!("代理 URL（留空跟随系统）   {}", c.proxy),
+            format!(
+                "API / Subscription Key（留空保留）   {}",
+                "•".repeat(self.secret.len().min(12))
+            ),
+            "保存翻译设置".into(),
+            "取消   Esc".into(),
+        ];
+        label(scene, te, s, RectF::new(184., 20., 500., 400.), "", false);
+        for (i, row) in rows.iter().enumerate() {
+            label(
+                scene,
+                te,
+                s,
+                RectF::new(193., 30. + i as f32 * 36., 482., 32.),
+                row,
+                i == self.field || i == 6,
+            )
+        }
+        label(
+            scene,
+            te,
+            s,
+            RectF::new(193., 320., 482., 94.),
+            &format!(
+                "云端会将识别文字发送给所选服务商。密钥保存在系统凭据库。\n{}\n{}",
+                if c.engine == 0 {
+                    translate::OFFLINE
+                } else {
+                    "点击字段输入，支持粘贴。代理地址请勿包含密码。"
+                },
+                self.message
+            ),
+            false,
+        );
+    }
+    pub fn click(&mut self, p: PointF) -> bool {
+        if RectF::new(10., 270., 160., 32.).contains(p) {
+            *self = Self {
+                open: !self.open,
+                config: translate::Config::load(),
+                ..Default::default()
+            };
+            return true;
+        }
+        if !self.open {
+            return false;
+        }
+        if RectF::new(193., 30., 482., 288.).contains(p) {
+            self.field = ((p.y - 30.) / 36.) as usize;
+            self.message = "";
+            match self.field {
+                0 => {
+                    self.config.engine = (self.config.engine + 1) % 3;
+                    self.secret.clear()
+                }
+                6 => {
+                    self.message = match self.save() {
+                        Ok(()) => {
+                            self.secret.clear();
+                            "已保存"
+                        }
+                        Err(e) => e,
+                    }
+                }
+                7 => *self = Self::default(),
+                _ => {}
+            }
+        }
+        true
+    }
+    fn save(&self) -> Result<(), &'static str> {
+        let c = &self.config;
+        if [&c.url, &c.proxy]
+            .iter()
+            .any(|s| s.contains(['@', '?', '#']) || s.chars().any(char::is_whitespace))
+        {
+            return Err("地址不能包含凭据、空格或参数");
+        }
+        if c.engine != 0 && !self.secret.is_empty() {
+            c.entry()?
+                .set_password(&self.secret)
+                .map_err(|_| "无法写入系统凭据库")?
+        }
+        let path = translate::Config::path();
+        std::fs::create_dir_all(path.parent().unwrap())
+            .and_then(|_| std::fs::write(path, toml::to_string(c).unwrap()))
+            .map_err(|_| "配置保存失败")
+    }
+    pub fn key(&mut self, e: &winit::event::KeyEvent, primary: bool) {
+        use winit::keyboard::{Key, NamedKey};
+        if e.logical_key == Key::Named(NamedKey::Escape) {
+            *self = Self::default();
+            return;
+        }
+        let value = match self.field {
+            1 => &mut self.config.region,
+            2 => &mut self.config.url,
+            3 => &mut self.config.model,
+            4 => &mut self.config.proxy,
+            5 => &mut self.secret,
+            _ => return,
+        };
+        match &e.logical_key {
+            Key::Named(NamedKey::Backspace) => {
+                value.pop();
+            }
+            Key::Character(k) if primary && k.eq_ignore_ascii_case("v") => {
+                #[cfg(windows)]
+                let result = translate::hidden(r"WindowsPowerShell\v1.0\powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "Get-Clipboard -Raw",
+                    ])
+                    .output();
+                #[cfg(not(windows))]
+                let result = std::process::Command::new("/usr/bin/pbpaste").output();
+                if let Ok(out) = result {
+                    *value = String::from_utf8_lossy(&out.stdout).trim().into()
+                }
+            }
+            Key::Character(k) if !primary => value.push_str(k),
+            _ => {}
+        }
+        self.message = "";
+    }
+}
