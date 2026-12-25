@@ -17,6 +17,11 @@ pub fn proxy() -> NetworkProxy {
 }
 
 pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), PalError> {
+    if policy.mode != ProxyMode::System {
+        for key in ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] {
+            cmd.env_remove(key).env_remove(key.to_ascii_uppercase());
+        }
+    }
     match policy.mode {
         ProxyMode::System => (),
         ProxyMode::Direct => {
@@ -39,39 +44,21 @@ pub fn transfer_error(code: Option<i32>, policy: &NetworkProxy, stderr: &[u8]) -
     let detail = String::from_utf8_lossy(stderr);
     let reason = match code {
         Some(5 | 97) => t.proxy_failed,
-        Some(7) if policy.mode == ProxyMode::Custom => t.proxy_failed,
+        Some(7)
+            if policy.mode == ProxyMode::Custom
+                || (policy.mode == ProxyMode::System
+                    && (detail.contains("127.0.0.1")
+                        || detail.contains("localhost")
+                        || detail.contains("::1"))) =>
+        {
+            t.proxy_failed
+        }
         Some(6) => t.target_failed,
         Some(7 | 28) if policy.mode == ProxyMode::Direct => t.target_failed,
         _ if detail.contains("CONNECT tunnel failed") || detail.contains("proxy") => t.proxy_failed,
         _ => t.transfer_failed,
     };
     PalError::UpdateFailed(format!("{reason} (curl {})", code.unwrap_or_default()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn explicit_modes_override_curl_defaults() {
-        let mut cmd = Command::new("curl");
-        let mut p = NetworkProxy::default();
-        configure_curl(&mut cmd, &p).unwrap();
-        assert_eq!(cmd.get_args().count(), 0);
-        p.mode = ProxyMode::Direct;
-        configure_curl(&mut cmd, &p).unwrap();
-        assert!(cmd.get_args().eq(["-q", "--noproxy", "*"]));
-        let mut cmd = Command::new("curl");
-        let p = NetworkProxy::custom("socks5h://localhost:1080").unwrap();
-        configure_curl(&mut cmd, &p).unwrap();
-        assert!(
-            cmd.get_args()
-                .eq(["-q", "--proxy", p.address(), "--noproxy", ""])
-        );
-        assert_ne!(
-            transfer_error(Some(7), &p, &[]).to_string(),
-            transfer_error(Some(6), &p, &[]).to_string()
-        );
-    }
 }
 
 /// Pass dialog data separately from script source.
@@ -111,4 +98,47 @@ Add-Type -AssemblyName Microsoft.VisualBasic
     }
     let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok((!value.is_empty()).then_some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_modes_override_curl_defaults() {
+        let mut cmd = Command::new("curl");
+        let mut p = NetworkProxy::default();
+        configure_curl(&mut cmd, &p).unwrap();
+        assert_eq!(cmd.get_args().count(), 0);
+        cmd.env("HTTPS_PROXY", "http://127.0.0.1:7897");
+        p.mode = ProxyMode::Direct;
+        configure_curl(&mut cmd, &p).unwrap();
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key == "HTTPS_PROXY" && value.is_none())
+        );
+        assert!(cmd.get_args().eq(["-q", "--noproxy", "*"]));
+        let mut cmd = Command::new("curl");
+        cmd.env("NO_PROXY", "*")
+            .env("all_proxy", "http://127.0.0.1:7897");
+        let p = NetworkProxy::custom("socks5h://localhost:1080").unwrap();
+        configure_curl(&mut cmd, &p).unwrap();
+        assert!(
+            cmd.get_args()
+                .eq(["-q", "--proxy", p.address(), "--noproxy", ""])
+        );
+        assert!(cmd.get_envs().all(|(_, value)| value.is_none()));
+        assert_eq!(
+            transfer_error(
+                Some(7),
+                &NetworkProxy::default(),
+                b"Failed to connect to 127.0.0.1 port 7897"
+            )
+            .to_string(),
+            transfer_error(Some(7), &p, &[]).to_string()
+        );
+        assert_ne!(
+            transfer_error(Some(7), &p, &[]).to_string(),
+            transfer_error(Some(6), &p, &[]).to_string()
+        );
+    }
 }

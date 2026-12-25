@@ -306,7 +306,7 @@ catalog! {
     proxy_prompt => { zh: "输入代理地址（http、https、socks5 或 socks5h），需含端口，不支持账号密码。", en: "Enter an http, https, socks5 or socks5h URL with port and no credentials." },
     proxy_dialog_error => { zh: "无法打开代理输入框", en: "Cannot open proxy dialog." },
     proxy_invalid => { zh: "代理地址无效，请使用 协议://主机:端口，不支持账号密码", en: "Invalid proxy. Use scheme://host:port without credentials." },
-    proxy_failed => { zh: "代理连接或握手失败，请检查代理设置", en: "Proxy connection or handshake failed. Check proxy settings." },
+    proxy_failed => { zh: "代理连接或握手失败，请启动代理或在设置中切换为直连", en: "Proxy connection or handshake failed. Start the proxy or select Direct connection in Settings." },
     target_failed => { zh: "无法解析或连接目标站点", en: "Cannot resolve or reach the destination." },
     transfer_failed => { zh: "请求失败，请检查网络、代理或目标站点", en: "Request failed. Check network, proxy or destination." },
     pref_auto_check_updates => { zh: "自动检查更新", en: "Auto-check for Updates" },
