@@ -422,6 +422,7 @@ impl<'de> Deserialize<'de> for HotkeyBinding {
 pub enum ShortcutSlot {
     GlobalCapture,
     GlobalOcr,
+    GlobalTranslate,
     GlobalRecord,
     GlobalUnlockPins,
     GlobalToggleCursor,
@@ -441,9 +442,10 @@ pub enum ShortcutSlot {
 }
 
 impl ShortcutSlot {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
+        Self::GlobalTranslate,
         Self::GlobalRecord,
         Self::GlobalUnlockPins,
         Self::GlobalToggleCursor,
@@ -458,9 +460,10 @@ impl ShortcutSlot {
         Self::LocalCopyColor,
     ];
 
-    pub const GLOBAL_SLOTS: [Self; 5] = [
+    pub const GLOBAL_SLOTS: [Self; 6] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
+        Self::GlobalTranslate,
         Self::GlobalRecord,
         Self::GlobalUnlockPins,
         Self::GlobalToggleCursor,
@@ -502,6 +505,7 @@ impl ShortcutSlot {
             self,
             Self::GlobalCapture
                 | Self::GlobalOcr
+                | Self::GlobalTranslate
                 | Self::GlobalRecord
                 | Self::GlobalUnlockPins
                 | Self::GlobalToggleCursor
@@ -520,6 +524,7 @@ impl ShortcutSlot {
         match self {
             Self::GlobalCapture => t.slot_global_capture,
             Self::GlobalOcr => t.slot_global_ocr,
+            Self::GlobalTranslate => "原地翻译 / Translate",
             Self::GlobalRecord => t.slot_global_record,
             Self::GlobalUnlockPins => t.slot_global_unlock_pins,
             Self::GlobalToggleCursor => t.slot_global_toggle_cursor,
@@ -570,6 +575,7 @@ impl std::error::Error for ShortcutError {}
 pub struct ShortcutConfig {
     pub global_capture: HotkeyBinding,
     pub global_ocr: HotkeyBinding,
+    pub global_translate: HotkeyBinding,
     pub global_record: HotkeyBinding,
     pub global_unlock_pins: HotkeyBinding,
     pub global_toggle_cursor: HotkeyBinding,
@@ -604,6 +610,7 @@ impl Default for ShortcutConfig {
         Self {
             global_capture: HotkeyBinding::new(primary_shift, ShortcutKey::Char('A')),
             global_ocr: HotkeyBinding::new(primary_shift, ShortcutKey::Char('O')),
+            global_translate: HotkeyBinding::new(primary_shift, ShortcutKey::Char('T')),
             global_record: HotkeyBinding::new(primary_shift, ShortcutKey::Char('R')),
             global_unlock_pins: HotkeyBinding::new(primary_shift, ShortcutKey::Char('U')),
             global_toggle_cursor: HotkeyBinding::new(
@@ -632,6 +639,7 @@ impl ShortcutConfig {
         match slot {
             ShortcutSlot::GlobalCapture => self.global_capture,
             ShortcutSlot::GlobalOcr => self.global_ocr,
+            ShortcutSlot::GlobalTranslate => self.global_translate,
             ShortcutSlot::GlobalRecord => self.global_record,
             ShortcutSlot::GlobalUnlockPins => self.global_unlock_pins,
             ShortcutSlot::GlobalToggleCursor => self.global_toggle_cursor,
@@ -651,6 +659,7 @@ impl ShortcutConfig {
         match slot {
             ShortcutSlot::GlobalCapture => self.global_capture = binding,
             ShortcutSlot::GlobalOcr => self.global_ocr = binding,
+            ShortcutSlot::GlobalTranslate => self.global_translate = binding,
             ShortcutSlot::GlobalRecord => self.global_record = binding,
             ShortcutSlot::GlobalUnlockPins => self.global_unlock_pins = binding,
             ShortcutSlot::GlobalToggleCursor => self.global_toggle_cursor = binding,

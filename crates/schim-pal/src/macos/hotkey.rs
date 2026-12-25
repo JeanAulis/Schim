@@ -200,6 +200,7 @@ extern "C" fn hotkey_handler(
         let action = match hk_id.id {
             1 => Some(SystemAction::StartCapture),
             2 => Some(SystemAction::StartOcrCapture),
+            6 => Some(SystemAction::StartTranslation),
             3 => Some(SystemAction::StartRecording),
             4 => Some(SystemAction::UnlockAllPins),
             5 => Some(SystemAction::ToggleCaptureCursor),
@@ -282,9 +283,10 @@ impl MacGlobalHotkeys {
         }
 
         let target = unsafe { GetApplicationEventTarget() };
-        let entries: [(u32, ShortcutSlot, HotkeyBinding); 5] = [
+        let entries: [(u32, ShortcutSlot, HotkeyBinding); 6] = [
             (1, ShortcutSlot::GlobalCapture, config.global_capture),
             (2, ShortcutSlot::GlobalOcr, config.global_ocr),
+            (6, ShortcutSlot::GlobalTranslate, config.global_translate),
             (3, ShortcutSlot::GlobalRecord, config.global_record),
             (4, ShortcutSlot::GlobalUnlockPins, config.global_unlock_pins),
             (

@@ -5,7 +5,6 @@ pub mod auto_save;
 pub mod color;
 pub mod components;
 pub mod document;
-pub mod translation;
 pub mod frame;
 pub mod geometry;
 pub mod gesture;
@@ -16,6 +15,7 @@ pub mod recording;
 pub mod scroll_stitch;
 pub mod settings;
 pub mod shortcut;
+pub mod translation;
 pub mod update;
 
 use thiserror::Error;
