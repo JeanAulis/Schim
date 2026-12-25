@@ -120,6 +120,8 @@ fn translation() {
     let result = std::process::Command::new("xcrun")
         .args([
             "swiftc",
+            "-module-cache-path",
+            &format!("{out}/swift-cache"),
             "-module-name",
             "SchimLocal",
             "-parse-as-library",
