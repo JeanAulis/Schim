@@ -304,6 +304,7 @@ fn main() -> ExitCode {
     let immediate_capture = args.iter().any(|a| a == "--capture");
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
+    schim_pal::network::set_proxy(&config.network_proxy);
     logging::init(&config.logging);
     set_preferred_gpu_power(config.gpu_power_preference);
     config.apply_language();
@@ -1362,6 +1363,7 @@ impl SchimApp {
             tray.set_capture_cursor(new_cfg.show_capture_cursor);
         }
         self.config = new_cfg;
+        schim_pal::network::set_proxy(&self.config.network_proxy);
         self.config.apply_language();
         logging::apply_config(
             &self.config.logging,
