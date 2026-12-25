@@ -91,7 +91,7 @@ cargo build --release
 - Azure Translator 需要 Region 和 Subscription Key。
 - OpenAI 兼容服务需要 Base URL、Model 和 API Key。地址包含服务版本路径，如 `https://api.openai.com/v1` 或 `http://127.0.0.1:11434/v1`。服务须支持 Chat Completions 的 JSON 对象响应模式。本地免鉴权服务可填自定的非空占位值。
 
-OCR 在本机执行。云端模式会向所选服务发送识别出的文字，可能产生费用。密钥存放在 macOS 钥匙串或 Windows 凭据管理器，留空保留现有密钥。非密钥设置保存在配置目录的 `translation.toml`。翻译结果仅在内存中缓存，截图保存和自动保存仍遵循现有设置。网络请求使用系统 curl，读取系统静态代理，也可填写不含凭据的代理 URL。回环地址直连。
+OCR 在本机执行。云端模式会向所选服务发送识别出的文字，可能产生费用。密钥存放在 macOS 钥匙串或 Windows 凭据管理器，留空保留现有密钥。非密钥设置保存在配置目录的 `translation.toml`。翻译结果仅在内存中缓存，截图保存和自动保存仍遵循现有设置。网络请求使用系统 curl，遵循通用设置中的全局代理策略。尚未配置全局代理时，旧版翻译的合法自定义代理会迁移为全局代理。回环地址直连。
 
 ## 配置
 

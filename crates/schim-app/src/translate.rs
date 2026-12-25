@@ -19,7 +19,8 @@ pub struct Config {
     pub region: String,
     pub url: String,
     pub model: String,
-    pub proxy: String,
+    #[serde(skip_serializing)]
+    proxy: String,
 }
 impl Config {
     pub fn path() -> std::path::PathBuf {
@@ -32,13 +33,13 @@ impl Config {
             .unwrap_or_default()
     }
     pub fn validate(&self, secret: &str) -> Result<()> {
-        if [secret, &self.region, &self.url, &self.model, &self.proxy]
+        if [secret, &self.region, &self.url, &self.model]
             .iter()
             .any(|s| s.chars().any(char::is_control))
         {
             return Err("配置包含控制字符");
         }
-        if [&self.url, &self.proxy]
+        if [&self.url]
             .iter()
             .any(|s| s.contains(['@', '?', '#']) || s.chars().any(char::is_whitespace))
         {
@@ -126,19 +127,9 @@ impl TranslationProvider for Config {
             )
         };
         let mut config = String::new();
-        for (option, value) in [
-            ("url", url),
-            (
-                "proxy",
-                if self.proxy.is_empty() {
-                    system_proxy()
-                } else {
-                    self.proxy.clone()
-                },
-            ),
-        ]
-        .into_iter()
-        .chain(headers.into_iter().map(|h| ("header", h)))
+        for (option, value) in [("url", url)]
+            .into_iter()
+            .chain(headers.into_iter().map(|h| ("header", h)))
         {
             if value.chars().any(char::is_control) {
                 return Err("配置包含控制字符");
@@ -160,56 +151,57 @@ impl TranslationProvider for Config {
                     .collect::<Vec<_>>()
             )
         } else {
-            let v: Value = serde_json::from_str(
+            let v: Value = serde_json::from_str(unfence(
                 response["choices"][0]["message"]["content"]
                     .as_str()
                     .ok_or(BAD)?,
-            )
+            ))
             .map_err(|_| BAD)?;
             v["rows"].clone()
         };
         aligned(&rows, inputs.len())
     }
 }
-fn system_proxy() -> String {
-    #[cfg(target_os = "macos")]
-    if let Ok(o) = Command::new("/usr/sbin/scutil").arg("--proxy").output() {
-        let s = String::from_utf8_lossy(&o.stdout);
-        let get = |k: &str| {
-            s.lines()
-                .filter_map(|l| l.trim().split_once(" : "))
-                .find(|p| p.0 == k)
-                .map(|p| p.1)
-                .unwrap_or("")
-        };
-        if get("HTTPSEnable") == "1" {
-            return format!("http://{}:{}", get("HTTPSProxy"), get("HTTPSPort"));
-        }
-    }
-    #[cfg(windows)]
-    if let Ok(o) = hidden("reg.exe")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-        ])
-        .output()
+fn unfence(content: &str) -> &str {
+    let text = content.trim();
+    if let Some((tag, body)) = text.split_once('\n')
+        && (tag.trim() == "```" || tag.trim().eq_ignore_ascii_case("```json"))
+        && let Some(inner) = body.strip_suffix("```")
     {
-        let s = String::from_utf8_lossy(&o.stdout);
-        if s.lines()
-            .any(|l| l.contains("ProxyEnable") && l.ends_with("0x1"))
-            && let Some(p) = s
-                .lines()
-                .find(|l| l.contains("ProxyServer"))
-                .and_then(|l| l.split_whitespace().last())
-        {
-            return p
-                .split(';')
-                .find_map(|p| p.strip_prefix("https="))
-                .unwrap_or(p)
-                .into();
-        }
+        return inner.trim();
     }
-    String::new()
+    text
+}
+
+pub fn legacy_proxy(raw: &str) -> Option<schim_core::network::NetworkProxy> {
+    let table = toml::from_str::<toml::Table>(raw).ok()?;
+    if table.contains_key("network_proxy") {
+        return None;
+    }
+    schim_core::network::NetworkProxy::custom(&Config::load().proxy)
+}
+
+#[test]
+fn fenced_json_and_truncated_transport() {
+    for s in [
+        "{}",
+        "
+```json
+{}
+``` ",
+        "```JSON
+{}
+```",
+        "
+```
+{}
+```",
+    ] {
+        assert_eq!(unfence(s), "{}")
+    }
+    assert!(parse_response(b"{}200", Some(18)).is_err());
+    assert!(parse_response(&vec![b'0'; LIMIT + 4], Some(0)).is_err());
+    assert_eq!(parse_response(b"{}200", Some(0)).unwrap(), json!({}));
 }
 #[cfg(windows)]
 pub fn hidden(name: &str) -> Command {
@@ -223,6 +215,7 @@ pub fn hidden(name: &str) -> Command {
     c
 }
 const NET: &str = "网络或代理错误，请检查连接";
+const LIMIT: usize = 4 * 1024 * 1024;
 fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
     #[cfg(windows)]
     let mut cmd = hidden("curl.exe");
@@ -231,12 +224,18 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消");
     }
+    cmd.arg("-q");
+    let policy = schim_pal::network::proxy();
+    schim_pal::network::configure_curl(&mut cmd, &policy).map_err(|_| NET)?;
+    if policy.mode != schim_core::network::ProxyMode::Direct
+        && (data.starts_with("url = \"http://localhost:")
+            || data.starts_with("url = \"http://127.0.0.1:"))
+    {
+        cmd.args(["--noproxy", "localhost,127.0.0.1,::1"]);
+    }
     let mut child = cmd
         .args([
-            "-q",
             "-gs",
-            "--noproxy",
-            "localhost,127.0.0.1,::1",
             "--max-time",
             "35",
             "--max-filesize",
@@ -258,7 +257,9 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
     let out = child.stdout.take().unwrap();
     let reader = std::thread::spawn(move || {
         let mut bytes = vec![];
-        out.take(4194310).read_to_end(&mut bytes).map(|_| bytes)
+        out.take((LIMIT + 4) as u64)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
     });
     while child.try_wait().map_err(|_| NET)?.is_none() {
         if cancel.load(Ordering::Relaxed) {
@@ -269,7 +270,16 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
         std::thread::sleep(Duration::from_millis(60));
     }
     let buf = reader.join().map_err(|_| NET)?.map_err(|_| NET)?;
-    let (json, status) = buf.split_at(buf.len().saturating_sub(3));
+    parse_response(&buf, child.wait().map_err(|_| NET)?.code())
+}
+fn parse_response(buf: &[u8], exit: Option<i32>) -> Result<Value> {
+    if exit == Some(63) || buf.len() > LIMIT + 3 {
+        return Err("翻译响应过大");
+    }
+    if exit != Some(0) || buf.len() < 3 {
+        return Err(NET);
+    }
+    let (json, status) = buf.split_at(buf.len() - 3);
     match status {
         b"200" => serde_json::from_slice(json).map_err(|_| BAD),
         b"429" => Err("额度不足或请求过快"),
