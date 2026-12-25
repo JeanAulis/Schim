@@ -110,6 +110,12 @@ impl TextEngine {
             style.color.b,
             style.color.a,
         ]));
+        if style.monospace && max_width.is_some() {
+            // Diagnostic messages can contain unbroken paths and identifiers.
+            builder.push_default(StyleProperty::OverflowWrap(
+                parley::style::OverflowWrap::Anywhere,
+            ));
+        }
         let mut layout = builder.build(text);
         layout.break_all_lines(max_width);
         layout
