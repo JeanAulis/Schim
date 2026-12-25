@@ -9,6 +9,7 @@ mod auto_save;
 mod capture_session;
 mod components;
 mod config;
+mod translate;
 mod editor_helpers;
 mod hover_tooltip;
 #[cfg(target_os = "macos")]
