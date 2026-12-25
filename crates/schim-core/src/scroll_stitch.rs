@@ -953,7 +953,9 @@ mod tests {
         let view = stitcher.viewport_frame(3, 7, 10, expected_h - 7).unwrap();
         for (row, original) in view
             .data
-            .chunks_exact(40)
+            .as_chunks::<40>()
+            .0
+            .iter()
             .zip(page.chunks_exact(w as usize * 4).skip(7))
         {
             assert_eq!(row, &original[12..52]);
