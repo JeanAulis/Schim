@@ -178,18 +178,16 @@ fn system_proxy() -> String {
         let s = String::from_utf8_lossy(&o.stdout);
         if s.lines()
             .any(|l| l.contains("ProxyEnable") && l.ends_with("0x1"))
-        {
-            if let Some(p) = s
+            && let Some(p) = s
                 .lines()
                 .find(|l| l.contains("ProxyServer"))
                 .and_then(|l| l.split_whitespace().last())
-            {
-                return p
-                    .split(';')
-                    .find_map(|p| p.strip_prefix("https="))
-                    .unwrap_or(p)
-                    .into();
-            }
+        {
+            return p
+                .split(';')
+                .find_map(|p| p.strip_prefix("https="))
+                .unwrap_or(p)
+                .into();
         }
     }
     String::new()
