@@ -161,6 +161,7 @@ struct PendingAutoSaveCleanup {
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
+    events: winit::event_loop::EventLoopProxy<crate::AppUserEvent>,
     proxy_dialog: Option<ProxyDialog>,
     translation: crate::translation_ui::Preferences,
     pub window: Arc<Window>,
@@ -208,6 +209,16 @@ struct ProxyDialog {
 }
 
 impl ProxyDialog {
+    fn publish(
+        tx: std::sync::mpsc::Sender<std::io::Result<Option<String>>>,
+        answer: std::io::Result<Option<String>>,
+        wake: impl FnOnce(),
+    ) {
+        if tx.send(answer).is_ok() {
+            wake();
+        }
+    }
+
     fn poll(
         pending: &mut Option<Self>,
         current: &schim_core::network::NetworkProxy,
@@ -224,18 +235,16 @@ impl ProxyDialog {
     }
 
     fn start(
-        window: &Arc<Window>,
+        events: winit::event_loop::EventLoopProxy<crate::AppUserEvent>,
         original: schim_core::network::NetworkProxy,
     ) -> std::io::Result<Self> {
         let (tx, result) = std::sync::mpsc::channel();
-        let window = Arc::downgrade(window);
+
         let address = original.address().to_owned();
         let process = schim_pal::network::prompt_proxy(&address, move |answer| {
-            if tx.send(answer).is_ok()
-                && let Some(window) = window.upgrade()
-            {
-                window.request_redraw();
-            }
+            Self::publish(tx, answer, || {
+                let _ = events.send_event(crate::AppUserEvent::ProxyDialogFinished);
+            });
         })?;
         Ok(Self {
             original,
@@ -254,7 +263,9 @@ fn winit_theme(mode: ThemeMode) -> Option<Theme> {
 }
 
 impl SettingsWindow {
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
+        events: winit::event_loop::EventLoopProxy<crate::AppUserEvent>,
         event_loop: &ActiveEventLoop,
         gpu: &GpuContext,
         config: AppConfig,
@@ -308,6 +319,7 @@ impl SettingsWindow {
 
         Ok(Self {
             window,
+            events,
             proxy_dialog: None,
             win_surface,
             scale_factor,
@@ -1198,7 +1210,7 @@ impl SettingsWindow {
                     2 => {
                         if self.proxy_dialog.is_none() {
                             match ProxyDialog::start(
-                                &self.window,
+                                self.events.clone(),
                                 self.config.network_proxy.clone(),
                             ) {
                                 Ok(dialog) => self.proxy_dialog = Some(dialog),
@@ -1628,6 +1640,20 @@ mod tests {
             message.push_str(" · 12:34");
             until = Some(Instant::now());
         }
+    }
+
+    #[test]
+    fn proxy_result_is_ready_at_wakeup_without_redraw() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut woke = false;
+        ProxyDialog::publish(tx, Ok(Some("http://host:80".into())), || {
+            woke = true;
+            assert_eq!(rx.try_recv().unwrap().unwrap().unwrap(), "http://host:80");
+        });
+        assert!(woke);
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        ProxyDialog::publish(tx, Ok(None), || panic!("closed dialog woke event loop"));
     }
 
     #[test]
