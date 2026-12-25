@@ -155,25 +155,62 @@ pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), Pa
 }
 
 pub fn transfer_error(code: Option<i32>, policy: &NetworkProxy, stderr: &[u8]) -> PalError {
+    let detail = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    let system_match = policy.mode == ProxyMode::System
+        && code == Some(7)
+        && (system_host_matches(&detail, "localhost:80")
+            || system_host_matches(&detail, "127.0.0.1:80")
+            || system_host_matches(&detail, "[::1]:80")
+            || ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
+                .iter()
+                .filter_map(|key| std::env::var(key).ok())
+                .any(|url| system_host_matches(&detail, &url))
+            || system_proxy().is_some_and(|p| system_host_matches(&detail, p.address())));
+    classify_error(code, policy.mode, &detail, system_match)
+}
+
+fn system_host_matches(detail: &str, url: &str) -> bool {
+    let authority = url
+        .split_once("://")
+        .map_or(url, |(_, s)| s)
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .rsplit('@')
+        .next()
+        .unwrap_or_default();
+    let host = if let Some(ip) = authority.strip_prefix('[') {
+        ip.split(']').next()
+    } else {
+        authority.split(':').next()
+    }
+    .unwrap_or_default();
+    !host.is_empty()
+        && detail
+            .split_whitespace()
+            .any(|word| word.trim_matches(['[', ']']).eq_ignore_ascii_case(host))
+}
+
+fn classify_error(
+    code: Option<i32>,
+    mode: ProxyMode,
+    detail: &str,
+    system_match: bool,
+) -> PalError {
     let t = schim_core::i18n::t();
-    let detail = String::from_utf8_lossy(stderr);
     let reason = match code {
-        Some(5 | 97) => t.proxy_failed,
-        Some(7)
-            if policy.mode == ProxyMode::Custom
-                || (policy.mode == ProxyMode::System
-                    && (detail.contains("127.0.0.1")
-                        || detail.contains("localhost")
-                        || detail.contains("::1"))) =>
-        {
-            t.proxy_failed
-        }
         Some(6) => t.target_failed,
-        Some(7 | 28) if policy.mode == ProxyMode::Direct => t.target_failed,
-        _ if detail.contains("CONNECT tunnel failed") || detail.contains("proxy") => t.proxy_failed,
+        Some(7 | 28) if mode == ProxyMode::Direct => t.target_failed,
+        _ if mode == ProxyMode::Direct => t.transfer_failed,
+        Some(5 | 97) => t.proxy_failed,
+        Some(7) if mode == ProxyMode::Custom || system_match => t.proxy_failed,
+        _ if detail.contains("connect tunnel failed") || detail.contains("proxy") => t.proxy_failed,
         _ => t.transfer_failed,
     };
-    PalError::UpdateFailed(format!("{reason} (curl {})", code.unwrap_or_default()))
+    PalError::UpdateFailed(match code {
+        Some(n) => format!("{reason} (curl {n})"),
+        None => reason.into(),
+    })
 }
 
 /// Pass dialog data separately from script source.
@@ -218,6 +255,44 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn errors() {
+        use ProxyMode::*;
+        let t = schim_core::i18n::t();
+        let detail = "failed to connect to gateway.internal port 8080";
+        assert!(system_host_matches(detail, "http://GATEWAY.internal:8080"));
+        assert!(!system_host_matches(detail, "way.internal:8080"));
+        assert!(system_host_matches(
+            "connect to 10.0.0.2 port 80",
+            "10.0.0.2:80"
+        ));
+        assert_eq!(
+            classify_error(Some(7), System, detail, true).to_string(),
+            PalError::UpdateFailed(format!("{} (curl 7)", t.proxy_failed)).to_string()
+        );
+        for (mode, code, msg, reason) in [
+            (System, Some(5), "", t.proxy_failed),
+            (Custom, Some(97), "", t.proxy_failed),
+            (Direct, Some(5), "proxy", t.transfer_failed),
+            (Direct, Some(7), "proxy", t.target_failed),
+            (Direct, Some(28), "", t.target_failed),
+            (System, Some(6), "", t.target_failed),
+            (Custom, Some(7), "", t.proxy_failed),
+            (System, Some(56), "Proxy CONNECT aborted", t.proxy_failed),
+            (System, Some(56), "CONNECT tunnel failed", t.proxy_failed),
+            (System, None, "", t.transfer_failed),
+        ] {
+            let mut policy = NetworkProxy::default();
+            policy.mode = mode;
+            let expected =
+                code.map_or_else(|| reason.to_owned(), |n| format!("{reason} (curl {n})"));
+            assert_eq!(
+                transfer_error(code, &policy, msg.as_bytes()).to_string(),
+                PalError::UpdateFailed(expected).to_string()
+            );
+        }
+    }
+
     #[test]
     fn mac_fallback() {
         for partial in [
