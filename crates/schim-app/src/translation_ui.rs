@@ -109,7 +109,7 @@ fn layout_overlay_bar(
     let mut font = LABEL_FONT;
     let mut single_row = None;
     while font >= LABEL_MIN_FONT {
-        let widths: Vec<f32> = items.iter().map(|s| item_width(te, *s, font)).collect();
+        let widths: Vec<f32> = items.iter().map(|s| item_width(te, s, font)).collect();
         let total = widths.iter().sum::<f32>() + gap * ((items.len() - 1) as f32);
         if total <= available {
             single_row = Some(widths);
@@ -127,7 +127,7 @@ fn layout_overlay_bar(
         font = LABEL_MIN_FONT;
         let widths: Vec<f32> = items
             .iter()
-            .map(|s| item_width(te, *s, font).min(available))
+            .map(|s| item_width(te, s, font).min(available))
             .collect();
         let mut row: Vec<(f32, f32)> = Vec::new();
         let mut row_width = 0.;
@@ -146,7 +146,7 @@ fn layout_overlay_bar(
             } else {
                 row_width + gap + width
             };
-            row.push((width, item_height(te, *text, font, width)));
+            row.push((width, item_height(te, text, font, width)));
         }
         if !row.is_empty() {
             rows.push(row);
@@ -1199,7 +1199,7 @@ mod i18n_layout_tests {
         );
         assert_eq!(layout.rects.len(), items.len());
         for (rect, item) in layout.rects.iter().zip(items.iter()) {
-            let (text_width, _) = te.measure_text(*item, layout.font, None);
+            let (text_width, _) = te.measure_text(item, layout.font, None);
             assert!(
                 rect.width >= text_width + LABEL_PAD_X - 0.01,
                 "button clipped for {item}: {rect:?}"
@@ -1228,7 +1228,7 @@ mod i18n_layout_tests {
     #[test]
     fn overlay_draw_hits_match_layout_and_preserve_indices() {
         let mut te = TextEngine::new();
-        let mut doc = SchimDocument::new(
+        let doc = SchimDocument::new(
             1,
             Arc::new(RgbaFrame::new(8, 8, 1., vec![0; 256]).unwrap()),
             PhysicalRect::new(0, 0, 8, 8),
