@@ -803,7 +803,10 @@ mod tests {
         assert_eq!(zh.tip_translate, "翻译");
         assert_eq!(en.tip_translate, "Translate");
         assert_eq!(fill(zh.tr_engine, &[&"Azure"]), "翻译引擎 Azure › 点击切换");
-        assert_eq!(fill(en.tr_engine, &[&"Azure"]), "Engine Azure › Click to switch");
+        assert_eq!(
+            fill(en.tr_engine, &[&"Azure"]),
+            "Engine Azure › Click to switch"
+        );
     }
 
     #[test]

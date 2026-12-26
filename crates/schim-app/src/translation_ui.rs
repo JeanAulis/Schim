@@ -122,12 +122,7 @@ fn layout_overlay_bar(
     }
     let mut rows: Vec<Vec<(f32, f32)>> = Vec::new();
     if let Some(widths) = single_row {
-        rows.push(
-            widths
-                .into_iter()
-                .map(|w| (w, LABEL_MIN_HEIGHT))
-                .collect(),
-        );
+        rows.push(widths.into_iter().map(|w| (w, LABEL_MIN_HEIGHT)).collect());
     } else {
         font = LABEL_MIN_FONT;
         let widths: Vec<f32> = items
@@ -170,11 +165,13 @@ fn layout_overlay_bar(
     let mut rects = Vec::with_capacity(items.len());
     let mut row_y = y;
     for row in &rows {
-        let row_width = row.iter().map(|(w, _)| *w).sum::<f32>()
-            + gap * ((row.len().saturating_sub(1)) as f32);
+        let row_width =
+            row.iter().map(|(w, _)| *w).sum::<f32>() + gap * ((row.len().saturating_sub(1)) as f32);
         let row_height = row.first().map(|(_, h)| *h).unwrap_or(LABEL_MIN_HEIGHT);
-        let row_x = ((crop.x + crop.right() - row_width) / 2.)
-            .clamp(BAR_MARGIN, (viewport.0 - BAR_MARGIN - row_width).max(BAR_MARGIN));
+        let row_x = ((crop.x + crop.right() - row_width) / 2.).clamp(
+            BAR_MARGIN,
+            (viewport.0 - BAR_MARGIN - row_width).max(BAR_MARGIN),
+        );
         let mut x = row_x;
         for &(width, _) in row {
             rects.push(RectF::new(x, row_y, width, row_height));
@@ -366,10 +363,7 @@ impl Overlay {
                 t.tr_close,
             ]
         } else {
-            vec![
-                self.status.map(|s| s.text(t)).unwrap_or(""),
-                t.tr_close,
-            ]
+            vec![self.status.map(|s| s.text(t)).unwrap_or(""), t.tr_close]
         }
     }
     pub fn click(
@@ -474,8 +468,8 @@ impl Overlay {
             let y = layout.rects.first().map(|r| r.y).unwrap_or(BAR_MARGIN);
             let width = (viewport.0 - 2. * BAR_MARGIN).min(484.);
             let max_text = (width - LABEL_PAD_X).max(1.);
-            let h = (te.measure_text(&text, LABEL_FONT, Some(max_text)).1 + 20.)
-                .min(viewport.1 * 0.45);
+            let h =
+                (te.measure_text(&text, LABEL_FONT, Some(max_text)).1 + 20.).min(viewport.1 * 0.45);
             let top = if y > h + 8. && (toolbar.y >= y || toolbar.bottom() < y - h - 4.) {
                 y - h - 4.
             } else {
@@ -549,7 +543,11 @@ fn preference_hint_text(
     format!(
         "{}\n{}\n{}",
         t.tr_privacy,
-        if c.engine == 0 { t.tr_offline } else { t.tr_hint },
+        if c.engine == 0 {
+            t.tr_offline
+        } else {
+            t.tr_hint
+        },
         message.map(|m| m.text(t)).unwrap_or("")
     )
 }
@@ -733,11 +731,15 @@ impl Preferences {
             *self = Self::default();
             return false;
         }
-        let rows: Vec<RectF> = self.layout.as_ref().map(|l| l.rows.clone()).unwrap_or_else(|| {
-            (0..8)
-                .map(|i| RectF::new(193., 30. + i as f32 * 36., 482., 32.))
-                .collect()
-        });
+        let rows: Vec<RectF> = self
+            .layout
+            .as_ref()
+            .map(|l| l.rows.clone())
+            .unwrap_or_else(|| {
+                (0..8)
+                    .map(|i| RectF::new(193., 30. + i as f32 * 36., 482., 32.))
+                    .collect()
+            });
         if let Some(field) = rows.iter().position(|r| r.contains(p)) {
             self.pending = None;
             self.field = field;
@@ -1209,13 +1211,8 @@ mod i18n_layout_tests {
         assert!(layout.rects[0].width > 78., "English label should grow");
 
         let narrow = (260., 400.);
-        let narrow_layout = layout_overlay_bar(
-            &mut te,
-            &items,
-            crop,
-            RectF::new(0., 0., 0., 0.),
-            narrow,
-        );
+        let narrow_layout =
+            layout_overlay_bar(&mut te, &items, crop, RectF::new(0., 0., 0., 0.), narrow);
         assert_eq!(narrow_layout.rects.len(), items.len());
         let mut rows = BTreeSet::new();
         for rect in &narrow_layout.rects {
@@ -1253,13 +1250,8 @@ mod i18n_layout_tests {
         );
         let t = i18n::t();
         let items = overlay.overlay_items(t, doc.translation.is_empty());
-        let expected = layout_overlay_bar(
-            &mut te,
-            &items,
-            doc.crop_logical_rect(),
-            toolbar,
-            viewport,
-        );
+        let expected =
+            layout_overlay_bar(&mut te, &items, doc.crop_logical_rect(), toolbar, viewport);
         assert_eq!(overlay.hits.len(), items.len());
         for (hit, rect) in overlay.hits.iter().zip(&expected.rects) {
             assert_eq!(hit.x, rect.x);
@@ -1274,7 +1266,9 @@ mod i18n_layout_tests {
             overlay.hit_at(overlay.hits.last().unwrap().center()),
             Some(items.len() - 1)
         );
-        let name_width = te.measure_text(lang_name(t, overlay.lang), expected.font, None).0;
+        let name_width = te
+            .measure_text(lang_name(t, overlay.lang), expected.font, None)
+            .0;
         assert!(overlay.hits[4].width >= name_width + LABEL_PAD_X - 0.01);
     }
 
@@ -1343,10 +1337,7 @@ mod i18n_layout_tests {
         );
         let (_tx, rx) = mpsc::channel::<Result<Vec<Block>, TranslateError>>();
         overlay.rx = Some(rx);
-        assert_eq!(
-            overlay.overlay_items(zh, false),
-            [zh.tr_auth, zh.tr_close]
-        );
+        assert_eq!(overlay.overlay_items(zh, false), [zh.tr_auth, zh.tr_close]);
     }
 
     #[test]

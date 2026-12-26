@@ -293,7 +293,11 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
             .read_to_end(&mut bytes)
             .map(|_| bytes)
     });
-    while child.try_wait().map_err(|_| TranslateError::Network)?.is_none() {
+    while child
+        .try_wait()
+        .map_err(|_| TranslateError::Network)?
+        .is_none()
+    {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
@@ -305,7 +309,10 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
         .join()
         .map_err(|_| TranslateError::Network)?
         .map_err(|_| TranslateError::Network)?;
-    parse_response(&buf, child.wait().map_err(|_| TranslateError::Network)?.code())
+    parse_response(
+        &buf,
+        child.wait().map_err(|_| TranslateError::Network)?.code(),
+    )
 }
 fn parse_response(buf: &[u8], exit: Option<i32>) -> Result<Value> {
     if exit == Some(63) || buf.len() > LIMIT + 3 {
@@ -458,10 +465,7 @@ fn parse_response_maps_http_and_transport_failures() {
         buf.extend_from_slice(status);
         assert_eq!(parse_response(&buf, Some(0)), Err(TranslateError::Auth));
     }
-    assert_eq!(
-        parse_response(b"x429", Some(0)),
-        Err(TranslateError::Rate)
-    );
+    assert_eq!(parse_response(b"x429", Some(0)), Err(TranslateError::Rate));
     for status in [b"500", b"502"] {
         let mut buf = b"x".to_vec();
         buf.extend_from_slice(status);
