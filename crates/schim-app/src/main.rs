@@ -2149,11 +2149,13 @@ fn update_available_notice(update: &AvailableUpdate, silent: bool) -> Option<Str
         return None;
     }
     let t = i18n::t();
-    Some(if update.manual.is_some() || !updater::can_auto_install(update) {
-        i18n::fill(t.update_status_manual_available, &[&update.version])
-    } else {
-        i18n::fill(t.update_status_available, &[&update.version])
-    })
+    Some(
+        if update.manual.is_some() || !updater::can_auto_install(update) {
+            i18n::fill(t.update_status_manual_available, &[&update.version])
+        } else {
+            i18n::fill(t.update_status_available, &[&update.version])
+        },
+    )
 }
 
 fn open_release_page(
@@ -2167,7 +2169,10 @@ fn open_release_page(
     if open(url) {
         Ok(())
     } else {
-        Err(i18n::fill(i18n::t().update_err_open_browser_failed, &[&url]))
+        Err(i18n::fill(
+            i18n::t().update_err_open_browser_failed,
+            &[&url],
+        ))
     }
 }
 

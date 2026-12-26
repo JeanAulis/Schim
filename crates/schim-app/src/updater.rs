@@ -14,13 +14,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use schim_core::i18n::{self, Locale};
 #[cfg(not(windows))]
 use schim_core::sha256_file;
-#[cfg(any(windows, test))]
-use schim_core::{GITHUB_RELEASES_PAGE_URL, ManualDownload};
 use schim_core::{
     AppVersion, AvailableUpdate, GITHUB_RELEASES_API_URL, PostUpdateRecord, ReleaseCheckResult,
     VersionReleaseNote, collect_release_notes, evaluate_releases, parse_github_releases_json,
     parse_sha256sums,
 };
+#[cfg(any(windows, test))]
+use schim_core::{GITHUB_RELEASES_PAGE_URL, ManualDownload};
 use schim_pal::PalError;
 use schim_pal::paths::post_update_record_path;
 use schim_pal::platform::{
@@ -572,7 +572,10 @@ mod tests {
         );
         assert_eq!(x64.version, "1.2.3");
         assert_eq!(x64.tag_name, "v1.2.3");
-        assert_eq!(x64.html_url, format!("{GITHUB_RELEASES_PAGE_URL}/tag/v1.2.3"));
+        assert_eq!(
+            x64.html_url,
+            format!("{GITHUB_RELEASES_PAGE_URL}/tag/v1.2.3")
+        );
         assert!(!x64.prerelease);
         assert_eq!(x64.dmg_name, None);
         assert_eq!(x64.dmg_url, None);
@@ -651,7 +654,10 @@ mod tests {
             "v1.2.3",
             "1.2.3",
             "https://evil.example/release",
-            &["Schim-1.2.3-macos-universal.dmg", "Schim-windows-x86_64.exe"],
+            &[
+                "Schim-1.2.3-macos-universal.dmg",
+                "Schim-windows-x86_64.exe",
+            ],
         );
         let update = windows_update(&rel, "x86_64");
         assert_eq!(

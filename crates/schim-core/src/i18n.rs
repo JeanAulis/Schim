@@ -840,7 +840,10 @@ mod tests {
     fn manual_windows_update_prompts_are_bilingual() {
         let zh = Locale::ZhHans.strings();
         let en = Locale::En.strings();
-        assert_eq!(zh.pref_update_idle_desc, "检查 GitHub Releases 获取最新版本");
+        assert_eq!(
+            zh.pref_update_idle_desc,
+            "检查 GitHub Releases 获取最新版本"
+        );
         assert_eq!(
             en.pref_update_idle_desc,
             "Check GitHub Releases for the latest version"
@@ -855,18 +858,12 @@ mod tests {
         assert!(en_manual.contains("1.2.3") && en_manual.contains("unsigned"));
         assert!(en_manual.contains("-setup.exe") && en_manual.contains(".zip"));
 
-        for text in [
-            zh.pref_update_manual_verify,
-            en.pref_update_manual_verify,
-        ] {
+        for text in [zh.pref_update_manual_verify, en.pref_update_manual_verify] {
             assert!(text.contains("Get-FileHash -Algorithm SHA256 -LiteralPath"));
             assert!(text.contains("SHA256SUMS.txt"));
             assert!(!text.is_empty());
         }
-        for text in [
-            zh.pref_update_manual_no_sums,
-            en.pref_update_manual_no_sums,
-        ] {
+        for text in [zh.pref_update_manual_no_sums, en.pref_update_manual_no_sums] {
             assert!(text.contains("SHA256SUMS.txt"));
             assert!(!text.is_empty());
         }

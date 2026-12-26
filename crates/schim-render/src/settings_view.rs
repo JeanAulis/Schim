@@ -5905,12 +5905,14 @@ mod tests {
                 assert!(desc.contains("1.2.3"), "{desc:?}");
                 assert!(desc.contains(if is_zh { "未签名" } else { "unsigned" }));
                 if let Some(arch) = manual.arch {
-                    assert!(desc.contains(
-                        t.pref_update_manual_arch
-                            .split("{}")
-                            .next()
-                            .unwrap_or_default()
-                    ));
+                    assert!(
+                        desc.contains(
+                            t.pref_update_manual_arch
+                                .split("{}")
+                                .next()
+                                .unwrap_or_default()
+                        )
+                    );
                     assert!(desc.contains(arch));
                 } else {
                     assert!(desc.contains(t.pref_update_manual_no_arch));
