@@ -237,6 +237,7 @@ pub fn translate_local(
 
 fn translation_curl_for(
     policy: &schim_core::network::NetworkProxy,
+    bypass_loopback: bool,
 ) -> Result<std::process::Command, PalError> {
     #[cfg(windows)]
     let mut cmd = {
@@ -252,15 +253,15 @@ fn translation_curl_for(
     #[cfg(not(windows))]
     let mut cmd = std::process::Command::new("/usr/bin/curl");
     crate::network::configure_curl(&mut cmd, policy)?;
-    if policy.mode != schim_core::network::ProxyMode::Direct {
+    if bypass_loopback && policy.mode != schim_core::network::ProxyMode::Direct {
         cmd.args(["--noproxy", "localhost,127.0.0.1,::1"]);
     }
     Ok(cmd)
 }
 
 /// Builds a hidden `curl` command using the shared proxy policy for translation requests.
-pub fn translation_curl() -> Result<std::process::Command, PalError> {
-    translation_curl_for(&crate::network::proxy())
+pub fn translation_curl(bypass_loopback: bool) -> Result<std::process::Command, PalError> {
+    translation_curl_for(&crate::network::proxy(), bypass_loopback)
 }
 
 /// Asks Windows to show its OCR language-pack guidance; other targets have no such prompt.
@@ -536,27 +537,39 @@ mod platform_isolation_tests {
     #[test]
     fn translation_curl_keeps_q_first_and_loopback_exemption() {
         use schim_core::network::{NetworkProxy, ProxyMode};
-        let mut direct = NetworkProxy::custom("http://127.0.0.1:8080").unwrap();
-        direct.mode = ProxyMode::Direct;
-        let cmd = translation_curl_for(&direct).unwrap();
-        let args: Vec<_> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args.join(" ").as_str(), "-q --noproxy *");
+        fn curl_args(cmd: &std::process::Command) -> Vec<String> {
+            cmd.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        }
+        fn has_bypass(args: &[String]) -> bool {
+            args.windows(2).any(|pair| {
+                pair[0] == "--noproxy" && pair[1].as_str() == "localhost,127.0.0.1,::1"
+            })
+        }
+
+        let system = NetworkProxy::default();
+        let args = curl_args(&translation_curl_for(&system, false).unwrap());
+        assert_eq!(args[0].as_str(), "-q");
+        assert!(!args.iter().any(|a| a.as_str() == "--noproxy"));
+        let args = curl_args(&translation_curl_for(&system, true).unwrap());
+        assert_eq!(args[0].as_str(), "-q");
+        assert!(has_bypass(&args));
 
         let custom = NetworkProxy::custom("http://127.0.0.1:8080").unwrap();
-        let cmd = translation_curl_for(&custom).unwrap();
-        let args: Vec<_> = cmd
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
+        let args = curl_args(&translation_curl_for(&custom, false).unwrap());
         assert_eq!(args[0].as_str(), "-q");
-        assert_eq!(args[1].as_str(), "--proxy");
-        assert_eq!(args[2].as_str(), custom.address());
-        assert_eq!(args[3].as_str(), "--noproxy");
-        assert_eq!(args[4].as_str(), "");
-        assert_eq!(args[5].as_str(), "--noproxy");
-        assert_eq!(args[6].as_str(), "localhost,127.0.0.1,::1");
+        assert!(!has_bypass(&args));
+        assert!(!args.iter().any(|a| a.as_str() == "localhost,127.0.0.1,::1"));
+        let args = curl_args(&translation_curl_for(&custom, true).unwrap());
+        assert_eq!(args[0].as_str(), "-q");
+        assert!(has_bypass(&args));
+
+        let mut direct = NetworkProxy::custom("http://127.0.0.1:8080").unwrap();
+        direct.mode = ProxyMode::Direct;
+        let args = curl_args(&translation_curl_for(&direct, true).unwrap());
+        assert_eq!(args[0].as_str(), "-q");
+        assert_eq!(args.join(" ").as_str(), "-q --noproxy *");
+        assert!(!has_bypass(&args));
     }
 }

@@ -209,7 +209,10 @@ fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消");
     }
-    let mut cmd = schim_pal::platform::translation_curl().map_err(|_| NET)?;
+    let bypass_loopback = data.starts_with("url = \"http://localhost:")
+        || data.starts_with("url = \"http://127.0.0.1:")
+        || data.starts_with("url = \"http://[::1]:");
+    let mut cmd = schim_pal::platform::translation_curl(bypass_loopback).map_err(|_| NET)?;
     let mut child = cmd
         .args([
             "-gs",
