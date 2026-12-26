@@ -609,14 +609,15 @@ impl PinGesture {
         Self::DoubleEdit,
         Self::Disabled,
     ];
-    pub fn label(self) -> &'static str {
-        let t = crate::i18n::t();
+    pub fn label(self, middle: bool, t: &crate::i18n::Strings) -> &'static str {
         match self {
+            Self::Edit if middle => t.gesture_single_edit,
+            Self::Close if middle => t.gesture_single_close,
             Self::Edit => t.gesture_edit,
             Self::Close => t.gesture_close,
             Self::DoubleClose => t.gesture_double_close,
             Self::DoubleEdit => t.gesture_double_edit,
-            Self::Disabled => t.opt_disabled,
+            Self::Disabled => t.gesture_disabled,
         }
     }
     pub fn on_press(self, double: bool) -> Option<Self> {
@@ -864,6 +865,22 @@ impl ShortcutConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_menu_actions_have_distinct_labels_in_each_language() {
+        for locale in crate::i18n::Locale::ALL {
+            for (middle, actions) in [
+                (true, PinGesture::MIDDLE.as_slice()),
+                (false, PinGesture::LEFT.as_slice()),
+            ] {
+                let labels: std::collections::HashSet<_> = actions
+                    .iter()
+                    .map(|action| action.label(middle, locale.strings()))
+                    .collect();
+                assert_eq!(labels.len(), actions.len(), "{locale:?} {labels:?}");
+            }
+        }
+    }
 
     #[test]
     fn pin_and_capture_gestures_are_independent() {
