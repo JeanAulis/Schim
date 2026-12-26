@@ -174,6 +174,7 @@ pub struct SettingsWindow {
     update_status: UpdateStatus,
     active_category: SettingsCategory,
     open_dropdown: Option<DropdownId>,
+    pending_middle: Option<(Instant, ShortcutSlot, HotkeyBinding)>,
     recording_slot: Option<ShortcutSlot>,
     /// Recognises the double clicks recorded as mouse-gesture shortcuts.
     clicks: ClickTracker,
@@ -271,6 +272,7 @@ impl SettingsWindow {
             update_status,
             active_category: SettingsCategory::General,
             open_dropdown: None,
+            pending_middle: None,
             recording_slot: None,
             clicks: ClickTracker::new(double_click_interval(), DOUBLE_CLICK_SLOP),
             hovered_button: None,
@@ -359,6 +361,22 @@ impl SettingsWindow {
         self.status_message.push_str(time);
         self.status_is_error = false;
         self.saved_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+    }
+
+    pub fn poll_middle(&mut self, now: Instant) -> (Option<Instant>, SettingsOutcome) {
+        let Some((at, slot, binding)) = self.pending_middle else {
+            return (None, SettingsOutcome::None);
+        };
+        if self.recording_slot != Some(slot) {
+            self.pending_middle = None;
+            return (None, SettingsOutcome::None);
+        }
+        if at > now {
+            return (Some(at), SettingsOutcome::None);
+        }
+        self.pending_middle = None;
+        self.clicks.reset();
+        (None, self.commit_recorded_binding(slot, binding))
     }
 
     pub fn poll_saved_status(&mut self, now: Instant) -> Option<Instant> {
@@ -516,6 +534,8 @@ impl SettingsWindow {
                 scroll_capture_quality: self.config.scroll_capture_quality,
                 screenshot_format: self.config.screenshot_format,
                 jpeg_quality: self.config.jpeg_quality,
+                capture_delay: self.config.capture_delay,
+                record_delay: self.config.record_delay,
                 show_capture_cursor: self.config.show_capture_cursor,
                 auto_save_enabled: self.config.auto_save.enabled,
                 auto_save_dir_display: &auto_save_dir_display,
@@ -654,6 +674,10 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
+        if state == ElementState::Pressed && button != MouseButton::Middle {
+            self.pending_middle = None;
+        }
+
         if state == ElementState::Pressed
             && let Some(slot) = self.recording_slot
             && let Some(outcome) = self.record_mouse_press(slot, button)
@@ -1029,6 +1053,21 @@ impl SettingsWindow {
     ) -> Option<SettingsOutcome> {
         let pt = self.cursor_logical;
         let gesture = match button {
+            MouseButton::Middle if slot.accepts_mouse() => {
+                let now = Instant::now();
+                if !self.clicks.press(ClickButton::Middle, now, pt) {
+                    self.pending_middle = Some((
+                        now + self.clicks.interval(),
+                        slot,
+                        HotkeyBinding::mouse(
+                            shortcut_modifiers(self.modifiers),
+                            MouseGesture::MiddleClick,
+                        ),
+                    ));
+                    return Some(SettingsOutcome::None);
+                }
+                MouseGesture::DoubleMiddleClick
+            }
             MouseButton::Middle => MouseGesture::MiddleClick,
             MouseButton::Right => {
                 if !self.clicks.press(ClickButton::Right, Instant::now(), pt) {
@@ -1058,6 +1097,7 @@ impl SettingsWindow {
         slot: ShortcutSlot,
         binding: HotkeyBinding,
     ) -> SettingsOutcome {
+        self.pending_middle = None;
         match self.config.shortcuts.try_set(slot, binding) {
             Ok(()) => {
                 self.recording_slot = None;
@@ -1296,6 +1336,31 @@ impl SettingsWindow {
             DropdownId::JpegQuality => {
                 if let Some(&q) = JPEG_QUALITY_PRESETS.get(idx) {
                     self.config.jpeg_quality = q;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::CaptureDelay | DropdownId::RecordDelay => {
+                if let Some(&value) = schim_core::settings::DELAYS.get(idx) {
+                    if dd_id == DropdownId::CaptureDelay {
+                        self.config.capture_delay = value;
+                    } else {
+                        self.config.record_delay = value;
+                    }
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::PinDoubleLeft => {
+                if let Some(&value) = schim_core::shortcut::PinGesture::LEFT.get(idx) {
+                    self.config.shortcuts.pin_double_left = value;
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::PinMiddle => {
+                if let Some(&value) = schim_core::shortcut::PinGesture::MIDDLE.get(idx) {
+                    self.config.shortcuts.pin_middle = value;
                 } else {
                     changed = false;
                 }

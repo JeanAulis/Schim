@@ -5,11 +5,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use schim_core::shortcut::PinGesture;
 use schim_core::{
     AnnotationNode, AutoSaveCaptureKind, ColorRgba, ControlHandleKind, FilterMode, LogicalRect,
     MonitorInfo, NodeId, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions,
     ShortcutConfig, TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator,
 };
+use schim_core::{ClickButton, ClickTracker, DOUBLE_CLICK_SLOP};
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     BaseDraw, BaseLayer, FilterPipelineCache, GpuContext, PIN_TOOLBAR_MIN_WIDTH, PinActionKind,
@@ -93,7 +95,7 @@ pub struct PinWindow {
     drag_mode: PinDragMode,
     ime_edit: Option<ActiveImeEdit>,
     modifiers: ModifiersState,
-    last_click: Option<(Instant, PointF)>,
+    clicks: ClickTracker,
     save_dir: PathBuf,
     screenshot_export: ScreenshotExportOptions,
     auto_save_enabled: bool,
@@ -193,7 +195,10 @@ impl PinWindow {
             drag_mode: PinDragMode::None,
             ime_edit: None,
             modifiers: ModifiersState::empty(),
-            last_click: None,
+            clicks: ClickTracker::new(
+                schim_pal::platform::double_click_interval(),
+                DOUBLE_CLICK_SLOP,
+            ),
             save_dir,
             screenshot_export,
             auto_save_enabled,
@@ -506,8 +511,14 @@ impl PinWindow {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> PinEventOutcome {
+        if state == ElementState::Released {
+            self.clicks.release(self.cursor_view);
+        }
         if button == MouseButton::Middle && state == ElementState::Pressed {
-            return PinEventOutcome::CloseSelf;
+            let double = self
+                .clicks
+                .press(ClickButton::Middle, Instant::now(), self.cursor_view);
+            return self.apply_pin_gesture(self.shortcuts.pin_middle.on_press(double));
         }
         if button != MouseButton::Left {
             return PinEventOutcome::None;
@@ -519,11 +530,8 @@ impl PinWindow {
         match state {
             ElementState::Pressed => {
                 let is_double_click = self
-                    .last_click
-                    .map(|(t, p)| t.elapsed().as_millis() < 350 && p.distance_to(pt_view) < 6.0)
-                    .unwrap_or(false);
-                self.last_click = Some((Instant::now(), pt_view));
-
+                    .clicks
+                    .press(ClickButton::Left, Instant::now(), pt_view);
                 if let Some(ime) = self.ime_edit.take() {
                     commit_ime_edit(ime, &mut self.doc);
                 }
@@ -563,9 +571,9 @@ impl PinWindow {
                             PinActionKind::Close => PinEventOutcome::CloseSelf,
                         };
                     }
-                    if is_double_click {
-                        self.enter_editing_mode();
-                        return PinEventOutcome::Redraw;
+                    if is_double_click && self.shortcuts.pin_double_left != PinGesture::Disabled {
+                        return self
+                            .apply_pin_gesture(self.shortcuts.pin_double_left.on_press(true));
                     }
                     let _ = self.window.drag_window();
                     return PinEventOutcome::None;
@@ -731,6 +739,9 @@ impl PinWindow {
         }
 
         let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers);
+        if pressed_binding == Some(self.shortcuts.local_close_pin) {
+            return PinEventOutcome::CloseSelf;
+        }
         if pressed_binding == Some(self.shortcuts.local_edit_pin) {
             if self.is_editing {
                 self.exit_editing_mode();
@@ -822,6 +833,16 @@ impl PinWindow {
         text_engine: &mut TextEngine,
     ) -> PinEventOutcome {
         match btn {
+            ToolbarButtonKind::Watermark => {
+                self.exit_ocr_mode();
+                self.active_tool = ToolKind::Select;
+                let (pt, style) = crate::editor_helpers::watermark(
+                    self.doc.crop_logical_rect(),
+                    self.active_color,
+                );
+                self.open_ime_at(None, pt, schim_core::i18n::t().watermark_sample, style);
+                PinEventOutcome::Redraw
+            }
             ToolbarButtonKind::Tool(t) => {
                 self.exit_ocr_mode();
                 self.active_tool = t;
@@ -885,6 +906,21 @@ impl PinWindow {
             }
             ToolbarButtonKind::Cancel => {
                 self.exit_editing_mode();
+                PinEventOutcome::Redraw
+            }
+            _ => PinEventOutcome::None,
+        }
+    }
+
+    fn apply_pin_gesture(&mut self, action: Option<PinGesture>) -> PinEventOutcome {
+        match action {
+            Some(PinGesture::Close) => PinEventOutcome::CloseSelf,
+            Some(PinGesture::Edit) => {
+                if self.is_editing {
+                    self.exit_editing_mode();
+                } else {
+                    self.enter_editing_mode();
+                }
                 PinEventOutcome::Redraw
             }
             _ => PinEventOutcome::None,

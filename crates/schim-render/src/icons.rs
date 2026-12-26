@@ -35,6 +35,8 @@ pub(crate) enum Icon {
     Redo,
     Pin,
     Ocr,
+    Scan,
+    Watermark,
     Translate,
     Globe,
     Video,
@@ -224,6 +226,26 @@ impl Icon {
                     &[
                         line("M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 Z M3 12 H21"),
                         ghost_line("M12 3 C6 8 6 16 12 21 C18 16 18 8 12 3 Z"),
+                    ]
+                }
+            }
+            Self::Scan => {
+                const {
+                    &[
+                        line(
+                            "M3 8V3H8 M16 3H21V8 M21 16V21H16 M8 21H3V16 M7 7V17 M10 7V17 M14 7V17 M17 7V17",
+                        ),
+                        ghost_line("M3 12H21"),
+                    ]
+                }
+            }
+            Self::Watermark => {
+                const {
+                    &[
+                        line(
+                            "M5 17V15Q5 13 8 13H9V11L8 7A4 4 0 1 1 16 7L15 11V13H16Q19 13 19 15V17Z",
+                        ),
+                        ghost_line("M4 21H20"),
                     ]
                 }
             }
@@ -422,7 +444,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 38] = [
+    const ALL: [Icon; 40] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -439,6 +461,8 @@ mod tests {
         Icon::Redo,
         Icon::Pin,
         Icon::Ocr,
+        Icon::Scan,
+        Icon::Watermark,
         Icon::Translate,
         Icon::Globe,
         Icon::Video,

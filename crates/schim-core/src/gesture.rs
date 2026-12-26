@@ -14,6 +14,7 @@ pub const DOUBLE_CLICK_SLOP: f32 = 6.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClickButton {
     Left,
+    Middle,
     Right,
 }
 

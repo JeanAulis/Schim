@@ -1,4 +1,4 @@
-//! Schim macOS menubar agent: instant capture, non-destructive pins, Vision OCR, and recording.
+//! Schim desktop agent for macOS and Windows.
 
 #![cfg_attr(
     all(not(debug_assertions), target_os = "windows"),
@@ -6,9 +6,11 @@
 )]
 
 mod auto_save;
+mod barcode;
 mod capture_session;
 mod components;
 mod config;
+mod countdown;
 mod editor_helpers;
 mod hover_tooltip;
 #[cfg(target_os = "macos")]
@@ -378,6 +380,7 @@ impl PendingCapture {
 const CAPTURE_CACHE_IDLE: Duration = Duration::from_secs(8);
 
 struct SchimApp {
+    countdown: Option<countdown::Countdown>,
     pending_capture: Option<PendingCapture>,
     capture_generation: u64,
     reset_snapshot: Option<ResetSnapshot>,
@@ -775,6 +778,7 @@ impl SchimApp {
             hotkey_conflicts: Vec::new(),
             capturer: default_capturer().into(),
             capture_cache_expires: None,
+            countdown: None,
             pending_capture: None,
             capture_generation: 0,
             capture_sessions: HashMap::new(),
@@ -850,6 +854,9 @@ impl SchimApp {
         intent: CaptureIntent,
         started: Instant,
     ) {
+        if self.countdown.take().is_some() {
+            self.status_toast = None;
+        }
         if self.pending_capture.is_some() || !self.capture_sessions.is_empty() {
             return;
         }
@@ -1426,6 +1433,7 @@ impl SchimApp {
     }
 
     fn begin_shutdown(&mut self, action: Shutdown, event_loop: &ActiveEventLoop) {
+        self.countdown = None;
         self.shutdown = Some(action);
         self.recording_done = None;
         self.stop_recording_session();
@@ -2250,8 +2258,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
     /// sleeps until the next event: hovering never turns into a redraw loop.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
+        let timer_wake = self.tick_countdown(event_loop, now);
         self.expire_capture_cache(now);
         let mut next_wake = self.capture_cache_expires;
+        if let Some(at) = timer_wake {
+            next_wake = Some(next_wake.map_or(at, |n| n.min(at)));
+        }
         let mut handle = |poll: TooltipPoll, window: &Window| match poll {
             TooltipPoll::Idle => {}
             TooltipPoll::Show => window.request_redraw(),
@@ -2282,6 +2294,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             } else {
                 next_wake = Some(next_wake.map_or(snapshot.expires, |n| n.min(snapshot.expires)));
             }
+        }
+        if let Some(sw) = &mut self.settings_win {
+            let (wake, outcome) = sw.poll_middle(now);
+            if let Some(at) = wake {
+                next_wake = Some(next_wake.map_or(at, |n| n.min(at)));
+            }
+            self.handle_settings_outcome(event_loop, outcome);
         }
         if let Some(sw) = &mut self.settings_win
             && let Some(at) = sw.poll_saved_status(now)
@@ -2455,7 +2474,14 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             }
             AppUserEvent::Action(SystemAction::StartCapture, started) => {
                 tracing::info!("starting area capture");
-                self.start_capture_session(event_loop, CaptureIntent::Standard, started);
+                if self.pending_capture.is_none() && self.capture_sessions.is_empty() {
+                    self.schedule_capture(
+                        event_loop,
+                        countdown::Task::Screenshot,
+                        self.config.capture_delay,
+                        started,
+                    );
+                }
             }
             AppUserEvent::Action(SystemAction::StartTranslation, started) => {
                 self.start_capture_session(event_loop, CaptureIntent::Translate, started);
@@ -2467,7 +2493,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Action(SystemAction::StartRecording, started) => {
                 if self.recording.is_some() {
                     self.stop_recording_session();
-                } else {
+                } else if !self.cancel_countdown() {
                     let format = match self.config.default_recording_format {
                         RecordingFormatPref::Mp4 => RecordingFormat::Mp4,
                         RecordingFormatPref::Gif => RecordingFormat::Gif,
@@ -2481,6 +2507,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
             }
             AppUserEvent::Action(SystemAction::StopRecording, _) => {
+                self.cancel_countdown();
                 self.stop_recording_session();
             }
             AppUserEvent::Action(SystemAction::UnlockAllPins, _) => {
@@ -2990,7 +3017,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     format,
                 } => {
                     self.close_all_capture_sessions();
-                    self.start_recording_session(event_loop, &monitor, region_local, format);
+                    self.schedule_capture(
+                        event_loop,
+                        countdown::Task::Recording(monitor, region_local, format),
+                        self.config.record_delay,
+                        Instant::now(),
+                    );
                 }
                 SessionAction::BeginScrollCapture {
                     monitor,

@@ -29,7 +29,6 @@ const REDO: &str = "⇧⌘Z";
 const SAVE: &str = "⌘S";
 const SAVE_AS: &str = "⇧⌘S";
 const COPY: &str = "⌘C";
-const ESCAPE: &str = "Esc";
 
 fn tool_name(t: &Strings, tool: ToolKind) -> &'static str {
     match tool {
@@ -89,6 +88,8 @@ fn toolbar_tooltip_with_strings(
         ToolbarButtonKind::Redo => with_key(t.tip_redo, REDO),
         ToolbarButtonKind::Pin => with_key(t.tip_pin, &shortcuts.local_pin.display_platform()),
         ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_platform()),
+        ToolbarButtonKind::Scan => t.scan_tip.into(),
+        ToolbarButtonKind::Watermark => t.watermark_tip.into(),
         ToolbarButtonKind::Translate => t.tip_translate.into(),
         ToolbarButtonKind::RecordMp4 => t.tip_record_mp4.to_owned(),
         ToolbarButtonKind::RecordGif => t.tip_record_gif.to_owned(),
@@ -150,7 +151,10 @@ fn pin_action_tooltip_with_strings(
             shortcuts.local_passthrough.display_platform(),
         ),
         PinActionKind::Copy => (t.tip_copy, COPY.to_owned()),
-        PinActionKind::Close => (t.tip_pin_close, ESCAPE.to_owned()),
+        PinActionKind::Close => (
+            t.tip_pin_close,
+            shortcuts.local_close_pin.display_platform(),
+        ),
     };
     i18n::fill(template, &[&key])
 }

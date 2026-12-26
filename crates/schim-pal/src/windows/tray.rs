@@ -136,7 +136,10 @@ fn select_action(hwnd: HWND, shortcuts: &ShortcutConfig, state: &State) -> Optio
             label(t.tray_unlock_pins, shortcuts.global_unlock_pins),
             UnlockAllPins,
         ),
-        (t.tray_close_pins.into(), CloseAllPins),
+        (
+            label(t.tray_close_pins, shortcuts.global_close_pins),
+            CloseAllPins,
+        ),
         (t.tray_shortcut_settings.into(), OpenShortcutSettings),
         (t.tray_reload_config.into(), ReloadConfig),
         (
