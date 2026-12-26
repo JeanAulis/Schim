@@ -53,6 +53,7 @@ impl ShortcutModifiers {
 pub enum MouseGesture {
     /// Pressing the middle button (scroll wheel) once.
     MiddleClick,
+    DoubleMiddleClick,
     /// Two left presses within the double-click interval and distance tolerance.
     DoubleLeftClick,
     /// Two right presses within the double-click interval and distance tolerance.
@@ -60,8 +61,9 @@ pub enum MouseGesture {
 }
 
 impl MouseGesture {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::MiddleClick,
+        Self::DoubleMiddleClick,
         Self::DoubleLeftClick,
         Self::DoubleRightClick,
     ];
@@ -69,6 +71,7 @@ impl MouseGesture {
     /// Canonical token written to `config.toml`.
     pub const fn config_token(self) -> &'static str {
         match self {
+            Self::DoubleMiddleClick => "DoubleClickMiddle",
             Self::MiddleClick => "MouseMiddle",
             Self::DoubleLeftClick => "DoubleClickLeft",
             Self::DoubleRightClick => "DoubleClickRight",
@@ -78,6 +81,7 @@ impl MouseGesture {
     /// Parses a lowercase token; accepts the canonical form plus a few readable aliases.
     fn from_lower_token(lower: &str) -> Option<Self> {
         match lower {
+            "doubleclickmiddle" | "middledoubleclick" => Some(Self::DoubleMiddleClick),
             "mousemiddle" | "middleclick" | "middle" => Some(Self::MiddleClick),
             "doubleclickleft" | "leftdoubleclick" | "doubleclick" => Some(Self::DoubleLeftClick),
             "doubleclickright" | "rightdoubleclick" => Some(Self::DoubleRightClick),
@@ -89,6 +93,7 @@ impl MouseGesture {
     pub fn label(self) -> &'static str {
         let t = crate::i18n::t();
         match self {
+            Self::DoubleMiddleClick => t.mouse_double_middle_click,
             Self::MiddleClick => t.mouse_middle_click,
             Self::DoubleLeftClick => t.mouse_double_left_click,
             Self::DoubleRightClick => t.mouse_double_right_click,
@@ -424,9 +429,11 @@ pub enum ShortcutSlot {
     GlobalOcr,
     GlobalTranslate,
     GlobalRecord,
+    GlobalClosePins,
     GlobalUnlockPins,
     GlobalToggleCursor,
     LocalPin,
+    LocalClosePin,
     LocalEditPin,
     LocalOcr,
     LocalPassthrough,
@@ -437,16 +444,18 @@ pub enum ShortcutSlot {
     CaptureSave,
     /// After capture: hand the selection off to scrolling ("long") screenshot mode.
     CaptureScroll,
+    CaptureEdit,
     /// After capture: discard and close the overlay.
     CaptureCancel,
 }
 
 impl ShortcutSlot {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 18] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
         Self::GlobalTranslate,
         Self::GlobalRecord,
+        Self::GlobalClosePins,
         Self::GlobalUnlockPins,
         Self::GlobalToggleCursor,
         Self::CaptureCopy,
@@ -454,29 +463,34 @@ impl ShortcutSlot {
         Self::LocalPin,
         Self::LocalOcr,
         Self::CaptureScroll,
+        Self::CaptureEdit,
         Self::CaptureCancel,
+        Self::LocalClosePin,
         Self::LocalEditPin,
         Self::LocalPassthrough,
         Self::LocalCopyColor,
     ];
 
-    pub const GLOBAL_SLOTS: [Self; 6] = [
+    pub const GLOBAL_SLOTS: [Self; 7] = [
         Self::GlobalCapture,
         Self::GlobalOcr,
         Self::GlobalTranslate,
         Self::GlobalRecord,
+        Self::GlobalClosePins,
         Self::GlobalUnlockPins,
         Self::GlobalToggleCursor,
     ];
 
     /// Every in-app (non-global) slot; one binding may be used by only one of them.
-    pub const LOCAL_SLOTS: [Self; 9] = [
+    pub const LOCAL_SLOTS: [Self; 11] = [
         Self::CaptureCopy,
         Self::CaptureSave,
         Self::LocalPin,
         Self::LocalOcr,
         Self::CaptureScroll,
+        Self::CaptureEdit,
         Self::CaptureCancel,
+        Self::LocalClosePin,
         Self::LocalEditPin,
         Self::LocalPassthrough,
         Self::LocalCopyColor,
@@ -484,17 +498,19 @@ impl ShortcutSlot {
 
     /// Actions available once a capture selection is confirmed; these also accept mouse
     /// gestures. Listed in the order the Settings window shows them.
-    pub const CAPTURE_ACTION_SLOTS: [Self; 6] = [
+    pub const CAPTURE_ACTION_SLOTS: [Self; 7] = [
         Self::CaptureCopy,
         Self::CaptureSave,
         Self::LocalPin,
         Self::LocalOcr,
         Self::CaptureScroll,
+        Self::CaptureEdit,
         Self::CaptureCancel,
     ];
 
     /// Local slots outside the after-capture actions (pin windows, colour picker).
-    pub const PIN_AND_PICKER_SLOTS: [Self; 3] = [
+    pub const PIN_AND_PICKER_SLOTS: [Self; 4] = [
+        Self::LocalClosePin,
         Self::LocalEditPin,
         Self::LocalPassthrough,
         Self::LocalCopyColor,
@@ -507,6 +523,7 @@ impl ShortcutSlot {
                 | Self::GlobalOcr
                 | Self::GlobalTranslate
                 | Self::GlobalRecord
+                | Self::GlobalClosePins
                 | Self::GlobalUnlockPins
                 | Self::GlobalToggleCursor
         )
@@ -526,9 +543,11 @@ impl ShortcutSlot {
             Self::GlobalOcr => t.slot_global_ocr,
             Self::GlobalTranslate => t.slot_global_translate,
             Self::GlobalRecord => t.slot_global_record,
+            Self::GlobalClosePins => t.tray_close_pins,
             Self::GlobalUnlockPins => t.slot_global_unlock_pins,
             Self::GlobalToggleCursor => t.slot_global_toggle_cursor,
             Self::LocalPin => t.slot_local_pin,
+            Self::LocalClosePin => t.slot_local_close_pin,
             Self::LocalEditPin => t.slot_local_edit_pin,
             Self::LocalOcr => t.slot_local_ocr,
             Self::LocalPassthrough => t.slot_local_passthrough,
@@ -536,6 +555,7 @@ impl ShortcutSlot {
             Self::CaptureCopy => t.slot_capture_copy,
             Self::CaptureSave => t.slot_capture_save,
             Self::CaptureScroll => t.slot_capture_scroll,
+            Self::CaptureEdit => t.capture_edit,
             Self::CaptureCancel => t.slot_capture_cancel,
         }
     }
@@ -569,6 +589,46 @@ impl fmt::Display for ShortcutError {
 
 impl std::error::Error for ShortcutError {}
 
+/// A single assignment per button prevents the first click of a double-click closing a pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PinGesture {
+    Edit,
+    Close,
+    DoubleEdit,
+    DoubleClose,
+    #[serde(other)]
+    Disabled,
+}
+impl PinGesture {
+    pub const LEFT: [Self; 3] = [Self::Edit, Self::Close, Self::Disabled];
+    pub const MIDDLE: [Self; 5] = [
+        Self::Close,
+        Self::Edit,
+        Self::DoubleClose,
+        Self::DoubleEdit,
+        Self::Disabled,
+    ];
+    pub fn label(self) -> &'static str {
+        let t = crate::i18n::t();
+        match self {
+            Self::Edit => t.gesture_edit,
+            Self::Close => t.gesture_close,
+            Self::DoubleClose => t.gesture_double_close,
+            Self::DoubleEdit => t.gesture_double_edit,
+            Self::Disabled => t.opt_disabled,
+        }
+    }
+    pub fn on_press(self, double: bool) -> Option<Self> {
+        match self {
+            Self::DoubleEdit => double.then_some(Self::Edit),
+            Self::DoubleClose => double.then_some(Self::Close),
+            Self::Disabled => None,
+            action => Some(action),
+        }
+    }
+}
+
 /// Persisted custom shortcut map stored under `[shortcuts]` in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -577,9 +637,13 @@ pub struct ShortcutConfig {
     pub global_ocr: HotkeyBinding,
     pub global_translate: HotkeyBinding,
     pub global_record: HotkeyBinding,
+    pub global_close_pins: HotkeyBinding,
     pub global_unlock_pins: HotkeyBinding,
     pub global_toggle_cursor: HotkeyBinding,
     pub local_pin: HotkeyBinding,
+    pub local_close_pin: HotkeyBinding,
+    pub pin_double_left: PinGesture,
+    pub pin_middle: PinGesture,
     pub local_edit_pin: HotkeyBinding,
     pub local_ocr: HotkeyBinding,
     pub local_passthrough: HotkeyBinding,
@@ -587,6 +651,7 @@ pub struct ShortcutConfig {
     pub capture_copy: HotkeyBinding,
     pub capture_save: HotkeyBinding,
     pub capture_scroll: HotkeyBinding,
+    pub capture_edit: HotkeyBinding,
     pub capture_cancel: HotkeyBinding,
 }
 
@@ -619,6 +684,14 @@ impl Default for ShortcutConfig {
                 ShortcutKey::Char('T'),
             ),
             global_record: HotkeyBinding::new(primary_shift, ShortcutKey::Char('R')),
+            global_close_pins: HotkeyBinding::new(
+                ShortcutModifiers {
+                    alt: true,
+                    shift: true,
+                    ..ShortcutModifiers::NONE
+                },
+                ShortcutKey::Char('X'),
+            ),
             global_unlock_pins: HotkeyBinding::new(primary_shift, ShortcutKey::Char('U')),
             global_toggle_cursor: HotkeyBinding::new(
                 ShortcutModifiers {
@@ -629,6 +702,9 @@ impl Default for ShortcutConfig {
                 ShortcutKey::Char('M'),
             ),
             local_pin: HotkeyBinding::key_only(ShortcutKey::Char('T')),
+            local_close_pin: HotkeyBinding::key_only(ShortcutKey::Char('X')),
+            pin_double_left: PinGesture::Edit,
+            pin_middle: PinGesture::Close,
             local_edit_pin: HotkeyBinding::key_only(ShortcutKey::Char('E')),
             local_ocr: HotkeyBinding::key_only(ShortcutKey::Char('O')),
             local_passthrough: HotkeyBinding::key_only(ShortcutKey::Char('P')),
@@ -636,6 +712,7 @@ impl Default for ShortcutConfig {
             capture_copy: HotkeyBinding::key_only(ShortcutKey::Enter),
             capture_save: HotkeyBinding::new(primary, ShortcutKey::Char('S')),
             capture_scroll: HotkeyBinding::key_only(ShortcutKey::Char('L')),
+            capture_edit: HotkeyBinding::key_only(ShortcutKey::Char('B')),
             capture_cancel: HotkeyBinding::key_only(ShortcutKey::Escape),
         }
     }
@@ -648,9 +725,11 @@ impl ShortcutConfig {
             ShortcutSlot::GlobalOcr => self.global_ocr,
             ShortcutSlot::GlobalTranslate => self.global_translate,
             ShortcutSlot::GlobalRecord => self.global_record,
+            ShortcutSlot::GlobalClosePins => self.global_close_pins,
             ShortcutSlot::GlobalUnlockPins => self.global_unlock_pins,
             ShortcutSlot::GlobalToggleCursor => self.global_toggle_cursor,
             ShortcutSlot::LocalPin => self.local_pin,
+            ShortcutSlot::LocalClosePin => self.local_close_pin,
             ShortcutSlot::LocalEditPin => self.local_edit_pin,
             ShortcutSlot::LocalOcr => self.local_ocr,
             ShortcutSlot::LocalPassthrough => self.local_passthrough,
@@ -658,6 +737,7 @@ impl ShortcutConfig {
             ShortcutSlot::CaptureCopy => self.capture_copy,
             ShortcutSlot::CaptureSave => self.capture_save,
             ShortcutSlot::CaptureScroll => self.capture_scroll,
+            ShortcutSlot::CaptureEdit => self.capture_edit,
             ShortcutSlot::CaptureCancel => self.capture_cancel,
         }
     }
@@ -668,9 +748,11 @@ impl ShortcutConfig {
             ShortcutSlot::GlobalOcr => self.global_ocr = binding,
             ShortcutSlot::GlobalTranslate => self.global_translate = binding,
             ShortcutSlot::GlobalRecord => self.global_record = binding,
+            ShortcutSlot::GlobalClosePins => self.global_close_pins = binding,
             ShortcutSlot::GlobalUnlockPins => self.global_unlock_pins = binding,
             ShortcutSlot::GlobalToggleCursor => self.global_toggle_cursor = binding,
             ShortcutSlot::LocalPin => self.local_pin = binding,
+            ShortcutSlot::LocalClosePin => self.local_close_pin = binding,
             ShortcutSlot::LocalEditPin => self.local_edit_pin = binding,
             ShortcutSlot::LocalOcr => self.local_ocr = binding,
             ShortcutSlot::LocalPassthrough => self.local_passthrough = binding,
@@ -678,6 +760,7 @@ impl ShortcutConfig {
             ShortcutSlot::CaptureCopy => self.capture_copy = binding,
             ShortcutSlot::CaptureSave => self.capture_save = binding,
             ShortcutSlot::CaptureScroll => self.capture_scroll = binding,
+            ShortcutSlot::CaptureEdit => self.capture_edit = binding,
             ShortcutSlot::CaptureCancel => self.capture_cancel = binding,
         }
     }
@@ -698,6 +781,34 @@ impl ShortcutConfig {
             if self.get(slot).key.is_mouse() && !slot.accepts_mouse() {
                 self.set_unchecked(slot, defaults.get(slot));
                 reset.push(slot);
+            }
+        }
+        if !PinGesture::LEFT.contains(&self.pin_double_left) {
+            self.pin_double_left = PinGesture::Disabled;
+        }
+        // Prefer user bindings from earlier versions over newly added defaults.
+        for slot in [
+            ShortcutSlot::LocalClosePin,
+            ShortcutSlot::CaptureEdit,
+            ShortcutSlot::GlobalClosePins,
+        ] {
+            let peers: &[ShortcutSlot] = if slot.is_global() {
+                &ShortcutSlot::GLOBAL_SLOTS
+            } else {
+                &ShortcutSlot::LOCAL_SLOTS
+            };
+            if peers
+                .iter()
+                .any(|&peer| peer != slot && self.get(peer) == self.get(slot))
+            {
+                let modifiers = defaults.get(slot).modifiers;
+                if let Some(binding) = ('A'..='Z')
+                    .map(|key| HotkeyBinding::new(modifiers, ShortcutKey::Char(key)))
+                    .find(|binding| peers.iter().all(|&peer| self.get(peer) != *binding))
+                {
+                    self.set_unchecked(slot, binding);
+                    reset.push(slot);
+                }
             }
         }
         reset
@@ -730,7 +841,17 @@ impl ShortcutConfig {
         };
 
         for &peer in peer_slots {
-            if peer != slot && self.get(peer) == binding {
+            let other = self.get(peer);
+            // A single middle click fires immediately. Never let it consume the
+            // first half of an assigned double click with the same modifiers.
+            let middle_conflict = other.modifiers == binding.modifiers
+                && [other, binding].iter().all(|b| {
+                    matches!(
+                        b.mouse_gesture(),
+                        Some(MouseGesture::MiddleClick | MouseGesture::DoubleMiddleClick)
+                    )
+                });
+            if peer != slot && (other == binding || middle_conflict) {
                 return Err(ShortcutError::Conflict { existing: peer });
             }
         }
@@ -743,6 +864,58 @@ impl ShortcutConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_and_capture_gestures_are_independent() {
+        let mut cfg = ShortcutConfig::default();
+        assert_eq!(cfg.pin_middle.on_press(false), Some(PinGesture::Close));
+        cfg.pin_middle = PinGesture::DoubleEdit;
+        assert_eq!(cfg.pin_middle.on_press(false), None);
+        assert_eq!(cfg.pin_middle.on_press(true), Some(PinGesture::Edit));
+        assert_eq!(
+            PinGesture::DoubleClose.on_press(true),
+            Some(PinGesture::Close)
+        );
+        assert_eq!(PinGesture::Disabled.on_press(true), None);
+        let double = "DoubleClickMiddle".parse().unwrap();
+        cfg.try_set(ShortcutSlot::CaptureEdit, double).unwrap();
+        assert_eq!(
+            cfg.capture_action_for(double),
+            Some(ShortcutSlot::CaptureEdit)
+        );
+        assert_eq!(cfg.capture_action_for("MouseMiddle".parse().unwrap()), None);
+        assert!(matches!(
+            cfg.try_set(ShortcutSlot::CaptureCancel, "MouseMiddle".parse().unwrap()),
+            Err(ShortcutError::Conflict {
+                existing: ShortcutSlot::CaptureEdit
+            })
+        ));
+        cfg.try_set(
+            ShortcutSlot::CaptureCancel,
+            "Alt+MouseMiddle".parse().unwrap(),
+        )
+        .unwrap();
+        let parsed: ShortcutConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn added_shortcuts_do_not_shadow_legacy_custom_keys() {
+        let mut cfg: ShortcutConfig = toml::from_str(
+            r#"local_edit_pin = "X"
+capture_cancel = "B"
+global_ocr = "Alt+Shift+X""#,
+        )
+        .unwrap();
+        cfg.sanitize();
+        assert_eq!(cfg.local_edit_pin.to_string(), "X");
+        assert_eq!(cfg.capture_cancel.to_string(), "B");
+        assert_eq!(cfg.global_ocr.to_string(), "Alt+Shift+X");
+        assert_ne!(cfg.global_close_pins, cfg.global_ocr);
+        assert_ne!(cfg.local_edit_pin, cfg.local_close_pin);
+        assert_ne!(cfg.capture_edit, cfg.capture_cancel);
+        assert_eq!(cfg.sanitize(), vec![]);
+    }
 
     #[test]
     fn translate_slot_label_uses_active_catalog() {

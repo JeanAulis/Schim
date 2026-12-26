@@ -336,6 +336,10 @@ pub enum DropdownId {
     ScrollCaptureQuality,
     ScreenshotFormat,
     JpegQuality,
+    CaptureDelay,
+    RecordDelay,
+    PinDoubleLeft,
+    PinMiddle,
     ShowCaptureCursor,
     AutoSaveEnabled,
     AutoSaveRetention,
@@ -453,6 +457,8 @@ pub struct SettingsValuesView<'a> {
     pub scroll_capture_quality: ScrollCaptureQuality,
     pub screenshot_format: ScreenshotFormat,
     pub jpeg_quality: u8,
+    pub capture_delay: u8,
+    pub record_delay: u8,
     pub show_capture_cursor: bool,
     pub auto_save_enabled: bool,
     pub auto_save_dir_display: &'a str,
@@ -647,6 +653,7 @@ pub fn draw_settings_panel(
             view,
             &pal,
             &mut layout,
+            &mut trigger_rects,
             ui_to_phys,
             pad_x,
             content_start_y,
@@ -2334,6 +2341,71 @@ fn draw_optional_components_card(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_choice_card(
+    scene: &mut Scene,
+    text_engine: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    triggers: &mut Vec<(DropdownId, RectF)>,
+    ui_to_phys: Affine,
+    x: f32,
+    y: f32,
+    width: f32,
+    section: &str,
+    rows: &[(DropdownId, &str, &str)],
+) -> f32 {
+    let ids: Vec<_> = rows.iter().map(|r| r.0).collect();
+    let dd_w = card_dropdown_width(text_engine, &ids, &view.values);
+    let heights: Vec<_> = rows
+        .iter()
+        .map(|r| measure_dropdown_row_h(text_engine, r.2, width, dd_w))
+        .collect();
+    let mut top = draw_section_card(
+        scene,
+        text_engine,
+        pal,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        section,
+        heights.iter().sum(),
+    );
+    for (i, (&(id, title, desc), height)) in rows.iter().zip(heights).enumerate() {
+        if i != 0 {
+            draw_row_sep(scene, pal, ui_to_phys, x, top, width);
+        }
+        let label = build_dropdown_options(id, &view.values)
+            .into_iter()
+            .find(|o| o.selected)
+            .map(|o| o.label)
+            .unwrap_or_default();
+        draw_dropdown_row(
+            scene,
+            text_engine,
+            view,
+            pal,
+            layout,
+            triggers,
+            ui_to_phys,
+            RectF::new(x, top, width, height),
+            dd_w,
+            RowText {
+                title,
+                desc,
+                restart_badge: false,
+                restart_pending: false,
+            },
+            id,
+            &label,
+            None,
+        );
+        top += height;
+    }
+    top
+}
+
 fn draw_capture_tab(
     scene: &mut Scene,
     text_engine: &mut TextEngine,
@@ -2347,6 +2419,25 @@ fn draw_capture_tab(
     width: f32,
 ) -> f32 {
     let t = i18n::t();
+    y = draw_choice_card(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.delay_title,
+        &[(
+            DropdownId::CaptureDelay,
+            t.capture_delay,
+            t.capture_delay_desc,
+        )],
+    ) + SECTION_GAP;
+
     let def_color = color_name(view.values.default_color);
     let stroke_lbl = stroke_width_label(view.values.stroke_width);
 
@@ -2965,6 +3056,20 @@ fn draw_recording_tab(
     width: f32,
 ) -> f32 {
     let t = i18n::t();
+    y = draw_choice_card(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        t.delay_title,
+        &[(DropdownId::RecordDelay, t.record_delay, t.record_delay_desc)],
+    ) + SECTION_GAP;
 
     let dir1_h =
         measure_directory_row_h(text_engine, view.values.save_dir_display, width, t.btn_open);
@@ -3252,6 +3357,7 @@ fn draw_shortcuts_tab(
     view: &SettingsPanelView<'_>,
     pal: &Palette,
     layout: &mut SettingsLayout,
+    triggers: &mut Vec<(DropdownId, RectF)>,
     ui_to_phys: Affine,
     x: f32,
     mut y: f32,
@@ -3302,7 +3408,23 @@ fn draw_shortcuts_tab(
         &ShortcutSlot::PIN_AND_PICKER_SLOTS,
     );
 
-    y
+    draw_choice_card(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        x,
+        y + SECTION_GAP,
+        width,
+        t.pin_mouse,
+        &[
+            (DropdownId::PinDoubleLeft, t.pin_left, t.pin_left_desc),
+            (DropdownId::PinMiddle, t.pin_middle, t.pin_middle_desc),
+        ],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5089,6 +5211,41 @@ fn build_dropdown_options(
                 selected: values.jpeg_quality == q,
             })
             .collect(),
+        DropdownId::CaptureDelay | DropdownId::RecordDelay => {
+            let selected = if dd_id == DropdownId::CaptureDelay {
+                values.capture_delay
+            } else {
+                values.record_delay
+            };
+            schim_core::settings::DELAYS
+                .into_iter()
+                .map(|seconds| DropdownOption {
+                    label: if seconds == 0 {
+                        t.delay_off.to_owned()
+                    } else {
+                        i18n::fill(t.delay_seconds, &[&seconds.to_string()])
+                    },
+                    swatch: None,
+                    selected: seconds == selected,
+                })
+                .collect()
+        }
+        DropdownId::PinDoubleLeft | DropdownId::PinMiddle => {
+            use schim_core::shortcut::PinGesture;
+            let (choices, selected): (&[PinGesture], _) = if dd_id == DropdownId::PinMiddle {
+                (&PinGesture::MIDDLE, values.shortcuts.pin_middle)
+            } else {
+                (&PinGesture::LEFT, values.shortcuts.pin_double_left)
+            };
+            choices
+                .iter()
+                .map(|action| DropdownOption {
+                    label: action.label().to_owned(),
+                    swatch: None,
+                    selected: *action == selected,
+                })
+                .collect()
+        }
         DropdownId::ShowCaptureCursor => [true, false]
             .into_iter()
             .map(|enabled| DropdownOption {
@@ -5485,6 +5642,8 @@ mod tests {
             scroll_capture_quality: ScrollCaptureQuality::Original,
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
+            capture_delay: 0,
+            record_delay: 0,
             show_capture_cursor: false,
             auto_save_enabled: false,
             auto_save_dir_display: "~/Pictures/Schim/AutoSave",
@@ -6420,6 +6579,97 @@ mod tests {
             );
             if kind != SettingsButtonKind::ModalPanel {
                 assert_eq!(min_modal.hit_test(rect.center()), Some(kind));
+            }
+        }
+    }
+
+    #[test]
+    fn timer_and_pin_controls_are_reachable() {
+        use SettingsButtonKind::{DropdownOption, DropdownTrigger};
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig {
+            pin_middle: schim_core::shortcut::PinGesture::DoubleEdit,
+            ..Default::default()
+        };
+        let mut view = SettingsPanelView {
+            viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
+            scale_factor: 1.5,
+            dark: false,
+            active_category: SettingsCategory::General,
+            values: sample_values(&shortcuts),
+            app_version: env!("CARGO_PKG_VERSION"),
+            update_status: &UpdateStatus::Idle,
+            update_notes_range: None,
+            optional_components: &[],
+            restart_needed: false,
+            dock_restart_pending: false,
+            gpu_restart_pending: false,
+            open_dropdown: None,
+            recording_slot: None,
+            hovered_button: None,
+            os_conflict_slots: &[],
+            logs: &[],
+            body_scroll_y: 0.0,
+            log_scroll_y: 0.0,
+            status_message: "",
+            status_saved: false,
+            status_is_error: false,
+        };
+
+        for locale in i18n::Locale::ALL {
+            i18n::set_locale(locale);
+            for (cat, id, count) in [
+                (SettingsCategory::Capture, DropdownId::CaptureDelay, 4),
+                (SettingsCategory::Recording, DropdownId::RecordDelay, 4),
+                (SettingsCategory::Shortcuts, DropdownId::PinDoubleLeft, 3),
+                (SettingsCategory::Shortcuts, DropdownId::PinMiddle, 5),
+            ] {
+                for size in [(820., 584.), (680., 480.)] {
+                    view.viewport_logical = size;
+                    view.dark = cat == SettingsCategory::Shortcuts;
+                    view.active_category = cat;
+                    view.open_dropdown = None;
+                    view.body_scroll_y = 0.;
+                    let first = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    if cat == SettingsCategory::Shortcuts {
+                        view.body_scroll_y = first.body_max_scroll;
+                    }
+                    let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    let key = DropdownTrigger(id);
+                    let rect = layout
+                        .buttons
+                        .iter()
+                        .find(|b| b.0 == key)
+                        .expect("missing dropdown")
+                        .1;
+                    assert_eq!(layout.hit_test(rect.center()), Some(key));
+                    view.open_dropdown = Some(id);
+                    let open = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    assert_eq!(open.dropdown_items.len(), count);
+                    for (i, (_, r)) in open.dropdown_items.iter().enumerate() {
+                        assert_eq!(open.hit_test(r.center()), Some(DropdownOption(id, i)));
+                        assert!(r.bottom() <= size.1 && r.y >= 0.);
+                    }
+                    if let Ok(dir) = std::env::var("SCHIM_PREVIEW_DIR")
+                        && size.0 == 820.
+                    {
+                        let gpu = crate::GpuContext::global().unwrap();
+                        let (w, h) = (
+                            (size.0 * view.scale_factor) as u32,
+                            (size.1 * view.scale_factor) as u32,
+                        );
+                        let tex = gpu.render_scene_to_texture(&scene, w, h, None).unwrap();
+                        let rgba = crate::readback_rgba_texture(&gpu, &tex, w, h).unwrap();
+                        let frame =
+                            schim_core::RgbaFrame::new(w, h, view.scale_factor, rgba).unwrap();
+                        std::fs::write(
+                            format!("{dir}/{id:?}-{locale:?}.png"),
+                            crate::encode_png(&frame).unwrap(),
+                        )
+                        .unwrap();
+                    }
+                }
             }
         }
     }

@@ -4,7 +4,7 @@ use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::WM
 use super::window::HiddenWindow;
 use crate::{PalError, SystemAction};
 
-const ACTIONS: [(ShortcutSlot, SystemAction); 6] = [
+const ACTIONS: [(ShortcutSlot, SystemAction); 7] = [
     (ShortcutSlot::GlobalCapture, SystemAction::StartCapture),
     (ShortcutSlot::GlobalOcr, SystemAction::StartOcrCapture),
     (
@@ -16,6 +16,7 @@ const ACTIONS: [(ShortcutSlot, SystemAction); 6] = [
         ShortcutSlot::GlobalToggleCursor,
         SystemAction::ToggleCaptureCursor,
     ),
+    (ShortcutSlot::GlobalClosePins, SystemAction::CloseAllPins),
     (ShortcutSlot::GlobalUnlockPins, SystemAction::UnlockAllPins),
 ];
 

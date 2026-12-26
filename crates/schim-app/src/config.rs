@@ -123,6 +123,8 @@ pub struct AppConfig {
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
     pub recording_directory: PathBuf,
+    pub capture_delay: u8,
+    pub record_delay: u8,
     pub default_recording_format: RecordingFormatPref,
     pub mp4: schim_core::recording::Mp4Settings,
     pub mp4_fps: u32,
@@ -165,6 +167,8 @@ impl Default for AppConfig {
             show_capture_cursor: false,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
+            capture_delay: 0,
+            record_delay: 0,
             default_recording_format: RecordingFormatPref::Mp4,
             mp4: Default::default(),
             mp4_fps: 60,
@@ -217,11 +221,13 @@ impl AppConfig {
                 self.scroll_capture_quality = source.scroll_capture_quality;
                 self.screenshot_format = source.screenshot_format;
                 self.jpeg_quality = source.jpeg_quality;
+                self.capture_delay = source.capture_delay;
                 self.show_capture_cursor = source.show_capture_cursor;
                 self.auto_save = source.auto_save;
             }
             SettingsCategory::Recording => {
                 self.save_directory = source.save_directory;
+                self.record_delay = source.record_delay;
                 self.recording_directory = source.recording_directory;
                 self.default_recording_format = source.default_recording_format;
                 self.mp4 = source.mp4;
@@ -293,6 +299,12 @@ impl AppConfig {
         if self.translation.engine > 2 {
             self.translation.engine = 0;
         }
+        if !schim_core::settings::DELAYS.contains(&self.capture_delay) {
+            self.capture_delay = 0;
+        }
+        if !schim_core::settings::DELAYS.contains(&self.record_delay) {
+            self.record_delay = 0;
+        }
         self.scroll_capture_quality = self.scroll_capture_quality.normalized();
         if !self.stroke_width.is_finite() {
             self.stroke_width = 3.0;
@@ -312,10 +324,7 @@ impl AppConfig {
             self.auto_save.directory = default_auto_save_dir();
         }
         for slot in self.shortcuts.sanitize() {
-            tracing::warn!(
-                ?slot,
-                "mouse gesture can't be bound to this shortcut; reset to default"
-            );
+            tracing::warn!(?slot, "unsupported or conflicting shortcut reassigned");
         }
     }
 
@@ -381,6 +390,23 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn countdown_defaults_and_resets_are_isolated() {
+        let mut cfg: AppConfig = toml::from_str("").unwrap();
+        assert_eq!((cfg.capture_delay, cfg.record_delay), (0, 0));
+        cfg.capture_delay = 3;
+        cfg.record_delay = 10;
+        let mut loaded: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        loaded.reset_page(SettingsCategory::Capture);
+        assert_eq!((loaded.capture_delay, loaded.record_delay), (0, 10));
+        loaded.restore_page(SettingsCategory::Capture, cfg);
+        loaded.reset_page(SettingsCategory::Recording);
+        assert_eq!((loaded.capture_delay, loaded.record_delay), (3, 0));
+        loaded.capture_delay = 253;
+        loaded.sanitize();
+        assert_eq!(loaded.capture_delay, 0);
+    }
 
     #[test]
     fn menu_click_compatibility() {

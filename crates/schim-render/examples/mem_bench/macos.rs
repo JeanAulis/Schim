@@ -74,6 +74,8 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         scroll_capture_quality: schim_core::ScrollCaptureQuality::default(),
         screenshot_format: schim_core::ScreenshotFormat::default(),
         jpeg_quality: schim_core::DEFAULT_JPEG_QUALITY,
+        capture_delay: 0,
+        record_delay: 0,
         show_capture_cursor: false,
         auto_save_enabled: false,
         auto_save_dir_display: "~/Pictures/Schim/AutoSave",
