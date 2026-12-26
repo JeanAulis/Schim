@@ -317,6 +317,7 @@ impl MacStatusBar {
         set(&self.unlock_pins_item, t.tray_unlock_pins);
         set_shortcut(&self.unlock_pins_item, &shortcuts.global_unlock_pins);
         set(&self.close_pins_item, t.tray_close_pins);
+        set_shortcut(&self.close_pins_item, &shortcuts.global_close_pins);
         set(&self.shortcut_settings_item, t.tray_shortcut_settings);
         set(&self.reload_config_item, t.tray_reload_config);
         set(&self.check_permission_item, t.tray_check_permission);

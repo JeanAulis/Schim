@@ -25,7 +25,14 @@ const LABEL_MIN_WIDTH: f32 = 36.0;
 const LABEL_MIN_HEIGHT: f32 = 32.0;
 const BAR_GAP: f32 = 3.0;
 const BAR_MARGIN: f32 = 6.0;
-fn draw_text(scene: &mut Scene, te: &mut TextEngine, scale: f32, r: RectF, text: &str, font: f32) {
+pub(super) fn draw_text(
+    scene: &mut Scene,
+    te: &mut TextEngine,
+    scale: f32,
+    r: RectF,
+    text: &str,
+    font: f32,
+) {
     let tr = Affine::scale(scale.into());
     let width = (r.width - LABEL_PAD_X).max(1.);
     let (w, h) = te.measure_text(text, font, Some(width));
@@ -66,12 +73,12 @@ fn item_height(te: &mut TextEngine, text: &str, font: f32, width: f32) -> f32 {
 }
 
 #[derive(Debug, Clone)]
-struct OverlayBarLayout {
-    rects: Vec<RectF>,
-    font: f32,
+pub(super) struct OverlayBarLayout {
+    pub(super) rects: Vec<RectF>,
+    pub(super) font: f32,
 }
 
-fn layout_overlay_bar(
+pub(super) fn layout_overlay_bar(
     te: &mut TextEngine,
     items: &[&str],
     crop: RectF,

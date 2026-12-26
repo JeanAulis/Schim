@@ -22,7 +22,7 @@
 
 ---
 
-*Schim* 在荷兰语里是“影子”。按下快捷键，屏幕在一帧之内定格；框出来的那一块，可以标注、贴在桌面上、提取文字、翻译或直接录下来。
+*Schim* 在荷兰语里是“影子”。按下快捷键即可框选屏幕区域，进行标注、贴图、识字、识码、翻译或录屏。
 
 项目以 Rust 为主（`schim-core` / `schim-render` / `schim-gif` / `schim-pal` / `schim-app`），GPU 渲染走 `wgpu` + `vello`，文本排版走 `parley`。系统能力通过 `schim-pal` 的原生后端调用：**macOS** 使用 AppKit / `ScreenCaptureKit` / `Vision` / `VideoToolbox`，并含 `Translation` 框架的 Swift/ObjC 桥接；**Windows** 使用 Win32 / GDI / WinRT OCR / Media Foundation / WASAPI。没有 WebView 进程，也不捆绑 FFmpeg 或 OCR 模型。
 
@@ -46,7 +46,7 @@
 | :--- | :--- |
 | **瞬时截图** | macOS `ScreenCaptureKit` / Windows GDI 全屏抓取，按 Z 序识别窗口并自动吸附；按显示器处理混合 DPI |
 | **非破坏性标注** | 矩形、椭圆、直/曲线箭头、平滑画笔、荧光笔、递增序号、GPU 马赛克与 Kawase 模糊、支持中文输入法的文字；全部图元可重选、移动、变形、改色，无限撤销/重做 |
-| **无损贴图** | 贴图与截图共享同一个 `SchimDocument`，缩放时矢量标注保持锐利；静置时以 `QOI + LZ4` 压缩原图（约省 70% 内存），按 `E` 可在 2 ms 内回到编辑态 |
+| **无损贴图** | 贴图与截图共享同一个 `SchimDocument`，缩放时矢量标注保持锐利；静置时以 `QOI + LZ4` 压缩原图，按 `E` 再次编辑 |
 | **长截屏贴图** | 在长截屏面板点击「钉住」打开只读贴图。滚轮或 `+` / `-` 缩放，`0` 恢复原始像素。拖动浏览，按住 `Shift` 拖动窗口，右键或 `Esc` 关闭。 |
 | **离线 OCR** | macOS 调用系统 `Vision.framework`，Windows 调用 WinRT OCR；零额外体积，一键提取全文，或像 Live Text 一样在贴图上框选局部文字复制 |
 | **硬件录屏** | macOS 使用 `SCRecordingOutput` + `VideoToolbox`（含系统声音）；Windows 使用 Media Foundation + WASAPI；或流式导出 GIF；悬浮控制条对录屏隐身 |
@@ -101,7 +101,7 @@ Windows 打包脚本可生成 x64 / arm64 安装包（`-setup.exe`）、便携�
 - 校验命令示例：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\Schim-1.0.0-alpha.1-windows-x64-setup.exe
+Get-ChildItem .\Schim-*-windows-x64-setup.exe | Get-FileHash -Algorithm SHA256
 ```
 
 将输出哈希与同版本 `SHA256SUMS.txt` 中同名文件行对照（忽略大小写）。**哈希不一致或缺少 `SHA256SUMS.txt` 时请勿运行**，并在 GitHub Release 页面核对资产；旧裸 `.exe` 包名已废止。代码签名后的 Windows 应用内自动升级属于未来规划，详见 [docs/WINDOWS_ROADMAP.md](docs/WINDOWS_ROADMAP.md)。
@@ -121,6 +121,15 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\Schim-1.0.0-alpha.1-windows-x64-se
 
 - **macOS 示例**：`Cmd+Shift+A`（截图）、`Cmd+Shift+O`（OCR）、`Cmd+Shift+R`（录屏）、`Option+Shift+T`（原地翻译）。
 - **Windows 示例**：`Ctrl+Shift+A`（截图）、`Ctrl+Shift+O`（OCR）、`Ctrl+Shift+R`（录屏）、`Alt+Shift+T`（原地翻译）。
+
+### 截图、贴图与倒计时
+
+- **多张贴图**。每次框选后按 `T` 新建一张。普通贴图按 `E` 编辑、`X` 关闭。用菜单「关闭所有贴图」或 `Option/Alt+Shift+X` 一次关闭所有普通贴图与长截屏贴图，包括穿透中的窗口。
+- **快捷操作**。选区确定后按 `B` 在画笔与选择间切换。「设置 → 快捷键」可分别录制快速编辑和取消截图。默认 `Esc` 会逐层退出当前操作，换成其他按键可直接关闭选区。录制时可单击中键或双击左、中、右键。相同修饰键下的中键单击与双击只能绑定一种。
+- **贴图鼠标操作**。快捷键页底部可改左键双击和中键的行为。想双击中键编辑，可将「双击左键」设为禁用，「鼠标中键」选「双击编辑」。此时单击中键不会关闭贴图。编辑中的文字仍可双击修改。
+- **识码**。框选一个完整的二维码或条形码，保留周围空白，点击工具栏的识码图标。识别在本机读取选区原图，点「复制内容」复制完整结果。不会自动打开网址。按 `Esc` 收起结果，可重选区域。
+- **文字水印**。截图或编辑普通贴图时，选好颜色后点击印章图标，修改预填文字，点击输入框外确认。水印可以移动、再次编辑或撤销，复制与保存包含水印。
+- **延时**。「截图与标注」和「录屏与路径」分别提供立即、3、5、10 秒。截图先倒计时再框选，录屏先选区再倒计时。倒计时中再次触发同一操作即可取消。独立 OCR 和翻译仍立即启动。
 
 ## 原地翻译
 
@@ -155,6 +164,9 @@ OCR 在本机执行。云端模式会向所选服务发送识别出的文字，�
 # 界面语言："auto"（跟随系统）、"zh-Hans" 或 "en"
 language = "auto"
 
+capture_delay = 0
+record_delay = 0
+
 [shortcuts]
 # macOS 示例：Cmd+Shift+A / Cmd+Shift+O / Cmd+Shift+R / Alt+Shift+T
 # Windows 示例：Ctrl+Shift+A / Ctrl+Shift+O / Ctrl+Shift+R / Alt+Shift+T
@@ -162,8 +174,13 @@ global_capture = "Cmd+Shift+A"
 global_ocr = "Cmd+Shift+O"
 global_translate = "Alt+Shift+T"
 global_record = "Cmd+Shift+R"
+global_close_pins = "Alt+Shift+X"
 global_unlock_pins = "Cmd+Shift+U"
 local_pin = "T"
+capture_edit = "B"
+local_close_pin = "X"
+pin_double_left = "edit"
+pin_middle = "close"
 local_edit_pin = "E"
 local_ocr = "O"
 local_passthrough = "P"

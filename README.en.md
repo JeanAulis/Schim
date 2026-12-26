@@ -22,7 +22,7 @@
 
 ---
 
-*Schim* is Dutch for "shade". Press a shortcut and the screen freezes within a frame; the area you select can be annotated, pinned to your desktop, read as text, translated, or recorded.
+*Schim* is Dutch for "shade". Select part of your screen to annotate it, pin it, read text or codes, translate, or record.
 
 The project is primarily Rust (`schim-core` / `schim-render` / `schim-gif` / `schim-pal` / `schim-app`), with GPU rendering through `wgpu` + `vello` and text shaping through `parley`. System features are called through native `schim-pal` backends: **macOS** uses AppKit / `ScreenCaptureKit` / `Vision` / `VideoToolbox` plus a Swift/ObjC bridge to the `Translation` framework; **Windows** uses Win32 / GDI / WinRT OCR / Media Foundation / WASAPI. There is no WebView process, and no bundled FFmpeg or OCR model.
 
@@ -46,7 +46,7 @@ The project is primarily Rust (`schim-core` / `schim-render` / `schim-gif` / `sc
 | :--- | :--- |
 | **Instant capture** | macOS `ScreenCaptureKit` / Windows GDI full-display capture with Z-ordered window detection and snapping; mixed-DPI aware |
 | **Non-destructive annotation** | Rectangles, ellipses, straight and curved arrows, smoothed pen, highlighter, step counters, GPU mosaic and Kawase blur, and IME-aware text. Every shape can be reselected, moved, reshaped and recolored, with unlimited undo/redo |
-| **Lossless pins** | Pins share one `SchimDocument` with the capture, so vector annotations stay sharp at any zoom. Idle pins compress their source with `QOI + LZ4` (about 70% less memory) and return to editing in under 2 ms with `E` |
+| **Lossless pins** | Pins share one `SchimDocument` with the capture, so vector annotations stay sharp at any zoom. Idle pins compress their source with `QOI + LZ4`. Press `E` to resume editing |
 | **Scrolling capture pins** | Select **Pin** to open a read-only view. Zoom with the wheel or `+` / `-`, and press `0` for native pixels. Drag to pan, hold `Shift` and drag to move the window, and right-click or press `Esc` to close. |
 | **Offline OCR** | Uses system `Vision.framework` on macOS and WinRT OCR on Windows at zero extra size. Copy all text at once, or drag over part of a pin to copy it, Live Text style |
 | **Hardware recording** | macOS uses `SCRecordingOutput` + `VideoToolbox` (system audio included); Windows uses Media Foundation + WASAPI; or streamed GIF export. The floating control bar is hidden from the recording |
@@ -101,7 +101,7 @@ Windows installers and portable archives are **not code signed yet**, so:
 - Example verification command:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\Schim-1.0.0-alpha.1-windows-x64-setup.exe
+Get-ChildItem .\Schim-*-windows-x64-setup.exe | Get-FileHash -Algorithm SHA256
 ```
 
 Compare the output hash with the matching filename line in `SHA256SUMS.txt` for that version (case-insensitive). **Do not run the file if the hash differs or `SHA256SUMS.txt` is missing**; check the assets on the GitHub Release page instead. Old bare `.exe` package names are retired. Code-signed in-app auto-updates on Windows remain future work; see [docs/WINDOWS_ROADMAP.md](docs/WINDOWS_ROADMAP.md).
@@ -121,6 +121,15 @@ Every shortcut can be re-recorded from the menu bar / tray menu under Keyboard S
 
 - **macOS examples**: `Cmd+Shift+A` (capture), `Cmd+Shift+O` (OCR), `Cmd+Shift+R` (record), `Option+Shift+T` (in-place translation).
 - **Windows examples**: `Ctrl+Shift+A` (capture), `Ctrl+Shift+O` (OCR), `Ctrl+Shift+R` (record), `Alt+Shift+T` (in-place translation).
+
+### Capture, pins and timers
+
+- **Multiple pins**. Press `T` after each selection to add a pin. Use `E` to edit a regular pin and `X` to close it. Close All Pins or `Option/Alt+Shift+X` dismisses all regular and scrolling pins, including click-through windows.
+- **Capture shortcuts**. Press `B` to switch between pen and select. In Settings → Shortcuts, rebind quick edit or cancel capture. The default `Esc` backs out one step at a time. A custom cancel binding closes the selection directly. Record a key, middle click or double-click with any of the three buttons. Single and double middle clicks with the same modifiers are mutually exclusive.
+- **Pin mouse controls**. At the bottom of Shortcuts, disable Double left-click and set Middle button to Double-click to edit if preferred. A single middle click then does nothing. Double-clicking text while editing still works.
+- **Scan codes**. Select one QR code or barcode with a clear margin. Click the scan icon to decode the original selection locally. Copy result copies the full text. Links never open automatically. Press `Esc` to dismiss the result and adjust your selection.
+- **Text watermark**. In a screenshot or a regular pin editor, choose a color and click the stamp. Edit the suggested text and click outside to confirm. Move, edit or undo the watermark before copying or saving.
+- **Countdown**. Set independent delays of 0, 3, 5 or 10 seconds in Capture and Recording. Screenshots count down before selection. Recordings count down after selection. Trigger the same action again to cancel. Standalone OCR and translation start immediately.
 
 ## In-place translation
 
@@ -155,6 +164,9 @@ After saving, click Reload Config File in the menu bar / tray menu to apply it. 
 # UI language: "auto" (follow the system), "zh-Hans" or "en"
 language = "auto"
 
+capture_delay = 0
+record_delay = 0
+
 [shortcuts]
 # macOS examples: Cmd+Shift+A / Cmd+Shift+O / Cmd+Shift+R / Alt+Shift+T
 # Windows examples: Ctrl+Shift+A / Ctrl+Shift+O / Ctrl+Shift+R / Alt+Shift+T
@@ -162,8 +174,13 @@ global_capture = "Cmd+Shift+A"
 global_ocr = "Cmd+Shift+O"
 global_translate = "Alt+Shift+T"
 global_record = "Cmd+Shift+R"
+global_close_pins = "Alt+Shift+X"
 global_unlock_pins = "Cmd+Shift+U"
 local_pin = "T"
+capture_edit = "B"
+local_close_pin = "X"
+pin_double_left = "edit"
+pin_middle = "close"
 local_edit_pin = "E"
 local_ocr = "O"
 local_passthrough = "P"

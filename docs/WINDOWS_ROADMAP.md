@@ -9,7 +9,7 @@
 
 ## 当前实现（`main`）
 
-默认用 `Ctrl+Shift+A` 发起截图，或使用托盘菜单。选区确认后按 Enter 复制，按 T 贴图。`Ctrl+Shift+U` 解除所有贴图的鼠标穿透。托盘右键菜单可以修改快捷键，已有 `config.toml` 的绑定优先生效。
+默认用 `Ctrl+Shift+A` 发起截图，或使用托盘菜单。选区确认后按 Enter 复制，按 T 贴图。`Ctrl+Shift+U` 解除所有贴图的鼠标穿透。`Alt+Shift+X` 关闭全部普通和长截图贴图。托盘右键菜单可以修改快捷键，已有 `config.toml` 的绑定优先生效。
 
 | 功能 | 实现与状态 |
 | --- | --- |
@@ -35,7 +35,7 @@
 - 当前安装包与便携版**未进行代码签名**，下载或首次运行可能触发 Windows SmartScreen 提示。用户需手动前往 GitHub Release 下载对应架构资产，并使用 PowerShell 校验：
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\Schim-1.0.0-alpha.1-windows-x64-setup.exe
+Get-ChildItem .\Schim-*-windows-x64-setup.exe | Get-FileHash -Algorithm SHA256
 ```
 
 将输出哈希与同版本 `SHA256SUMS.txt` 同名文件行对照（忽略大小写）。**哈希不符或缺少清单时请勿运行**，请回 GitHub Release 核对资产。旧裸 `.exe` 包名不再发布。

@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::{ColorFormat, ColorRgba};
 
+/// Supported delays in seconds. The first entry preserves immediate capture.
+pub const DELAYS: [u8; 4] = [0, 3, 5, 10];
+
 /// Sidebar navigation categories in the Settings window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum SettingsCategory {
