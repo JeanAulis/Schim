@@ -668,6 +668,9 @@ impl CaptureSession {
         }
 
         let pt = self.cursor_logical;
+        if self.tr.contains(pt) {
+            return CursorIcon::Pointer;
+        }
         if !self.selection_confirmed
             || self.ocr_mode
             || self.ime_edit.is_some()
@@ -1119,10 +1122,14 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
-        if self.intent == CaptureIntent::Translate
-            && event.logical_key == Key::Named(NamedKey::Escape)
+        if event.logical_key == Key::Named(NamedKey::Escape) && event.state == ElementState::Pressed
         {
-            return SessionAction::CloseAll;
+            if self.tr.back() {
+                return SessionAction::Redraw;
+            }
+            if self.intent == CaptureIntent::Translate {
+                return SessionAction::CloseAll;
+            }
         }
         let action = self.handle_key_input(event, gpu, filters, text_engine);
         self.refresh_cursor();

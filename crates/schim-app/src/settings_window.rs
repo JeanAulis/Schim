@@ -1,5 +1,7 @@
 //! GPU-rendered macOS Settings window controller, dropdown state, and PhysicalKey recorder.
 
+mod services;
+use services::Editor;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -161,9 +163,8 @@ struct PendingAutoSaveCleanup {
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
-    events: winit::event_loop::EventLoopProxy<crate::AppUserEvent>,
-    proxy_dialog: Option<ProxyDialog>,
-    translation: crate::translation_ui::Preferences,
+    proxy: Editor,
+    translation: Editor,
     pub window: Arc<Window>,
     win_surface: WindowSurface<'static>,
     scale_factor: f32,
@@ -196,64 +197,6 @@ pub struct SettingsWindow {
     scene: Scene,
 }
 
-fn prepare_proxy_save(message: &mut String, error: &mut bool, until: &mut Option<Instant>) {
-    *until = None;
-    *message = i18n::t().settings_status_pref_saved.to_string();
-    *error = false;
-}
-
-struct ProxyDialog {
-    _process: Option<schim_pal::platform::network::ProxyProcess>,
-    original: schim_core::network::NetworkProxy,
-    result: std::sync::mpsc::Receiver<std::io::Result<Option<String>>>,
-}
-
-impl ProxyDialog {
-    fn publish(
-        tx: std::sync::mpsc::Sender<std::io::Result<Option<String>>>,
-        answer: std::io::Result<Option<String>>,
-        wake: impl FnOnce(),
-    ) {
-        if tx.send(answer).is_ok() {
-            wake();
-        }
-    }
-
-    fn poll(
-        pending: &mut Option<Self>,
-        current: &schim_core::network::NetworkProxy,
-    ) -> Option<std::io::Result<Option<String>>> {
-        let dialog = pending.as_ref()?;
-        let result = match dialog.result.try_recv() {
-            Ok(answer) => answer,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
-            Err(_) => Err(std::io::Error::other("proxy dialog disconnected")),
-        };
-        let unchanged = dialog.original == *current;
-        *pending = None;
-        unchanged.then_some(result)
-    }
-
-    fn start(
-        events: winit::event_loop::EventLoopProxy<crate::AppUserEvent>,
-        original: schim_core::network::NetworkProxy,
-    ) -> std::io::Result<Self> {
-        let (tx, result) = std::sync::mpsc::channel();
-
-        let address = original.address().to_owned();
-        let process = schim_pal::platform::network::prompt_proxy(&address, move |answer| {
-            Self::publish(tx, answer, || {
-                let _ = events.send_event(crate::AppUserEvent::ProxyDialogFinished);
-            });
-        })?;
-        Ok(Self {
-            original,
-            result,
-            _process: Some(process),
-        })
-    }
-}
-
 fn winit_theme(mode: ThemeMode) -> Option<Theme> {
     match mode {
         ThemeMode::System => None,
@@ -265,7 +208,6 @@ fn winit_theme(mode: ThemeMode) -> Option<Theme> {
 impl SettingsWindow {
     #[allow(clippy::too_many_arguments)]
     pub fn create(
-        events: winit::event_loop::EventLoopProxy<crate::AppUserEvent>,
         event_loop: &ActiveEventLoop,
         gpu: &GpuContext,
         config: AppConfig,
@@ -319,11 +261,10 @@ impl SettingsWindow {
 
         Ok(Self {
             window,
-            events,
-            proxy_dialog: None,
+            proxy: Editor::new(&config, true),
             win_surface,
             scale_factor,
-            translation: Default::default(),
+            translation: Editor::new(&config, false),
             config,
             boot,
             app_version,
@@ -453,6 +394,12 @@ impl SettingsWindow {
         self.pending_confirmation = None;
         self.pending_confirmation_detail = None;
         self.pending_auto_save_cleanup = None;
+        if self.config.network_proxy != config.network_proxy {
+            self.proxy = Editor::new(&config, true);
+        }
+        if self.config.translation != config.translation {
+            self.translation = Editor::new(&config, false);
+        }
         self.config = config;
         self.refresh_auto_save_summary();
         self.window.set_theme(winit_theme(self.config.theme));
@@ -533,6 +480,19 @@ impl SettingsWindow {
         let recording_dir_display = pretty_display_path(&self.config.recording_directory);
         let log_dir_display = pretty_display_path(&self.config.logging.directory);
 
+        let service = match self.active_category {
+            SettingsCategory::Proxy => {
+                self.proxy.poll();
+                self.proxy.view()
+            }
+            SettingsCategory::Translation => {
+                self.translation.poll();
+                self.translation.view()
+            }
+            _ => Default::default(),
+        };
+        let dirty = service.dirty;
+        let feedback = service.result;
         let view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
@@ -544,7 +504,7 @@ impl SettingsWindow {
                 menu_bar_click: self.config.menu_bar_click,
                 show_in_dock: self.config.show_in_dock,
                 gpu_power_preference: self.config.gpu_power_preference,
-                proxy_mode: self.config.network_proxy.mode,
+                service,
                 update_check_frequency: self.config.update_check_frequency,
                 include_prereleases: self.config.include_prereleases,
                 default_color: self.config.default_color,
@@ -604,16 +564,24 @@ impl SettingsWindow {
             logs: &self.cached_logs,
             body_scroll_y: self.body_scroll_y,
             log_scroll_y: self.log_scroll_y,
-            status_message: &self.status_message,
-            status_saved: self.saved_until.is_some(),
-            status_is_error: self.status_is_error,
+            status_message: if let Some((msg, true)) = feedback {
+                msg
+            } else if dirty {
+                i18n::t().form_dirty
+            } else if matches!(
+                self.active_category,
+                SettingsCategory::Translation | SettingsCategory::Proxy
+            ) && self.status_message == i18n::t().settings_status_ready
+            {
+                i18n::t().form_save_hint
+            } else {
+                &self.status_message
+            },
+            status_saved: !dirty && self.saved_until.is_some(),
+            status_is_error: matches!(feedback, Some((_, true)))
+                || (!dirty && self.status_is_error),
         };
         self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
-        if self.pending_confirmation.is_none() {
-            self.translation.poll_pending();
-            self.translation
-                .draw(&mut self.scene, text_engine, self.scale_factor, dark);
-        }
         self.body_scroll_y = self.body_scroll_y.clamp(0.0, self.layout.body_max_scroll);
         self.log_scroll_y = self.log_scroll_y.clamp(0.0, self.layout.log_max_scroll);
 
@@ -633,6 +601,12 @@ impl SettingsWindow {
         self.cursor_logical = pt;
         let hovered = self.layout.hit_test(pt);
         if hovered != self.hovered_button {
+            use winit::window::CursorIcon;
+            self.window.set_cursor(match hovered {
+                Some(SettingsButtonKind::EditField(_)) => CursorIcon::Text,
+                Some(_) => CursorIcon::Pointer,
+                None => CursorIcon::Default,
+            });
             self.hovered_button = hovered;
             SettingsOutcome::Redraw
         } else {
@@ -641,9 +615,6 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
-        if self.translation.open {
-            return SettingsOutcome::None;
-        }
         if self.pending_confirmation.is_some() {
             return SettingsOutcome::None;
         }
@@ -683,15 +654,6 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
-        if self.recording_slot.is_none()
-            && self.pending_confirmation.is_none()
-            && button == MouseButton::Left
-            && state == ElementState::Pressed
-            && self.translation.click(self.cursor_logical)
-        {
-            self.open_dropdown = None;
-            return SettingsOutcome::Redraw;
-        }
         if state == ElementState::Pressed
             && let Some(slot) = self.recording_slot
             && let Some(outcome) = self.record_mouse_press(slot, button)
@@ -741,7 +703,16 @@ impl SettingsWindow {
             }
         }
 
+        if !matches!(hit, Some(SettingsButtonKind::ClearCredential))
+            && let Some(editor) = self.editor()
+        {
+            editor.poll();
+            editor.focus(None);
+        }
         let Some(btn) = hit else {
+            if self.editor().is_some() {
+                return SettingsOutcome::Redraw;
+            }
             if self.recording_slot.take().is_some() {
                 self.saved_until = None;
                 self.status_message = i18n::t().settings_status_cancelled.to_string();
@@ -752,6 +723,11 @@ impl SettingsWindow {
         };
 
         match btn {
+            SettingsButtonKind::EditField(_)
+            | SettingsButtonKind::RevertService
+            | SettingsButtonKind::SaveService
+            | SettingsButtonKind::TestService
+            | SettingsButtonKind::ClearCredential => self.service_action(btn),
             SettingsButtonKind::SidebarCategory(cat) => {
                 self.switch_category(cat);
                 SettingsOutcome::Redraw
@@ -861,6 +837,19 @@ impl SettingsWindow {
                     self.config.reset_page(self.active_category);
                     ConfigChange::ResetPage(self.active_category)
                 };
+                if matches!(
+                    change,
+                    ConfigChange::ResetAll | ConfigChange::ResetPage(SettingsCategory::Proxy)
+                ) {
+                    self.proxy = Editor::new(&self.config, true);
+                }
+                if matches!(
+                    change,
+                    ConfigChange::ResetAll | ConfigChange::ResetPage(SettingsCategory::Translation)
+                ) {
+                    self.translation = Editor::new(&self.config, false);
+                }
+                self.body_scroll_y = 0.;
                 self.refresh_auto_save_summary();
                 self.window.set_theme(winit_theme(self.config.theme));
                 SettingsOutcome::ConfigUpdated(self.config.clone(), change)
@@ -917,19 +906,11 @@ impl SettingsWindow {
                 SettingsOutcome::Redraw
             }
             SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
-            SettingsButtonKind::Close => SettingsOutcome::CloseWindow,
+            SettingsButtonKind::Close => self.request_close(),
         }
     }
 
     pub fn on_key_input(&mut self, event: &KeyEvent) -> SettingsOutcome {
-        if self.translation.open {
-            if event.state == ElementState::Pressed {
-                let window = Arc::clone(&self.window);
-                self.translation
-                    .key(event, primary_modifier(self.modifiers), &window);
-            }
-            return SettingsOutcome::Redraw;
-        }
         if event.state != ElementState::Pressed {
             return SettingsOutcome::None;
         }
@@ -941,6 +922,45 @@ impl SettingsWindow {
             }
             ModalKeyAction::Swallow => return SettingsOutcome::None,
             ModalKeyAction::PassThrough => {}
+        }
+        if self.open_dropdown.is_none()
+            && matches!(
+                self.active_category,
+                SettingsCategory::Translation | SettingsCategory::Proxy
+            )
+        {
+            let mods = self.modifiers;
+            let window = self.window.clone();
+            if !event.repeat
+                && (matches!(
+                    event.physical_key,
+                    PhysicalKey::Code(KeyCode::Enter | KeyCode::NumpadEnter)
+                ) || (primary_modifier(mods)
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyS)))
+            {
+                return self.service_action(SettingsButtonKind::SaveService);
+            }
+            if self
+                .editor()
+                .unwrap()
+                .key(&event.logical_key, mods, event.repeat, &window)
+            {
+                if event.physical_key == PhysicalKey::Code(KeyCode::Tab)
+                    && let Some(f) = self.editor().and_then(|editor| editor.focus)
+                    && let Some((_, r, _)) = self
+                        .layout
+                        .field_positions
+                        .iter()
+                        .find(|(id, _, _)| *id == f)
+                {
+                    let body = self.layout.body_rect;
+                    self.body_scroll_y = (self.body_scroll_y
+                        + (r.y - body.y - 8.).min(0.)
+                        + (r.bottom() - body.bottom() + 8.).max(0.))
+                    .clamp(0., self.layout.body_max_scroll);
+                }
+                return SettingsOutcome::Redraw;
+            }
         }
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
@@ -961,9 +981,9 @@ impl SettingsWindow {
             SettingsOutcome::Redraw
         } else {
             match event.physical_key {
-                PhysicalKey::Code(KeyCode::Escape) => SettingsOutcome::CloseWindow,
+                PhysicalKey::Code(KeyCode::Escape) => self.request_close(),
                 PhysicalKey::Code(KeyCode::KeyW) if primary_modifier(self.modifiers) => {
-                    SettingsOutcome::CloseWindow
+                    self.request_close()
                 }
                 PhysicalKey::Code(KeyCode::Digit1) if primary_modifier(self.modifiers) => {
                     self.switch_category(SettingsCategory::General);
@@ -982,6 +1002,14 @@ impl SettingsWindow {
                     SettingsOutcome::Redraw
                 }
                 PhysicalKey::Code(KeyCode::Digit5) if primary_modifier(self.modifiers) => {
+                    self.switch_category(SettingsCategory::Translation);
+                    SettingsOutcome::Redraw
+                }
+                PhysicalKey::Code(KeyCode::Digit6) if primary_modifier(self.modifiers) => {
+                    self.switch_category(SettingsCategory::Proxy);
+                    SettingsOutcome::Redraw
+                }
+                PhysicalKey::Code(KeyCode::Digit7) if primary_modifier(self.modifiers) => {
                     self.switch_category(SettingsCategory::Logs);
                     SettingsOutcome::Redraw
                 }
@@ -1055,6 +1083,9 @@ impl SettingsWindow {
         self.pending_confirmation_detail = None;
         self.pending_auto_save_cleanup = None;
         if self.active_category != cat {
+            if let Some(editor) = self.editor() {
+                editor.focus(None)
+            }
             self.active_category = cat;
             self.body_scroll_y = 0.0;
             self.log_scroll_y = 0.0;
@@ -1137,30 +1168,6 @@ impl SettingsWindow {
         }
     }
 
-    pub fn poll_proxy_dialog(&mut self) -> SettingsOutcome {
-        let Some(result) = ProxyDialog::poll(&mut self.proxy_dialog, &self.config.network_proxy)
-        else {
-            return SettingsOutcome::None;
-        };
-        match result {
-            Ok(Some(value)) => {
-                if let Some(proxy) = schim_core::network::NetworkProxy::custom(&value) {
-                    self.config.network_proxy = proxy;
-                    prepare_proxy_save(
-                        &mut self.status_message,
-                        &mut self.status_is_error,
-                        &mut self.saved_until,
-                    );
-                    return SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit);
-                }
-                self.set_status(i18n::t().proxy_invalid.into(), true);
-            }
-            Ok(None) => return SettingsOutcome::None,
-            Err(_) => self.set_status(i18n::t().proxy_dialog_error.into(), true),
-        }
-        SettingsOutcome::Redraw
-    }
-
     fn apply_dropdown_option(&mut self, dd_id: DropdownId, idx: usize) -> SettingsOutcome {
         let mut changed = true;
         let mut restart_item = false;
@@ -1204,27 +1211,15 @@ impl SettingsWindow {
                     changed = false;
                 }
             }
-            DropdownId::NetworkProxy => {
-                use schim_core::network::ProxyMode;
-                match idx {
-                    0 => self.config.network_proxy.mode = ProxyMode::System,
-                    1 => self.config.network_proxy.mode = ProxyMode::Direct,
-                    2 => {
-                        if self.proxy_dialog.is_none() {
-                            match ProxyDialog::start(
-                                self.events.clone(),
-                                self.config.network_proxy.clone(),
-                            ) {
-                                Ok(dialog) => self.proxy_dialog = Some(dialog),
-                                Err(_) => {
-                                    self.set_status(i18n::t().proxy_dialog_error.into(), true)
-                                }
-                            }
-                        }
-                        return SettingsOutcome::Redraw;
-                    }
-                    _ => changed = false,
+            DropdownId::NetworkProxy
+            | DropdownId::ProxyProtocol
+            | DropdownId::TranslationEngine
+            | DropdownId::TranslationTarget => {
+                if let Some(editor) = self.editor() {
+                    editor.choose(dd_id, idx)
                 }
+                self.body_scroll_y = 0.;
+                return SettingsOutcome::Redraw;
             }
             DropdownId::AutoCheckUpdates => {
                 if let Some(&freq) = UpdateCheckFrequency::ALL.get(idx) {
@@ -1628,60 +1623,6 @@ pub fn primary_modifier(modifiers: ModifiersState) -> bool {
 mod tests {
     use super::*;
     use schim_core::ShortcutConfig;
-
-    #[test]
-    fn proxy_save_clears_error_and_previous_timestamp() {
-        let mut message = String::from("invalid");
-        let mut error = true;
-        let mut until = None;
-        for _ in 0..2 {
-            prepare_proxy_save(&mut message, &mut error, &mut until);
-            assert!(!error);
-            assert_eq!(message, i18n::t().settings_status_pref_saved);
-            assert!(until.is_none());
-            message.push_str(" · 12:34");
-            until = Some(Instant::now());
-        }
-    }
-
-    #[test]
-    fn proxy_result_is_ready_at_wakeup_without_redraw() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut woke = false;
-        ProxyDialog::publish(tx, Ok(Some("http://host:80".into())), || {
-            woke = true;
-            assert_eq!(rx.try_recv().unwrap().unwrap().unwrap(), "http://host:80");
-        });
-        assert!(woke);
-        let (tx, rx) = std::sync::mpsc::channel();
-        drop(rx);
-        ProxyDialog::publish(tx, Ok(None), || panic!("closed dialog woke event loop"));
-    }
-
-    #[test]
-    fn proxy_dialog_consumes_once_and_ignores_stale_results() {
-        use schim_core::network::NetworkProxy;
-        let custom = NetworkProxy::custom("http://host:80").unwrap();
-        for current in [NetworkProxy::default(), custom.clone()] {
-            let (tx, result) = std::sync::mpsc::channel();
-            let mut pending = Some(ProxyDialog {
-                _process: None,
-                original: NetworkProxy::default(),
-                result,
-            });
-            assert!(ProxyDialog::poll(&mut pending, &current).is_none());
-            assert!(pending.is_some());
-            tx.send(Ok(Some(custom.address().into()))).unwrap();
-            let answer = ProxyDialog::poll(&mut pending, &current);
-            if current == custom {
-                assert!(answer.is_none());
-            } else {
-                assert_eq!(answer.unwrap().unwrap().as_deref(), Some(custom.address()));
-            }
-            assert!(pending.is_none());
-            assert!(ProxyDialog::poll(&mut pending, &current).is_none());
-        }
-    }
 
     #[test]
     fn enter_and_escape_map_to_bindable_keys() {

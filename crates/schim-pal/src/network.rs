@@ -2,8 +2,9 @@
 use crate::PalError;
 use schim_core::network::{NetworkProxy, ProxyMode};
 use std::{
+    io::Write,
     process::{Child, Command, Stdio},
-    sync::{Arc, LazyLock, Mutex, RwLock},
+    sync::{LazyLock, RwLock},
 };
 
 static POLICY: LazyLock<RwLock<NetworkProxy>> = LazyLock::new(Default::default);
@@ -128,7 +129,8 @@ fn static_proxy() -> Option<NetworkProxy> {
 /// Call before adding any arguments so -q is the first curl option.
 pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), PalError> {
     debug_assert!(cmd.get_args().next().is_none());
-    if policy.mode == ProxyMode::Custom && policy.address().is_empty() {
+    if policy.mode == ProxyMode::Custom && (policy.address().is_empty() || !policy.valid_options())
+    {
         return Err(PalError::UpdateFailed(
             schim_core::i18n::t().proxy_invalid.into(),
         ));
@@ -149,7 +151,7 @@ pub fn configure_curl(cmd: &mut Command, policy: &NetworkProxy) -> Result<(), Pa
             cmd.args(["--noproxy", "*"]);
         }
         ProxyMode::Custom => {
-            cmd.args(["--proxy", policy.address(), "--noproxy", ""]);
+            cmd.args(["--proxy", policy.address(), "--noproxy", &policy.bypass]);
         }
     }
     Ok(())
@@ -200,6 +202,7 @@ fn classify_error(
 ) -> PalError {
     let t = schim_core::i18n::t();
     let reason = match code {
+        _ if detail.contains("407") || detail.contains("user was rejected") => t.proxy_auth_failed,
         Some(6) => t.target_failed,
         Some(7 | 28) if mode == ProxyMode::Direct => t.target_failed,
         _ if mode == ProxyMode::Direct => t.transfer_failed,
@@ -214,134 +217,110 @@ fn classify_error(
     })
 }
 
-pub struct ProxyProcess(Arc<Mutex<Child>>);
-
-impl Drop for ProxyProcess {
-    fn drop(&mut self) {
-        let mut child = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-}
-
-/// Pass dialog data separately from script source.
-pub fn prompt_proxy(
-    current: &str,
-    finish: impl FnOnce(std::io::Result<Option<String>>) + Send + 'static,
-) -> std::io::Result<ProxyProcess> {
-    let t = schim_core::i18n::t();
-    let initial = if current.is_empty() {
-        "http://127.0.0.1:7890"
-    } else {
-        current
-    };
-    #[cfg(target_os="macos")]
-    let child = Command::new("/usr/bin/osascript").args(["-e",r#"on run argv
-activate
-try
-return text returned of (display dialog (item 1 of argv) default answer (item 2 of argv) with title "Schim")
-on error number -128
-return ""
-end try
-end run"#,t.proxy_prompt,initial]).stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
-    #[cfg(windows)]
-    let child = crate::windows::dialogs::powershell(
-        r#"
-$ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Windows.Forms
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-$form = New-Object Windows.Forms.Form -Property @{
- Text='Schim'; TopMost=$true; StartPosition='CenterScreen'; FormBorderStyle='FixedDialog'
- MaximizeBox=$false; MinimizeBox=$false; ClientSize='520,155'
-}
-$label = New-Object Windows.Forms.Label -Property @{Text=$env:S_PROMPT; Location='12,12'; Size='496,50'}
-$box = New-Object Windows.Forms.TextBox -Property @{Text=$env:S_ADDRESS; Location='12,65'; Width=496}
-$ok = New-Object Windows.Forms.Button -Property @{Text='OK'; Location='342,110'; DialogResult='OK'}
-$cancel = New-Object Windows.Forms.Button -Property @{Text='Cancel'; Location='430,110'; DialogResult='Cancel'}
-$form.Controls.AddRange(@($label,$box,$ok,$cancel))
-$form.AcceptButton=$ok
-$form.CancelButton=$cancel
-$form.Add_Shown({$form.Activate(); $box.Select(); $box.SelectAll()})
-if ($form.ShowDialog() -eq 'OK') { $box.Text }
-"#,
+pub fn password_entry(policy: &NetworkProxy) -> Result<keyring::Entry, PalError> {
+    // Do not reuse a password after the user edits the endpoint or the account.
+    keyring::Entry::new(
+        "Schim.Proxy",
+        &format!("{}|{}", policy.address(), policy.username),
     )
-    .env("S_PROMPT", t.proxy_prompt)
-    .env("S_ADDRESS", initial)
-    .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let child = Command::new("zenity")
-        .args(["--entry", "--text", t.proxy_prompt, "--entry-text", initial])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    use std::io::Read;
-    let process = ProxyProcess(Arc::new(Mutex::new(child)));
-    let child = process.0.clone();
-    let mut stdout = child.lock().unwrap().stdout.take().unwrap();
-    std::thread::Builder::new()
-        .name("proxy-dialog".into())
-        .spawn(move || {
-            let mut read = || -> std::io::Result<Option<String>> {
-                let mut bytes = Vec::new();
-                stdout.read_to_end(&mut bytes)?;
-                // Never hold the child lock while waiting for a live dialog.
-                loop {
-                    let status = child.lock().unwrap().try_wait()?;
-                    if let Some(status) = status {
-                        return dialog_result(
-                            status.code(),
-                            &bytes,
-                            cfg!(not(any(windows, target_os = "macos"))),
-                        );
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-            };
-
-            finish(read());
-        })?;
-    Ok(process)
+    .map_err(|_| PalError::UpdateFailed(schim_core::i18n::t().tr_credentials.into()))
 }
 
-fn dialog_result(
-    code: Option<i32>,
-    stdout: &[u8],
-    zenity: bool,
-) -> std::io::Result<Option<String>> {
-    if zenity && code == Some(1) {
-        return Ok(None);
+fn proxy_config(policy: &NetworkProxy, password: Option<&str>) -> Result<String, PalError> {
+    if policy.mode != ProxyMode::Custom || policy.username.is_empty() {
+        return Ok(String::new());
     }
-    if code != Some(0) {
-        return Err(std::io::Error::other("proxy dialog failed"));
+    let t = schim_core::i18n::t();
+    let saved;
+    let password = match password {
+        Some(value) => value,
+        None => {
+            saved = password_entry(policy)?
+                .get_password()
+                .map_err(|_| PalError::ProxyPasswordMissing)?;
+            &saved
+        }
+    };
+    if password.is_empty() || password.chars().any(char::is_control) || !policy.valid_options() {
+        return Err(PalError::UpdateFailed(t.proxy_invalid.into()));
     }
-    let value = String::from_utf8_lossy(stdout).trim().to_owned();
-    Ok((!value.is_empty()).then_some(value))
+    let pair = format!("{}:{password}", policy.username)
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let negotiate = if policy.address().starts_with("http") {
+        "proxy-anyauth\n"
+    } else {
+        ""
+    };
+    Ok(format!("{negotiate}proxy-user = \"{pair}\"\n"))
+}
+
+/// Send both credentials and the optional translation payload over the same private pipe.
+/// Never put secrets on the command line, in the environment or in temporary files.
+pub(crate) fn spawn_curl(
+    cmd: &mut Command,
+    policy: &NetworkProxy,
+    password: Option<&str>,
+    data: &str,
+) -> Result<Child, PalError> {
+    let mut config = proxy_config(policy, password)?;
+    config.push_str(data);
+    if config.is_empty() {
+        cmd.stdin(Stdio::null());
+    } else {
+        cmd.args(["-K", "-"]).stdin(Stdio::piped());
+    }
+    let failed = |_| PalError::UpdateFailed(schim_core::i18n::t().transfer_failed.into());
+    let mut child = cmd.spawn().map_err(failed)?;
+    if let Some(mut input) = child.stdin.take() {
+        // Large OCR payloads must not block cancellation or reading the response.
+        std::thread::spawn(move || {
+            let _ = input.write_all(config.as_bytes());
+        });
+    }
+    Ok(child)
+}
+
+pub fn test_connection(policy: &NetworkProxy, password: Option<&str>) -> Result<(), PalError> {
+    // A custom proxy test must exercise the server even if GitHub is excluded.
+    let mut probe = policy.clone();
+    probe.bypass.clear();
+    let mut cmd = crate::platform::translation_curl_for(&probe, false)?;
+    cmd.args(["-fsSI", "--max-time", "10", "https://api.github.com/"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let out = spawn_curl(&mut cmd, &probe, password, "")?
+        .wait_with_output()
+        .map_err(|_| PalError::UpdateFailed(schim_core::i18n::t().transfer_failed.into()))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(transfer_error(out.status.code(), policy, &out.stderr))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    #[test]
-    fn dropping_dialog_reaps_child_before_reopen() {
-        let child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
-        let process = ProxyProcess(Arc::new(Mutex::new(child)));
-        let handle = process.0.clone();
-        drop(process);
-        assert!(handle.lock().unwrap().try_wait().unwrap().is_some());
-    }
-
     use super::*;
+
     #[test]
-    fn dialog_status() {
-        assert_eq!(dialog_result(Some(1), b"", true).unwrap(), None);
-        assert!(dialog_result(Some(1), b"", false).is_err());
-        assert!(dialog_result(None, b"", true).is_err());
-        assert_eq!(dialog_result(Some(0), b" ", false).unwrap(), None);
+    fn credentials_only_travel_in_custom_mode_over_stdin() {
+        let mut policy = NetworkProxy::custom("http://localhost:8888").unwrap();
+        policy.username = "proxy user".into();
+        policy.bypass = "example.org,::1".into();
+        let mut cmd = Command::new("curl");
+        configure_curl(&mut cmd, &policy).unwrap();
+        assert!(cmd.get_args().any(|v| v == "example.org,::1"));
+        assert!(!format!("{cmd:?}").contains("proxy user"));
         assert_eq!(
-            dialog_result(Some(0), b" host ", true).unwrap().as_deref(),
-            Some("host")
+            proxy_config(&policy, Some("a:\"x\\y")).unwrap(),
+            "proxy-anyauth\nproxy-user = \"proxy user:a:\\\"x\\\\y\"\n"
         );
+        assert!(proxy_config(&policy, Some("bad\nvalue")).is_err());
+        policy.mode = ProxyMode::System;
+        assert!(proxy_config(&policy, Some("secret")).unwrap().is_empty());
+        policy.mode = ProxyMode::Direct;
+        assert!(proxy_config(&policy, None).unwrap().is_empty());
     }
 
     #[test]
@@ -471,4 +450,117 @@ mod tests {
             transfer_error(Some(6), &p, &[]).to_string()
         );
     }
+}
+
+#[test]
+fn curl_answers_proxy_challenge_without_exposing_password_in_args() {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        time::Duration,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut policy =
+        NetworkProxy::custom(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    policy.username = "user".into();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        for attempt in 0..2 {
+            let mut request = String::new();
+            let mut reader = BufReader::new(&stream);
+            while !request.ends_with("\r\n\r\n") {
+                assert_ne!(reader.read_line(&mut request).unwrap(), 0)
+            }
+            assert!(request.starts_with("GET http://example.invalid/"));
+            if attempt == 0 {
+                assert!(!request.contains("Proxy-Authorization:"));
+                stream.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n\r\n").unwrap();
+            } else {
+                assert!(request.contains("Proxy-Authorization: Basic dXNlcjpwYXNz"));
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .unwrap();
+            }
+        }
+    });
+    let mut cmd = crate::platform::translation_curl_for(&policy, false).unwrap();
+    cmd.args(["-fsS", "--max-time", "5"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = spawn_curl(
+        &mut cmd,
+        &policy,
+        Some("pass"),
+        "url = \"http://example.invalid/\"\n",
+    )
+    .unwrap();
+    assert!(!format!("{cmd:?}").contains("user:pass"));
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    assert_eq!(out.stdout, b"ok");
+    server.join().unwrap();
+}
+
+#[test]
+fn socks5h_passes_the_hostname_and_authenticates() {
+    use std::{io::Read, net::TcpListener, time::Duration};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut p =
+        NetworkProxy::custom(&format!("socks5h://{}", listener.local_addr().unwrap())).unwrap();
+    p.username = "user".into();
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut version = [0; 2];
+        client.read_exact(&mut version).unwrap();
+        assert_eq!(version[0], 5);
+        let mut methods = vec![0; version[1] as usize];
+        client.read_exact(&mut methods).unwrap();
+        assert!(methods.contains(&2));
+        client.write_all(&[5, 2]).unwrap();
+        let mut auth = [0; 11];
+        client.read_exact(&mut auth).unwrap();
+        assert_eq!(&auth, b"\x01\x04user\x04pass");
+        client.write_all(&[1, 0]).unwrap();
+        let mut connect = [0; 5];
+        client.read_exact(&mut connect).unwrap();
+        assert_eq!(&connect[..4], &[5, 1, 0, 3]);
+        let mut domain = vec![0; connect[4] as usize];
+        client.read_exact(&mut domain).unwrap();
+        assert_eq!(domain, b"example.invalid");
+        let mut port = [0; 2];
+        client.read_exact(&mut port).unwrap();
+        assert_eq!(u16::from_be_bytes(port), 80);
+        client
+            .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+            .unwrap();
+        let mut req = Vec::new();
+        while !req.ends_with(b"\r\n\r\n") {
+            let mut byte = [0; 1];
+            client.read_exact(&mut byte).unwrap();
+            req.push(byte[0]);
+        }
+        assert!(req.starts_with(b"GET / HTTP/"));
+        client
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .unwrap();
+    });
+    let mut cmd = crate::platform::translation_curl_for(&p, false).unwrap();
+    cmd.args(["-fsS", "--max-time", "5", "http://example.invalid/"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = spawn_curl(&mut cmd, &p, Some("pass"), "")
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"ok");
 }

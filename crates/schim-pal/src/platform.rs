@@ -235,7 +235,7 @@ pub fn translate_local(
     }
 }
 
-fn translation_curl_for(
+pub(crate) fn translation_curl_for(
     policy: &schim_core::network::NetworkProxy,
     bypass_loopback: bool,
 ) -> Result<std::process::Command, PalError> {
@@ -259,9 +259,31 @@ fn translation_curl_for(
     Ok(cmd)
 }
 
-/// Builds a hidden `curl` command using the shared proxy policy for translation requests.
-pub fn translation_curl(bypass_loopback: bool) -> Result<std::process::Command, PalError> {
-    translation_curl_for(&crate::network::proxy(), bypass_loopback)
+/// Launch a translation request with a single policy snapshot.
+pub fn translation_curl(
+    bypass_loopback: bool,
+    data: &str,
+) -> Result<std::process::Child, PalError> {
+    use std::process::Stdio;
+    let mut policy = crate::network::proxy();
+    if bypass_loopback {
+        policy.mode = schim_core::network::ProxyMode::Direct;
+    }
+    let mut cmd = translation_curl_for(&policy, bypass_loopback)?;
+    cmd.args([
+        "-gs",
+        "--max-time",
+        "35",
+        "--max-filesize",
+        "4194304",
+        "-H",
+        "Content-Type: application/json",
+        "-w",
+        "%{http_code}",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    crate::network::spawn_curl(&mut cmd, &policy, None, data)
 }
 
 /// Asks Windows to show its OCR language-pack guidance; other targets have no such prompt.

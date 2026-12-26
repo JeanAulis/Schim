@@ -18,15 +18,19 @@ pub enum SettingsCategory {
     Capture,
     Recording,
     Shortcuts,
+    Translation,
+    Proxy,
     Logs,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
         Self::Capture,
         Self::Recording,
         Self::Shortcuts,
+        Self::Translation,
+        Self::Proxy,
         Self::Logs,
     ];
 }

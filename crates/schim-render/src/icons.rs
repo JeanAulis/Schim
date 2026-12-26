@@ -36,6 +36,7 @@ pub(crate) enum Icon {
     Pin,
     Ocr,
     Translate,
+    Globe,
     Video,
     Gif,
     ScrollCapture,
@@ -216,6 +217,14 @@ impl Icon {
                     &[line(
                         "M8.5 4 H15.5 M9.8 4 V9.6 L6.8 14.2 H17.2 L14.2 9.6 V4 M12 14.2 V20.8",
                     )]
+                }
+            }
+            Self::Globe => {
+                const {
+                    &[
+                        line("M21 12 A9 9 0 1 1 3 12 A9 9 0 1 1 21 12 Z M3 12 H21"),
+                        ghost_line("M12 3 C6 8 6 16 12 21 C18 16 18 8 12 3 Z"),
+                    ]
                 }
             }
             Self::Translate => {
@@ -413,7 +422,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 37] = [
+    const ALL: [Icon; 38] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -431,6 +440,7 @@ mod tests {
         Icon::Pin,
         Icon::Ocr,
         Icon::Translate,
+        Icon::Globe,
         Icon::Video,
         Icon::Gif,
         Icon::ScrollCapture,

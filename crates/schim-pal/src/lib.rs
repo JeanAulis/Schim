@@ -36,6 +36,8 @@ pub enum PalError {
     OcrFailed(String),
     #[error("recording failed: {0}")]
     RecordingFailed(String),
+    #[error("{}", schim_core::i18n::t().proxy_password_missing)]
+    ProxyPasswordMissing,
     #[error("update failed: {0}")]
     UpdateFailed(String),
     #[error("optional component operation failed: {0}")]

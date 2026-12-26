@@ -6,6 +6,7 @@ license.workspace = true
 links = "schim_native"
 
 [dependencies]
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
 schim-core.workspace = true
 raw-window-handle.workspace = true
 thiserror.workspace = true

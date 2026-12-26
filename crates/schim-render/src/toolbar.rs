@@ -406,7 +406,7 @@ pub fn estimate_pin_toolbar_height_for(
     arrange(&pin_groups(active_tool, filter_mode), max_width).height
 }
 
-fn bar_background(scene: &mut Scene, rect: RectF, radius: f64, transform: Affine) {
+pub fn bar_background(scene: &mut Scene, rect: RectF, radius: f64, transform: Affine) {
     let shape = RoundedRect::from_rect(to_kurbo_rect(rect), radius);
     scene.fill(
         Fill::NonZero,
@@ -422,6 +422,27 @@ fn bar_background(scene: &mut Scene, rect: RectF, radius: f64, transform: Affine
         None,
         &shape,
     );
+}
+
+/// Use the same interaction states for text actions and icon buttons.
+pub fn draw_text_action_background(
+    scene: &mut Scene,
+    rect: RectF,
+    active: bool,
+    hovered: bool,
+    close: bool,
+    transform: Affine,
+) {
+    if active || hovered {
+        let fill = if close && hovered {
+            CLOSE_HOVER_FILL
+        } else if active {
+            ACTIVE_FILL
+        } else {
+            HOVER_FILL
+        };
+        button_background(scene, rect, fill, transform);
+    }
 }
 
 fn button_background(scene: &mut Scene, rect: RectF, color: Color, transform: Affine) {
