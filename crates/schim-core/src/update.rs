@@ -1,5 +1,8 @@
 //! Zero-dependency update domain models, SemVer comparison, GitHub Releases JSON parser,
 //! `SHA256SUMS.txt` parser, and FIPS 180-4 SHA-256 implementation.
+//!
+//! Unsigned Windows builds never auto-download or overwrite the running executable; they use a
+//! manual GitHub Release download plus SHA-256 verification flow (`ManualDownload`).
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -265,6 +268,15 @@ impl ReleaseInfo {
     }
 }
 
+/// Manual Windows release assets advertised instead of in-app automatic installation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualDownload {
+    pub arch: Option<&'static str>,
+    pub setup: bool,
+    pub zip: bool,
+    pub sums: bool,
+}
+
 /// Concrete update candidate ready to be displayed in UI and downloaded/installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvailableUpdate {
@@ -272,6 +284,7 @@ pub struct AvailableUpdate {
     pub tag_name: String,
     pub html_url: String,
     pub prerelease: bool,
+    pub manual: Option<ManualDownload>,
     pub dmg_name: Option<String>,
     pub dmg_url: Option<String>,
     pub dmg_size: u64,
@@ -287,6 +300,7 @@ impl AvailableUpdate {
             tag_name: release.tag_name.clone(),
             html_url: release.html_url.clone(),
             prerelease: release.prerelease || release.version.is_prerelease(),
+            manual: None,
             dmg_name: dmg.map(|a| a.name.clone()),
             dmg_url: dmg.map(|a| a.download_url.clone()),
             dmg_size: dmg.map_or(0, |a| a.size),
@@ -296,7 +310,7 @@ impl AvailableUpdate {
     }
 
     pub fn has_downloadable_dmg(&self) -> bool {
-        self.dmg_url.is_some() && self.dmg_name.is_some()
+        self.manual.is_none() && self.dmg_url.is_some() && self.dmg_name.is_some()
     }
 }
 

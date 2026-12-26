@@ -288,12 +288,21 @@ catalog! {
     pref_config_actions_desc => { zh: "编辑或重新加载配置文件", en: "Edit or reload the configuration file" },
 
     pref_update_version => { zh: "当前版本 v{}", en: "Current Version v{}" },
-    pref_update_idle_desc => { zh: "检查 GitHub Releases 获取最新版本并自动安装", en: "Check GitHub Releases and install updates automatically" },
+    pref_update_idle_desc => { zh: "检查 GitHub Releases 获取最新版本", en: "Check GitHub Releases for the latest version" },
     pref_update_checking_desc => { zh: "正在连接 GitHub 检查最新版本…", en: "Checking GitHub Releases for updates…" },
     pref_update_uptodate_desc => { zh: "当前已是最新版本", en: "Schim is up to date" },
     pref_update_uptodate_latest_desc => { zh: "当前已是最新版本（线上最新 v{}）", en: "Schim is up to date (latest release: v{})" },
     pref_update_available_desc => { zh: "发现新版本 v{} ({})，支持自动校验并安装重启", en: "Version v{} ({}) is available — verifies SHA-256 and restarts" },
     pref_update_available_nosize_desc => { zh: "发现新版本 v{}，可前往发布页下载", en: "Version v{} is available on GitHub Releases" },
+    pref_update_manual_desc => { zh: "发现新版本 v{}：当前为未签名 Windows 构建，请前往 GitHub Release 手动下载对应架构的 -setup.exe 安装包或 .zip 便携版。", en: "Version v{} is available. This unsigned Windows build requires a manual download: get the matching -setup.exe installer or .zip portable package from GitHub Releases." },
+    pref_update_manual_arch => { zh: "目标架构：{}", en: "Target architecture: {}" },
+    pref_update_manual_packages => { zh: "可用包：{}", en: "Available packages: {}" },
+    pref_update_manual_pkg_setup => { zh: "安装包 (-setup.exe)", en: "Installer (-setup.exe)" },
+    pref_update_manual_pkg_zip => { zh: "便携版 (.zip)", en: "Portable (.zip)" },
+    pref_update_manual_no_arch => { zh: "当前架构暂无对应 Windows 下载包，请前往 GitHub Release 查看可用资产或暂停更新。", en: "No Windows package is available for this architecture. Check GitHub Releases for available assets or pause this update." },
+    pref_update_manual_no_assets => { zh: "该版本未找到当前架构的 -setup.exe 或 .zip 包，请前往 GitHub Release 手动核对资产，勿运行来源不明的文件。", en: "No -setup.exe or .zip was found for this version and architecture. Check the release assets manually and do not run files from untrusted sources." },
+    pref_update_manual_no_sums => { zh: "未找到 SHA256SUMS.txt，无法校验下载文件；请勿运行未校验文件，可在 GitHub Release 核对清单。", en: "SHA256SUMS.txt is missing, so the download cannot be verified. Do not run unverified files; check the release assets for the checksum list." },
+    pref_update_manual_verify => { zh: "下载后可用 PowerShell 校验：Get-FileHash -Algorithm SHA256 -LiteralPath <文件>，对照同版本 SHA256SUMS.txt 同名行的哈希；不一致或缺少清单请勿运行。", en: "After downloading, verify with PowerShell: Get-FileHash -Algorithm SHA256 -LiteralPath <file> and compare with the matching line in SHA256SUMS.txt for this version. Do not run the file if the hash differs or the checksum list is missing." },
     pref_update_downloading_desc => { zh: "正在下载 v{}… {}% ({} / {})", en: "Downloading v{}… {}% ({} / {})" },
     pref_update_downloading_unknown_desc => { zh: "正在下载 v{}… {}", en: "Downloading v{}… {}" },
     pref_update_verifying_desc => { zh: "正在校验 v{} 的 SHA-256 完整性…", en: "Verifying SHA-256 checksum for v{}…" },
@@ -339,6 +348,7 @@ catalog! {
     whats_new_btn_done => { zh: "知道了", en: "Done" },
     badge_prerelease => { zh: "预发布", en: "Pre" },
     update_status_available => { zh: "发现新版本 v{}，可点击「立即更新」自动安装", en: "Schim v{} is available — click “Update Now” to install" },
+    update_status_manual_available => { zh: "发现新版本 v{}，请前往 GitHub Release 手动下载并校验", en: "Schim v{} is available — download and verify it manually from GitHub Releases" },
     update_status_uptodate => { zh: "当前已是最新版本", en: "Schim is already up to date" },
     update_status_cancelled => { zh: "已取消下载更新", en: "Update download cancelled" },
     update_status_restarting => { zh: "v{} 安装完成，正在重启 Schim…", en: "Installed v{} — restarting Schim…" },
@@ -348,6 +358,8 @@ catalog! {
     update_err_checksum_mismatch => { zh: "安装包 SHA-256 校验失败，已放弃安装", en: "SHA-256 verification failed; install aborted" },
     update_err_no_write_perm => { zh: "无权写入应用所在目录，请通过发布页手动安装", en: "No write permission to the app directory; install manually from Releases" },
     update_err_codesign => { zh: "新版本应用签名校验失败", en: "Code signature verification failed for the downloaded app" },
+    update_err_manual_only => { zh: "此更新需前往 GitHub Release 手动下载并校验，未执行自动安装", en: "This update requires manual download and verification from GitHub Releases; automatic install was not started" },
+    update_err_open_browser_failed => { zh: "无法打开浏览器，请手动访问：{}", en: "Could not open the browser; visit manually: {}" },
 
     comp_empty_title => { zh: "当前版本没有需要额外下载的内容", en: "No extra downloads are needed in this version" },
     comp_empty_desc => { zh: "当前所有功能均直接使用系统原生能力；未来新增的按需下载组件将统一显示在此处", en: "All features currently use native system capabilities; future on-demand components will appear here" },
@@ -822,5 +834,61 @@ mod tests {
         })
         .unwrap();
         assert_eq!(out.trim(), "language = \"auto\"");
+    }
+
+    #[test]
+    fn manual_windows_update_prompts_are_bilingual() {
+        let zh = Locale::ZhHans.strings();
+        let en = Locale::En.strings();
+        assert_eq!(zh.pref_update_idle_desc, "检查 GitHub Releases 获取最新版本");
+        assert_eq!(
+            en.pref_update_idle_desc,
+            "Check GitHub Releases for the latest version"
+        );
+        assert!(!zh.pref_update_idle_desc.contains("自动安装"));
+        assert!(!en.pref_update_idle_desc.contains("install"));
+
+        let zh_manual = fill(zh.pref_update_manual_desc, &[&"1.2.3"]);
+        let en_manual = fill(en.pref_update_manual_desc, &[&"1.2.3"]);
+        assert!(zh_manual.contains("1.2.3") && zh_manual.contains("未签名"));
+        assert!(zh_manual.contains("-setup.exe") && zh_manual.contains(".zip"));
+        assert!(en_manual.contains("1.2.3") && en_manual.contains("unsigned"));
+        assert!(en_manual.contains("-setup.exe") && en_manual.contains(".zip"));
+
+        for text in [
+            zh.pref_update_manual_verify,
+            en.pref_update_manual_verify,
+        ] {
+            assert!(text.contains("Get-FileHash -Algorithm SHA256 -LiteralPath"));
+            assert!(text.contains("SHA256SUMS.txt"));
+            assert!(!text.is_empty());
+        }
+        for text in [
+            zh.pref_update_manual_no_sums,
+            en.pref_update_manual_no_sums,
+        ] {
+            assert!(text.contains("SHA256SUMS.txt"));
+            assert!(!text.is_empty());
+        }
+        for text in [
+            zh.pref_update_manual_no_assets,
+            en.pref_update_manual_no_assets,
+        ] {
+            assert!(text.contains("-setup.exe") && text.contains(".zip"));
+            assert!(!text.is_empty());
+        }
+        assert!(!zh.pref_update_manual_no_arch.is_empty());
+        assert!(!en.pref_update_manual_no_arch.is_empty());
+        assert!(!zh.pref_update_manual_pkg_setup.is_empty());
+        assert!(!en.pref_update_manual_pkg_setup.is_empty());
+        assert!(!zh.pref_update_manual_pkg_zip.is_empty());
+        assert!(!en.pref_update_manual_pkg_zip.is_empty());
+        assert!(fill(zh.update_status_manual_available, &[&"1.2.3"]).contains("1.2.3"));
+        assert!(fill(en.update_status_manual_available, &[&"1.2.3"]).contains("1.2.3"));
+        assert!(!zh.update_err_manual_only.is_empty());
+        assert!(!en.update_err_manual_only.is_empty());
+        let url = "https://github.com/JeanAulis/Schim/releases";
+        assert!(fill(zh.update_err_open_browser_failed, &[&url]).contains(url));
+        assert!(fill(en.update_err_open_browser_failed, &[&url]).contains(url));
     }
 }
