@@ -5240,7 +5240,7 @@ fn build_dropdown_options(
             choices
                 .iter()
                 .map(|action| DropdownOption {
-                    label: action.label().to_owned(),
+                    label: action.label(dd_id == DropdownId::PinMiddle, t).to_owned(),
                     swatch: None,
                     selected: *action == selected,
                 })
