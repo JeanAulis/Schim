@@ -19,6 +19,8 @@ use schim_core::{
     VersionReleaseNote, collect_release_notes, evaluate_releases, parse_github_releases_json,
     parse_sha256sums,
 };
+#[cfg(any(windows, test))]
+use schim_core::{GITHUB_RELEASES_PAGE_URL, ManualDownload};
 use schim_pal::PalError;
 use schim_pal::paths::post_update_record_path;
 use schim_pal::platform::{
@@ -157,13 +159,44 @@ pub fn current_runtime_version() -> AppVersion {
 #[cfg(any(windows, test))]
 fn windows_update(rel: &schim_core::ReleaseInfo, arch: &str) -> AvailableUpdate {
     let mut update = AvailableUpdate::from_release(rel, arch);
-    let name = format!("Schim-windows-{arch}.exe");
-    let asset = rel.assets.iter().find(|a| a.name == name);
-    update.dmg_name = asset.map(|a| a.name.clone());
-    update.dmg_url = asset.map(|a| a.download_url.clone());
-    update.dmg_size = asset.map_or(0, |a| a.size);
-    update.asset_digest_sha256 = asset.and_then(|a| a.digest_sha256.clone());
+    let mapped_arch = match arch {
+        "x86_64" => Some("x64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    };
+    let version = rel.version.to_string();
+    let setup_name = mapped_arch.map(|a| format!("Schim-{version}-windows-{a}-setup.exe"));
+    let zip_name = mapped_arch.map(|a| format!("Schim-{version}-windows-{a}.zip"));
+    let setup = setup_name
+        .as_deref()
+        .is_some_and(|name| rel.assets.iter().any(|a| a.name == name));
+    let zip = zip_name
+        .as_deref()
+        .is_some_and(|name| rel.assets.iter().any(|a| a.name == name));
+    let sums = rel.assets.iter().any(|a| a.name == "SHA256SUMS.txt");
+    update.dmg_name = None;
+    update.dmg_url = None;
+    update.dmg_size = 0;
+    update.sha256sums_url = None;
+    update.asset_digest_sha256 = None;
+    let canonical_tag = format!("v{version}");
+    update.html_url = if rel.tag_name == canonical_tag {
+        format!("{GITHUB_RELEASES_PAGE_URL}/tag/{canonical_tag}")
+    } else {
+        GITHUB_RELEASES_PAGE_URL.to_string()
+    };
+    update.manual = Some(ManualDownload {
+        arch: mapped_arch,
+        setup,
+        zip,
+        sums,
+    });
     update
+}
+
+/// Windows unsigned builds always update manually; other platforms retain macOS auto-install.
+pub(crate) fn can_auto_install(update: &AvailableUpdate) -> bool {
+    !cfg!(windows) && update.has_downloadable_dmg()
 }
 
 /// Spawns a background thread that checks GitHub Releases for a newer version.
@@ -314,6 +347,13 @@ fn run_install<F>(
 where
     F: Fn(UpdateEvent),
 {
+    if !can_auto_install(update) {
+        return Err(if cfg!(windows) || update.manual.is_some() {
+            i18n::t().update_err_manual_only.to_string()
+        } else {
+            i18n::t().update_err_no_dmg.to_string()
+        });
+    }
     let t = i18n::t();
 
     let Some(target_app) = current_app_bundle_path() else {
@@ -327,14 +367,6 @@ where
     }
 
     let (Some(dmg_name), Some(dmg_url)) = (&update.dmg_name, &update.dmg_url) else {
-        #[cfg(windows)]
-        let asset = format!("Schim-windows-{}.exe", std::env::consts::ARCH);
-        #[cfg(windows)]
-        return Err(match i18n::locale() {
-            Locale::ZhHans => format!("未找到 {asset}"),
-            Locale::En => format!("Missing {asset}"),
-        });
-        #[cfg(not(windows))]
         return Err(t.update_err_no_dmg.to_string());
     };
     validate_download_url(dmg_url)?;
@@ -487,15 +519,316 @@ fn create_unique_work_dir() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    fn release(
+        tag: &str,
+        version: &str,
+        html_url: &str,
+        assets: &[&str],
+    ) -> schim_core::ReleaseInfo {
+        let parsed = AppVersion::parse(version).unwrap();
+        schim_core::ReleaseInfo {
+            tag_name: tag.into(),
+            version: parsed.clone(),
+            name: "Schim".into(),
+            html_url: html_url.into(),
+            body: String::new(),
+            published_at: String::new(),
+            draft: false,
+            prerelease: parsed.is_prerelease(),
+            assets: assets
+                .iter()
+                .enumerate()
+                .map(|(i, name)| schim_core::ReleaseAsset {
+                    name: (*name).into(),
+                    download_url: format!("https://example.com/{name}?i={i}"),
+                    size: 100,
+                    digest_sha256: Some("0".repeat(64)),
+                })
+                .collect(),
+        }
+    }
 
     #[test]
-    fn windows_asset_requires_matching_architecture() {
-        let releases=parse_github_releases_json(r#"[{"tag_name":"v1.2.3","html_url":"https://example.com","assets":[{"name":"Schim.dmg","browser_download_url":"https://example.com/mac"},{"name":"Schim-windows-x86_64.exe","browser_download_url":"https://example.com/win"}]}]"#).unwrap();
+    fn windows_update_maps_architectures_and_precise_assets() {
+        let assets = [
+            "Schim-1.2.3-windows-x64-setup.exe",
+            "Schim-1.2.3-windows-x64.zip",
+            "Schim-1.2.3-windows-arm64-setup.exe",
+            "Schim-1.2.3-windows-arm64.zip",
+            "SHA256SUMS.txt",
+        ];
+        let rel = release("v1.2.3", "1.2.3", "https://evil.example/release", &assets);
+        let x64 = windows_update(&rel, "x86_64");
         assert_eq!(
-            windows_update(&releases[0], "x86_64").dmg_url.as_deref(),
-            Some("https://example.com/win")
+            x64.manual,
+            Some(ManualDownload {
+                arch: Some("x64"),
+                setup: true,
+                zip: true,
+                sums: true,
+            })
         );
-        assert!(windows_update(&releases[0], "aarch64").dmg_url.is_none());
+        assert_eq!(x64.version, "1.2.3");
+        assert_eq!(x64.tag_name, "v1.2.3");
+        assert_eq!(
+            x64.html_url,
+            format!("{GITHUB_RELEASES_PAGE_URL}/tag/v1.2.3")
+        );
+        assert!(!x64.prerelease);
+        assert_eq!(x64.dmg_name, None);
+        assert_eq!(x64.dmg_url, None);
+        assert_eq!(x64.dmg_size, 0);
+        assert_eq!(x64.sha256sums_url, None);
+        assert_eq!(x64.asset_digest_sha256, None);
+        assert!(!x64.has_downloadable_dmg());
+        assert!(!can_auto_install(&x64));
+
+        let arm64 = windows_update(&rel, "aarch64");
+        assert_eq!(
+            arm64.manual,
+            Some(ManualDownload {
+                arch: Some("arm64"),
+                setup: true,
+                zip: true,
+                sums: true,
+            })
+        );
+
+        let prerelease = release(
+            "v1.0.0-alpha.1",
+            "1.0.0-alpha.1",
+            "https://evil.example/pre",
+            &[
+                "Schim-1.0.0-alpha.1-windows-x64-setup.exe",
+                "Schim-1.0.0-alpha.1-windows-arm64.zip",
+                "SHA256SUMS.txt",
+            ],
+        );
+        let pre_x64 = windows_update(&prerelease, "x86_64");
+        assert!(pre_x64.prerelease);
+        assert_eq!(
+            pre_x64.manual,
+            Some(ManualDownload {
+                arch: Some("x64"),
+                setup: true,
+                zip: false,
+                sums: true,
+            })
+        );
+        assert_eq!(
+            pre_x64.html_url,
+            format!("{GITHUB_RELEASES_PAGE_URL}/tag/v1.0.0-alpha.1")
+        );
+        let pre_arm64 = windows_update(&prerelease, "aarch64");
+        assert_eq!(
+            pre_arm64.manual,
+            Some(ManualDownload {
+                arch: Some("arm64"),
+                setup: false,
+                zip: true,
+                sums: true,
+            })
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn macos_update_keeps_auto_install_path() {
+        let rel = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://example.com/release",
+            &["Schim-1.2.3-macos-universal.dmg", "SHA256SUMS.txt"],
+        );
+        let update = AvailableUpdate::from_release(&rel, std::env::consts::ARCH);
+        assert!(update.manual.is_none());
+        assert!(update.has_downloadable_dmg());
+        assert!(can_auto_install(&update));
+    }
+
+    #[test]
+    fn windows_update_ignores_dmg_and_legacy_bare_exe() {
+        let rel = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://evil.example/release",
+            &[
+                "Schim-1.2.3-macos-universal.dmg",
+                "Schim-windows-x86_64.exe",
+            ],
+        );
+        let update = windows_update(&rel, "x86_64");
+        assert_eq!(
+            update.manual,
+            Some(ManualDownload {
+                arch: Some("x64"),
+                setup: false,
+                zip: false,
+                sums: false,
+            })
+        );
+        assert_eq!(update.dmg_name, None);
+        assert_eq!(update.dmg_url, None);
+        assert_eq!(update.dmg_size, 0);
+        assert_eq!(update.sha256sums_url, None);
+        assert_eq!(update.asset_digest_sha256, None);
+        assert!(!update.has_downloadable_dmg());
+        assert!(!can_auto_install(&update));
+    }
+
+    #[test]
+    fn windows_update_reports_partial_assets_missing_sums_unknown_arch_and_version_mismatch() {
+        let base = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://evil.example/release",
+            &["Schim-1.2.3-windows-x64.zip", "SHA256SUMS.txt"],
+        );
+        assert_eq!(
+            windows_update(&base, "x86_64").manual,
+            Some(ManualDownload {
+                arch: Some("x64"),
+                setup: false,
+                zip: true,
+                sums: true,
+            })
+        );
+
+        let setup_only = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://evil.example/release",
+            &["Schim-1.2.3-windows-x64-setup.exe"],
+        );
+        assert_eq!(
+            windows_update(&setup_only, "x86_64").manual,
+            Some(ManualDownload {
+                arch: Some("x64"),
+                setup: true,
+                zip: false,
+                sums: false,
+            })
+        );
+
+        let no_sums = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://evil.example/release",
+            &[
+                "Schim-1.2.3-windows-x64-setup.exe",
+                "Schim-1.2.3-windows-x64.zip",
+            ],
+        );
+        assert_eq!(
+            windows_update(&no_sums, "x86_64").manual,
+            Some(ManualDownload {
+                arch: Some("x64"),
+                setup: true,
+                zip: true,
+                sums: false,
+            })
+        );
+
+        let unknown = windows_update(&base, "riscv64");
+        assert_eq!(
+            unknown.manual,
+            Some(ManualDownload {
+                arch: None,
+                setup: false,
+                zip: false,
+                sums: true,
+            })
+        );
+
+        let mismatched = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://evil.example/release",
+            &[
+                "Schim-1.2.4-windows-x64-setup.exe",
+                "Schim-1.2.4-windows-x64.zip",
+                "SHA256SUMS.txt",
+            ],
+        );
+        assert_eq!(
+            windows_update(&mismatched, "x86_64").manual,
+            Some(ManualDownload {
+                arch: Some("x64"),
+                setup: false,
+                zip: false,
+                sums: true,
+            })
+        );
+    }
+
+    #[test]
+    fn windows_update_sanitizes_release_urls() {
+        let canonical = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://evil.example/redirect?url=https://bad.example",
+            &[],
+        );
+        assert_eq!(
+            windows_update(&canonical, "x86_64").html_url,
+            format!("{GITHUB_RELEASES_PAGE_URL}/tag/v1.2.3")
+        );
+        for tag in ["1.2.3", "V1.2.3", "v1.2.3?redirect=https://evil.example"] {
+            let rel = release(tag, "1.2.3", "javascript:alert(1)", &[]);
+            assert_eq!(
+                windows_update(&rel, "x86_64").html_url,
+                GITHUB_RELEASES_PAGE_URL,
+                "tag {tag:?} must not produce an untrusted URL"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_manual_update_blocks_auto_install_without_side_effects() {
+        let rel = release(
+            "v1.2.3",
+            "1.2.3",
+            "https://evil.example/release",
+            &[
+                "Schim-1.2.3-windows-x64-setup.exe",
+                "Schim-1.2.3-windows-x64.zip",
+                "SHA256SUMS.txt",
+            ],
+        );
+        let update = windows_update(&rel, "x86_64");
+        assert!(!can_auto_install(&update));
+        assert!(!update.has_downloadable_dmg());
+
+        let temp = std::env::temp_dir();
+        let prefix = format!("schim-update-{}-", std::process::id());
+        let work_dirs = || -> usize {
+            fs::read_dir(&temp)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(prefix.as_str())
+                })
+                .count()
+        };
+        let before_dirs = work_dirs();
+        let record_path = post_update_record_path();
+        let before_record = fs::read(&record_path).ok();
+        let events = Cell::new(0usize);
+        let err = match run_install(&update, &AtomicBool::new(false), &|_| {
+            events.set(events.get() + 1);
+        }) {
+            Ok(_) => panic!("manual Windows update must never auto-install"),
+            Err(err) => err,
+        };
+        assert_eq!(err, i18n::t().update_err_manual_only);
+        assert_eq!(events.get(), 0);
+        assert_eq!(work_dirs(), before_dirs);
+        assert_eq!(fs::read(&record_path).ok(), before_record);
     }
 
     #[test]

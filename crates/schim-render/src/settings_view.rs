@@ -2,13 +2,14 @@
 
 use schim_core::i18n;
 use schim_core::{
-    AutoSaveCleanupMode, AutoSaveDirSummary, AutoSaveRetention, COLOR_FORMAT_PRESETS,
-    COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView, ComponentStatus,
-    DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding, JPEG_QUALITY_PRESETS,
-    LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS, OcrAccuracy, PointF,
-    RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS, ScreenshotFormat, ScrollCaptureQuality,
-    ScrollCaptureRateMode, ScrollCaptureSpeed, SettingsCategory, ShortcutConfig, ShortcutKey,
-    ShortcutSlot, ThemeMode, UpdateCheckFrequency, UpdateStatus, format_bytes,
+    AutoSaveCleanupMode, AutoSaveDirSummary, AutoSaveRetention, AvailableUpdate,
+    COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
+    ComponentStatus, DEFAULT_JPEG_QUALITY, GIF_FPS_PRESETS, GpuPowerPreference, HotkeyBinding,
+    JPEG_QUALITY_PRESETS, LOG_MAX_KB_PRESETS, Language, LogEntry, LogLevel, MP4_FPS_PRESETS,
+    ManualDownload, OcrAccuracy, PointF, RecordingFormatPref, RectF, STROKE_WIDTH_PRESETS,
+    ScreenshotFormat, ScrollCaptureQuality, ScrollCaptureRateMode, ScrollCaptureSpeed,
+    SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency,
+    UpdateStatus, format_bytes,
 };
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
@@ -1531,6 +1532,41 @@ fn draw_general_tab(
     top + 112.
 }
 
+fn manual_update_description(
+    avail: &AvailableUpdate,
+    manual: &ManualDownload,
+    t: &schim_core::i18n::Strings,
+) -> String {
+    let mut lines = vec![i18n::fill(t.pref_update_manual_desc, &[&avail.version])];
+    match manual.arch {
+        Some(arch) => {
+            lines.push(i18n::fill(t.pref_update_manual_arch, &[&arch]));
+            let mut packages: Vec<&str> = Vec::new();
+            if manual.setup {
+                packages.push(t.pref_update_manual_pkg_setup);
+            }
+            if manual.zip {
+                packages.push(t.pref_update_manual_pkg_zip);
+            }
+            if packages.is_empty() {
+                lines.push(t.pref_update_manual_no_assets.to_string());
+            } else {
+                lines.push(i18n::fill(
+                    t.pref_update_manual_packages,
+                    &[&packages.join(" / ")],
+                ));
+            }
+        }
+        None => lines.push(t.pref_update_manual_no_arch.to_string()),
+    }
+    if manual.sums {
+        lines.push(t.pref_update_manual_verify.to_string());
+    } else {
+        lines.push(t.pref_update_manual_no_sums.to_string());
+    }
+    lines.join("\n")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_updates_card(
     scene: &mut Scene,
@@ -1581,7 +1617,14 @@ fn draw_updates_card(
         }
         UpdateStatus::Available(avail) => {
             show_prerelease_badge = avail.prerelease;
-            if avail.has_downloadable_dmg() {
+            if let Some(manual) = &avail.manual {
+                action_btns.push((
+                    Some(SettingsButtonKind::OpenReleasePage),
+                    t.btn_release_notes,
+                    true,
+                ));
+                manual_update_description(avail, manual, t)
+            } else if avail.has_downloadable_dmg() {
                 action_btns.push((
                     Some(SettingsButtonKind::OpenReleasePage),
                     t.btn_release_notes,
@@ -5715,8 +5758,6 @@ mod tests {
 
     #[test]
     fn renders_all_update_states_with_expected_action_buttons() {
-        use schim_core::AvailableUpdate;
-
         let mut scene = Scene::new();
         let mut text_engine = TextEngine::new();
         let shortcuts = ShortcutConfig::default();
@@ -5733,6 +5774,7 @@ mod tests {
                     tag_name: "v0.6.0-pre".into(),
                     html_url: "https://github.com/JeanAulis/Schim/releases/tag/v0.6.0-pre".into(),
                     prerelease: true,
+                    manual: None,
                     dmg_name: Some("Schim-0.6.0-pre-macos-universal.dmg".into()),
                     dmg_url: Some("https://example.com/a.dmg".into()),
                     dmg_size: 8_000_000,
@@ -5803,6 +5845,134 @@ mod tests {
                     "expected button {btn:?} for status {status:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn manual_windows_update_renders_only_release_page_and_bilingual_guidance() {
+        use schim_core::i18n::Locale;
+
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+        let cases = [
+            ManualDownload {
+                arch: Some("x64"),
+                setup: true,
+                zip: true,
+                sums: true,
+            },
+            ManualDownload {
+                arch: Some("x64"),
+                setup: true,
+                zip: false,
+                sums: false,
+            },
+            ManualDownload {
+                arch: Some("arm64"),
+                setup: false,
+                zip: false,
+                sums: true,
+            },
+            ManualDownload {
+                arch: None,
+                setup: false,
+                zip: false,
+                sums: false,
+            },
+        ];
+        for manual in cases {
+            let update = AvailableUpdate {
+                version: "1.2.3".into(),
+                tag_name: "v1.2.3".into(),
+                html_url: "https://github.com/JeanAulis/Schim/releases/tag/v1.2.3".into(),
+                prerelease: false,
+                manual: Some(manual.clone()),
+                dmg_name: None,
+                dmg_url: None,
+                dmg_size: 0,
+                sha256sums_url: None,
+                asset_digest_sha256: None,
+            };
+            for (t, is_zh) in [
+                (Locale::ZhHans.strings(), true),
+                (Locale::En.strings(), false),
+            ] {
+                assert!(!t.pref_update_manual_no_arch.is_empty());
+                assert!(!t.pref_update_manual_no_assets.is_empty());
+                assert!(!t.pref_update_manual_no_sums.is_empty());
+                let desc = manual_update_description(&update, &manual, t);
+                assert!(desc.contains("1.2.3"), "{desc:?}");
+                assert!(desc.contains(if is_zh { "未签名" } else { "unsigned" }));
+                if let Some(arch) = manual.arch {
+                    assert!(
+                        desc.contains(
+                            t.pref_update_manual_arch
+                                .split("{}")
+                                .next()
+                                .unwrap_or_default()
+                        )
+                    );
+                    assert!(desc.contains(arch));
+                } else {
+                    assert!(desc.contains(t.pref_update_manual_no_arch));
+                }
+                if manual.setup {
+                    assert!(desc.contains(t.pref_update_manual_pkg_setup));
+                }
+                if manual.zip {
+                    assert!(desc.contains(t.pref_update_manual_pkg_zip));
+                }
+                if manual.arch.is_some() && !manual.setup && !manual.zip {
+                    assert!(desc.contains(t.pref_update_manual_no_assets));
+                }
+                if manual.sums {
+                    assert!(desc.contains("Get-FileHash -Algorithm SHA256 -LiteralPath"));
+                } else {
+                    assert!(desc.contains(t.pref_update_manual_no_sums));
+                }
+            }
+
+            let status = UpdateStatus::Available(update);
+            let view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
+                scale_factor: 2.0,
+                dark: true,
+                active_category: SettingsCategory::General,
+                values: sample_values(&shortcuts),
+                app_version: "0.5.0",
+                update_status: &status,
+                update_notes_range: None,
+                optional_components: &[],
+                restart_needed: false,
+                dock_restart_pending: false,
+                gpu_restart_pending: false,
+                open_dropdown: None,
+                recording_slot: None,
+                hovered_button: None,
+                os_conflict_slots: &[],
+                logs: &[],
+                body_scroll_y: 0.0,
+                log_scroll_y: 0.0,
+                status_message: "",
+                status_saved: false,
+                status_is_error: false,
+            };
+            let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            assert!(
+                layout
+                    .buttons
+                    .iter()
+                    .any(|(k, _)| *k == SettingsButtonKind::OpenReleasePage),
+                "manual update must show OpenReleasePage"
+            );
+            assert!(
+                !layout
+                    .buttons
+                    .iter()
+                    .any(|(k, _)| *k == SettingsButtonKind::InstallUpdate),
+                "manual update must never show InstallUpdate"
+            );
         }
     }
 

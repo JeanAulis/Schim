@@ -68,8 +68,8 @@ pub use shortcut::{
 };
 pub use update::{
     AppVersion, AvailableUpdate, GITHUB_FEEDBACK_URL, GITHUB_RELEASES_API_URL,
-    GITHUB_RELEASES_PAGE_URL, PostUpdateRecord, ReleaseAsset, ReleaseCheckResult, ReleaseInfo,
-    Sha256, UpdateParseError, UpdateStatus, VersionReleaseNote, collect_release_notes,
+    GITHUB_RELEASES_PAGE_URL, ManualDownload, PostUpdateRecord, ReleaseAsset, ReleaseCheckResult,
+    ReleaseInfo, Sha256, UpdateParseError, UpdateStatus, VersionReleaseNote, collect_release_notes,
     evaluate_releases, extract_localized_release_notes, format_bytes, is_valid_sha256_hex,
     parse_github_releases_json, parse_sha256sums, sha256_file,
 };

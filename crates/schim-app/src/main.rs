@@ -52,7 +52,7 @@ use recording_session::{
     RecordingPrefs, RecordingSession,
 };
 use schim_core::{
-    AnnotationNode, ArrowStyle, ColorRgba, ComponentRegistry, FilterRegion,
+    AnnotationNode, ArrowStyle, AvailableUpdate, ColorRgba, ComponentRegistry, FilterRegion,
     GITHUB_RELEASES_PAGE_URL, PhysicalRect, PointF, PostUpdateRecord, RecordingFormatPref, RectF,
     RgbaFrame, SchimDocument, SettingsCategory, ShortcutError, ShortcutSlot, StrokeFillStyle,
     TextStyle, UpdateStatus, ensure_screenshot_extension, i18n, write_screenshot_bytes,
@@ -708,8 +708,13 @@ impl SchimApp {
                 let url = self
                     .update_status
                     .release_url()
-                    .unwrap_or(GITHUB_RELEASES_PAGE_URL);
-                open_url_in_browser(url);
+                    .unwrap_or(GITHUB_RELEASES_PAGE_URL)
+                    .to_string();
+                if let Err(message) = open_release_page(false, &url, open_url_in_browser)
+                    && let Some(sw) = &mut self.settings_win
+                {
+                    sw.set_status(message, true);
+                }
             }
             SettingsOutcome::OpenWhatsNewRequested => {
                 self.open_or_focus_whats_new_window(event_loop);
@@ -1932,6 +1937,9 @@ impl SchimApp {
         let Some(update) = self.update_status.available().cloned() else {
             return;
         };
+        if !updater::can_auto_install(&update) {
+            return;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.update_cancel = Some(Arc::clone(&cancel));
         self.set_update_status(UpdateStatus::Downloading {
@@ -1990,12 +1998,12 @@ impl SchimApp {
                 if let Some(tray) = &mut self.tray {
                     tray.set_update_available(Some(&ver));
                 }
+                let notice = update_available_notice(&update, silent);
                 self.set_update_status(UpdateStatus::Available(update));
-                if !silent && let Some(sw) = &mut self.settings_win {
-                    sw.set_status(
-                        i18n::fill(i18n::t().update_status_available, &[&ver]),
-                        false,
-                    );
+                if let Some(message) = notice
+                    && let Some(sw) = &mut self.settings_win
+                {
+                    sw.set_status(message, false);
                 }
             }
             updater::UpdateEvent::CheckFailed { silent, message } => {
@@ -2134,6 +2142,38 @@ fn startup_actions(capture: bool, settings: bool) -> impl Iterator<Item = System
     ]
     .into_iter()
     .flatten()
+}
+
+fn update_available_notice(update: &AvailableUpdate, silent: bool) -> Option<String> {
+    if silent {
+        return None;
+    }
+    let t = i18n::t();
+    Some(
+        if update.manual.is_some() || !updater::can_auto_install(update) {
+            i18n::fill(t.update_status_manual_available, &[&update.version])
+        } else {
+            i18n::fill(t.update_status_available, &[&update.version])
+        },
+    )
+}
+
+fn open_release_page(
+    silent: bool,
+    url: &str,
+    open: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    if silent {
+        return Ok(());
+    }
+    if open(url) {
+        Ok(())
+    } else {
+        Err(i18n::fill(
+            i18n::t().update_err_open_browser_failed,
+            &[&url],
+        ))
+    }
 }
 
 impl ApplicationHandler<AppUserEvent> for SchimApp {
@@ -2796,7 +2836,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     self.fetch_whats_new_notes();
                 }
                 WhatsNewOutcome::OpenGitHubRequested => {
-                    open_url_in_browser(GITHUB_RELEASES_PAGE_URL);
+                    if let Err(message) =
+                        open_release_page(false, GITHUB_RELEASES_PAGE_URL, open_url_in_browser)
+                        && let Some(sw) = &mut self.settings_win
+                    {
+                        sw.set_status(message, true);
+                    }
                 }
                 WhatsNewOutcome::CloseWindow => {
                     self.close_whats_new_window();
@@ -3489,4 +3534,62 @@ fn settings_must_be_ready_and_only_the_first_open_shows_notes() {
         record.parsed_range().is_some(),
         "manual reopening remains available"
     );
+}
+
+#[test]
+fn silent_update_check_does_not_open_browser_and_reports_manual_policy() {
+    let update = AvailableUpdate {
+        version: "1.2.3".into(),
+        tag_name: "v1.2.3".into(),
+        html_url: "https://github.com/JeanAulis/Schim/releases/tag/v1.2.3".into(),
+        prerelease: false,
+        manual: Some(schim_core::ManualDownload {
+            arch: Some("x64"),
+            setup: true,
+            zip: true,
+            sums: true,
+        }),
+        dmg_name: None,
+        dmg_url: None,
+        dmg_size: 0,
+        sha256sums_url: None,
+        asset_digest_sha256: None,
+    };
+    assert!(!updater::can_auto_install(&update));
+    assert_eq!(update_available_notice(&update, true), None);
+    let notice = update_available_notice(&update, false).expect("non-silent manual notice");
+    assert!(notice.contains("1.2.3"));
+    assert!(notice.contains("手动") || notice.contains("manual"));
+    assert!(!notice.contains("自动安装") && !notice.contains("Update Now"));
+
+    let silent_opened = std::cell::Cell::new(false);
+    assert!(
+        open_release_page(true, &update.html_url, |_| {
+            silent_opened.set(true);
+            false
+        })
+        .is_ok()
+    );
+    assert!(!silent_opened.get());
+
+    let opened = std::cell::Cell::new(false);
+    assert!(
+        open_release_page(false, &update.html_url, |url| {
+            opened.set(true);
+            assert_eq!(url, update.html_url.as_str());
+            true
+        })
+        .is_ok()
+    );
+    assert!(opened.get());
+
+    let attempted = std::cell::Cell::new(false);
+    let err = open_release_page(false, GITHUB_RELEASES_PAGE_URL, |url| {
+        attempted.set(true);
+        assert_eq!(url, GITHUB_RELEASES_PAGE_URL);
+        false
+    })
+    .expect_err("browser failure must surface");
+    assert!(attempted.get());
+    assert!(err.contains(GITHUB_RELEASES_PAGE_URL));
 }
