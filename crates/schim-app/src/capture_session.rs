@@ -145,6 +145,7 @@ pub struct CaptureSession {
     ocr_mode: bool,
     ocr_selected_rects: Vec<RectF>,
     /// Recognition running in the background for this window's OCR mode.
+    scan: Option<crate::barcode::Scan>,
     quick_error: Option<&'static str>,
     ocr_pending: OcrPending,
     /// Recognition to start; the app takes it after each event (see `take_ocr_request`).
@@ -250,6 +251,7 @@ impl CaptureSession {
             ime_edit: None,
             ocr_mode: false,
             ocr_selected_rects: Vec::new(),
+            scan: None,
             quick_error: None,
             ocr_pending: OcrPending::default(),
             ocr_request: None,
@@ -370,6 +372,17 @@ impl CaptureSession {
         };
 
         self.toolbar_layout = draw_capture_overlay(&mut self.scene, &view, text_engine);
+        if let Some(scan) = &mut self.scan {
+            scan.draw(
+                &mut self.scene,
+                text_engine,
+                view.scale_factor,
+                view.viewport_logical,
+                self.toolbar_layout.bar_rect,
+                self.doc.crop_logical_rect(),
+                self.cursor_logical,
+            );
+        }
         self.tr.draw(
             &mut self.scene,
             text_engine,
@@ -668,7 +681,7 @@ impl CaptureSession {
         }
 
         let pt = self.cursor_logical;
-        if self.tr.contains(pt) {
+        if self.tr.contains(pt) || self.scan.as_ref().is_some_and(|s| s.contains(pt)) {
             return CursorIcon::Pointer;
         }
         if !self.selection_confirmed
@@ -730,7 +743,24 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
+        if button == MouseButton::Middle && state == ElementState::Released {
+            self.clicks.release(self.cursor_logical);
+        }
         if state == ElementState::Pressed {
+            if let Some(scan) = &mut self.scan {
+                if button == MouseButton::Left && scan.contains(self.cursor_logical) {
+                    match scan.click(self.cursor_logical) {
+                        crate::barcode::Action::Close => self.scan = None,
+                        crate::barcode::Action::Retry => return self.scan_code(),
+                        crate::barcode::Action::Stay => {}
+                    }
+                    return SessionAction::Redraw;
+                }
+                self.scan = None;
+                if button == MouseButton::Right {
+                    return SessionAction::Redraw;
+                }
+            }
             match button {
                 MouseButton::Middle => return self.on_middle_press(gpu, filters, text_engine),
                 MouseButton::Right => return self.on_right_press(gpu, filters, text_engine),
@@ -1015,7 +1045,17 @@ impl CaptureSession {
         if !matches!(self.drag_mode, DragMode::None) {
             return SessionAction::None;
         }
-        match self.gesture_action(MouseGesture::MiddleClick) {
+        let double = self
+            .clicks
+            .press(ClickButton::Middle, Instant::now(), self.cursor_logical);
+        let action = self.gesture_action(MouseGesture::MiddleClick).or_else(|| {
+            if double {
+                self.gesture_action(MouseGesture::DoubleMiddleClick)
+            } else {
+                None
+            }
+        });
+        match action {
             Some(slot) => self.run_capture_action(slot, gpu, filters, text_engine),
             None => SessionAction::None,
         }
@@ -1110,6 +1150,15 @@ impl CaptureSession {
                 SessionAction::Redraw
             }
             ShortcutSlot::CaptureScroll => self.build_scroll_capture_handoff(),
+            ShortcutSlot::CaptureEdit => {
+                self.scan = None;
+                let tool = if self.active_tool == ToolKind::Pen {
+                    ToolKind::Select
+                } else {
+                    ToolKind::Pen
+                };
+                self.handle_toolbar_button(ToolbarButtonKind::Tool(tool), gpu, filters, text_engine)
+            }
             ShortcutSlot::CaptureCancel => SessionAction::CloseAll,
             _ => SessionAction::None,
         }
@@ -1124,6 +1173,9 @@ impl CaptureSession {
     ) -> SessionAction {
         if event.logical_key == Key::Named(NamedKey::Escape) && event.state == ElementState::Pressed
         {
+            if self.scan.take().is_some() {
+                return SessionAction::Redraw;
+            }
             if self.tr.back() {
                 return SessionAction::Redraw;
             }
@@ -1245,6 +1297,16 @@ impl CaptureSession {
         text_engine: &mut TextEngine,
     ) -> SessionAction {
         match btn {
+            ToolbarButtonKind::Watermark => {
+                self.exit_ocr_mode();
+                self.active_tool = ToolKind::Select;
+                let (pt, style) = crate::editor_helpers::watermark(
+                    self.doc.crop_logical_rect(),
+                    self.active_color,
+                );
+                self.open_ime_at(None, pt, schim_core::i18n::t().watermark_sample, style);
+                SessionAction::Redraw
+            }
             ToolbarButtonKind::Tool(t) => {
                 self.exit_ocr_mode();
                 self.active_tool = t;
@@ -1297,6 +1359,7 @@ impl CaptureSession {
                 SessionAction::Redraw
             }
             ToolbarButtonKind::Pin => self.build_pin_handoff(gpu, filters, text_engine),
+            ToolbarButtonKind::Scan => self.scan_code(),
             ToolbarButtonKind::Translate => self.start_translation(),
             ToolbarButtonKind::Ocr => {
                 if self.tr.recognizing {
@@ -1402,6 +1465,7 @@ impl CaptureSession {
     /// Enters OCR mode, recognizing the selection first unless it is cached. Pressing
     /// again while recognition runs cancels the wait.
     fn toggle_ocr_mode(&mut self) {
+        self.scan = None;
         if self.ocr_mode || self.ocr_pending.is_waiting() {
             self.exit_ocr_mode();
             return;
@@ -1445,6 +1509,18 @@ impl CaptureSession {
         self.selection_confirmed = false;
         self.selection_rect = None;
         self.quick_error = Some(hint);
+    }
+
+    fn scan_code(&mut self) -> SessionAction {
+        self.exit_ocr_mode();
+        self.tr
+            .invalidate(&mut self.doc, &mut self.ocr_pending, true);
+        self.scan = Some(crate::barcode::Scan::start(
+            &self.window,
+            self.base_frame.clone(),
+            self.doc.crop_rect,
+        ));
+        SessionAction::Redraw
     }
 
     fn start_translation(&mut self) -> SessionAction {
@@ -1542,6 +1618,7 @@ impl CaptureSession {
     }
 
     fn sync_crop_rect(&mut self, rect: RectF) {
+        self.scan = None;
         let phys = PhysicalRect::from_logical_rect_f(rect, self.monitor.scale_factor)
             .clamp_to_bounds(self.base_frame.width, self.base_frame.height);
         self.doc.crop_rect = phys;
@@ -1550,6 +1627,7 @@ impl CaptureSession {
     }
 
     fn sync_selection_from_doc(&mut self) {
+        self.scan = None;
         self.tr
             .invalidate(&mut self.doc, &mut self.ocr_pending, false);
         self.selection_rect = Some(self.doc.crop_logical_rect());

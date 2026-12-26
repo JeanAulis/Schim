@@ -77,3 +77,30 @@ pub fn commit_ime_edit(ime: ActiveImeEdit, doc: &mut SchimDocument) {
         });
     }
 }
+
+/// A watermark stays an editable annotation, so it follows the same crop, undo,
+/// pin, clipboard and file export paths as other labels.
+pub fn watermark(crop: RectF, color: ColorRgba) -> (PointF, TextStyle) {
+    let size = (crop.width / 10.).min(crop.height / 4.).clamp(10., 36.);
+    let x = (crop.width - size * 6. - 12.).max(0.);
+    let y = (crop.height - size * 1.6 - 12.).max(0.);
+    (
+        PointF::new(crop.x + x, crop.y + y),
+        TextStyle {
+            font_size: size,
+            color: color.with_alpha(112),
+            bold: true,
+            ..TextStyle::default()
+        },
+    )
+}
+
+#[test]
+fn watermark_is_translucent_and_inside_offset_crop() {
+    for width in [20., 300., 1200.] {
+        let crop = RectF::new(200., 130., width, 100.);
+        let (pt, font) = watermark(crop, ColorRgba::RED);
+        assert!(crop.contains(pt));
+        assert!((1..255).contains(&font.color.a));
+    }
+}
