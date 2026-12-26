@@ -31,6 +31,18 @@ jobs:
           rustup component add rustfmt
       - run: cargo fmt --all --check
 
+  standards:
+    name: standards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Standards script unit tests
+        run: python3 -B -m unittest discover -s scripts/tests -v
+      - name: Standards checks
+        run: bash scripts/check-standards.sh
+
   test:
     name: clippy + test (macOS)
     runs-on: macos-15

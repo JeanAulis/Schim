@@ -260,6 +260,13 @@ jobs:
     env:
       VERSION: ${{ needs.macos.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate release notes
+        run: bash scripts/check-standards.sh --notes-only
+
       - uses: actions/download-artifact@v7
         with:
           pattern: Schim-${{ env.VERSION }}-*
@@ -330,4 +337,4 @@ jobs:
             release-out/*.exe \
             release-out/*.zip \
             release-out/SHA256SUMS.txt \
-            --verify-tag --generate-notes "${PRE[@]}"
+            --verify-tag --notes-file "docs/releases/$GITHUB_REF_NAME.md" "${PRE[@]}"
