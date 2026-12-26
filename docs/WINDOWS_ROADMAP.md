@@ -54,9 +54,9 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\Schim-1.0.0-alpha.1-windows-x64-se
 
 ## 集成与 CI 验证
 
-- 常规 PR CI（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）运行 `fmt`、`clippy + test (macOS)`、`clippy + test (Windows x64)`，并在 `ubuntu-latest` 运行 `standards` 静态门禁。
-- Windows x64 CI 运行 `clippy -D warnings` 与测试；无头 runner 上跳过 `vision_ocr` 以及 7 个依赖离屏 GPU/Metal 的用例（WARP DX12 访问冲突），其余 CPU/Windows PAL 用例运行。
-- Release 流水线（[`.github/workflows/release.yml`](../.github/workflows/release.yml)）构建 macOS universal DMG 与 Windows x64/arm64 `-setup.exe`/`.zip`，并校验双语文档与统一 `SHA256SUMS.txt`；Windows x64 打包为常规 PR CI 覆盖范围，Windows arm64 打包由 Release 流水线验证。
+- 常规 PR CI（[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)）运行 `fmt`（`ubuntu-latest`）、`clippy + test (macOS)`、`clippy + test (Windows x64)`，并在 `ubuntu-latest` 运行 `standards` 静态门禁；**常规 PR CI 不执行 Windows 打包**。
+- Windows x64 CI 仅运行 `clippy -D warnings` 与测试；无头 runner 上跳过 `vision_ocr` 以及 7 个依赖离屏 GPU/Metal 的用例（WARP DX12 访问冲突），其余 CPU/Windows PAL 用例运行。
+- Release 流水线（[`.github/workflows/release.yml`](../.github/workflows/release.yml)）构建 macOS universal DMG 与 Windows x64/arm64 `-setup.exe`/`.zip`，并校验双语文档与统一 `SHA256SUMS.txt`；**Windows x64 与 arm64 双架构打包均在 `release.yml` 中完成**，不属于常规 PR CI 覆盖范围。
 - 上述 CI/交叉检查**不等同于 Windows 真机实测**；真机安装、更新与回滚仍需按上方清单执行。
 
 ## Windows 设置与 OCR 语言

@@ -191,7 +191,7 @@ schim-app ──► schim-pal::platform    系统能力（截屏、OCR、录屏�
 cargo test --workspace
 ```
 
-macOS 测试包含 Metal GPU 离屏合成和 Vision OCR 实机用例；Windows 的无头 CI（`windows-latest`）运行格式化/`clippy -D warnings` 与单测，但会跳过 `vision_ocr` 以及 7 个依赖离屏 GPU/Metal 的用例（`overflowing_render_is_redone_with_larger_scratch_buffers`、`export_pipeline_renders_annotations_mosaic_blur_and_cjk_text_to_png`、`composite_reproduces_base_pixels_exactly_for_any_crop_and_layer`、`translation_only_export_respects_crop_scale_and_visibility`、`mosaic_only_touches_its_region_and_matches_between_full_and_cropped_layers`、`expanding_filter_cache_preserves_pixels_at_offset_and_block_edges`、`shapes_macos_modifier_symbols_and_cjk_without_tofu`）。WARP DX12 在无物理 GPU 的托管 runner 上会触发访问冲突，真实设备可运行完整用例；Windows 真机验收清单见 [docs/WINDOWS_ROADMAP.md](docs/WINDOWS_ROADMAP.md)。
+macOS 测试包含 Metal GPU 离屏合成和 Vision OCR 实机用例；常规 PR CI 的 `fmt` job 运行在 `ubuntu-latest`；Windows 的无头 CI（`windows-latest`）运行 `clippy -D warnings` 与单测，但会跳过 `vision_ocr` 以及 7 个依赖离屏 GPU/Metal 的用例（`overflowing_render_is_redone_with_larger_scratch_buffers`、`export_pipeline_renders_annotations_mosaic_blur_and_cjk_text_to_png`、`composite_reproduces_base_pixels_exactly_for_any_crop_and_layer`、`translation_only_export_respects_crop_scale_and_visibility`、`mosaic_only_touches_its_region_and_matches_between_full_and_cropped_layers`、`expanding_filter_cache_preserves_pixels_at_offset_and_block_edges`、`shapes_macos_modifier_symbols_and_cjk_without_tofu`）。WARP DX12 在无物理 GPU 的托管 runner 上会触发访问冲突，真实设备可运行完整用例；Windows 真机验收清单见 [docs/WINDOWS_ROADMAP.md](docs/WINDOWS_ROADMAP.md)。
 
 仓库静态规范门禁可在本地运行：
 

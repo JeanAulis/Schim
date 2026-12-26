@@ -13,7 +13,7 @@ macOS 原生平台后端与系统集成的开发规划。macOS 与 Windows 同�
 
 ## 已实现能力与现状
 
-- **核心系统集成**：`ScreenCaptureKit` 截屏/录屏、`Vision` OCR（含 Live Text 实况选词）、`VideoToolbox` H.264 硬编、`SCRecordingOutput` 内录与 `AVAudioEngine` 麦克风混流、AppKit 透明 `NSPanel` / `NSTextView` IME / `NSPasteboard` 剪贴板（进程内互斥与 autoreleasepool 保护）/ 菜单栏托盘 / 全局热键。
+- **核心系统集成**：`ScreenCaptureKit` 截屏/录屏、`Vision` OCR（含 Live Text 实况选词）、`VideoToolbox` H.264 硬编、`SCRecordingOutput` 内录与 `SCStream` 麦克风输出（非 `AVAudioEngine` 混流）、AppKit 透明 `NSPanel` / `NSTextView` IME / `NSPasteboard` 剪贴板（进程内互斥与 autoreleasepool 保护）/ 菜单栏托盘 / 全局热键。
 - **Translation Swift 桥接**：`crates/schim-pal/src/macos/Translation.swift` 与 `translation.rs` 通过 `#available(macOS 26, *)` 调用系统 Translation 框架；`crates/schim-pal/build.rs` 探测 macOS SDK 26+，用 `swiftc` 编译并 `xcrun ar rcs` 生成静态库，`rustc-cfg=apple_translate` 控制启用；产物通过弱链接（`-Wl,-weak_framework,Translation`、`rpath=/usr/lib/swift`）接入，绝不强链接。SDK 不足时回退为 `LocalTranslationError::Unavailable`；系统离线翻译需要 macOS 26+ 与已下载语言包，或切换 Azure / OpenAI 云端。
 - **本地/流水线打包（已实现）**：
   - `scripts/package-macos.sh` 生成 `Schim.app`（`LSUIElement = true`、Retina 高分屏声明、TCC 用途说明、`LSMinimumSystemVersion = 15.0`）、拖拽安装用 DMG 与 `SHA256SUMS.txt`；无签名身份时进行 ad-hoc 签名（测试用途），提供签名身份时可用 Developer ID 证书签名并 `codesign --verify --strict`。
@@ -25,7 +25,7 @@ macOS 原生平台后端与系统集成的开发规划。macOS 与 Windows 同�
 1. **Apple 公证与分发硬化**：在现有签名打包基础上增加 `notarytool` 提交、stapling 与 Gatekeeper 校验，并明确本地 ad-hoc 测试包与正式公证包的区别。
 2. **开机自启动与系统集成**：通过 `ServiceManagement` (`SMAppService.mainApp`) 提供原生“登录时启动”开关与菜单栏图标自适应（浅色/深色主题）。
 3. **零拷贝 `IOSurface` / Metal 纹理直通**：优化多 5K 显示器截屏显存峰值，绕过中间 RGBA CPU 拷贝直接绑定 `CVPixelBuffer`/`IOSurface`。
-4. **拖放导出**：为贴图添加 `NSDraggingSession` 原生文件拖拽导出（直接把无损合成 PNG 拖入微信/Figma/Finder）。
+4. **拖放导出（规划中，尚未实现）**：为贴图添加 `NSDraggingSession` 原生文件拖拽导出（直接把无损合成 PNG 拖入微信/Figma/Finder）。
 
 ## 同步与发布规范
 

@@ -1,5 +1,5 @@
+import importlib.util
 import io
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -7,9 +7,12 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS_DIR))
-
-import check_standards as cs  # noqa: E402
+_SPEC = importlib.util.spec_from_file_location(
+    "check_standards", SCRIPTS_DIR / "check_standards.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+cs = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(cs)
 
 
 def write_files(root: Path, files: dict) -> None:
@@ -35,11 +38,14 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         with:
           persist-credentials: false
-      - name: Validate release notes
+      - name: Validate bilingual release notes
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         run: bash scripts/check-standards.sh --notes-only
       - name: Publish release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           set -euo pipefail
           PRE=()
@@ -177,6 +183,69 @@ class PlatformIsolationTests(unittest.TestCase):
             self.assertIn("main.rs:3", "\n".join(errors))
             self.assertIn("external_command", "\n".join(errors))
 
+    def test_comments_do_not_count_against_platform_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "crates/schim-app/src/comment.rs": (
+                    "// libc::getpid()\n"
+                    "/* powershell\n   osascript */\n"
+                    "fn ok() {}\n"
+                ),
+                "crates/schim-app/src/scroll_pin.rs": (
+                    "// winit::platform::macos::Fake\n"
+                    "use winit::platform::macos::Real;\n"
+                    "/* libc */\n"
+                ),
+            }
+            write_files(root, files)
+            self.assertEqual(
+                cs.check_platform_isolation(root, list(files)), []
+            )
+
+    def test_nested_use_trees_and_aliases_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {
+                "crates/schim-app/src/std_group.rs": (
+                    "use std::{os::fd::RawFd};\n"
+                ),
+                "crates/schim-app/src/pal_group.rs": (
+                    "pub use schim_pal::{platform::{self, PlatformOcr}, windows as w};\n"
+                ),
+                "crates/schim-app/src/winit_group.rs": (
+                    "use winit::{platform::macos::Fake as F};\n"
+                ),
+            }
+            write_files(root, files)
+            joined = "\n".join(
+                cs.check_platform_isolation(root, list(files))
+            )
+            self.assertIn("std_group.rs:1", joined)
+            self.assertIn("std_os", joined)
+            self.assertIn("pal_group.rs:1", joined)
+            self.assertIn("pal_native_import", joined)
+            self.assertIn("winit_group.rs:1", joined)
+            self.assertIn("winit_platform", joined)
+
+    def test_symlink_and_traversal_paths_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            outer = Path(outside)
+            secret = outer / "secret.rs"
+            secret.write_text('fn f() { let _ = "powershell"; }\n', encoding="utf-8")
+            target_dir = root / "crates" / "schim-app" / "src"
+            target_dir.mkdir(parents=True)
+            (target_dir / "link.rs").symlink_to(secret)
+            errors = cs.check_platform_isolation(
+                root, ["crates/schim-app/src/link.rs"]
+            )
+            self.assertTrue(any("symbolic link" in e for e in errors))
+            traversal = cs.check_platform_isolation(
+                root, ["crates/schim-app/src/../../outside.rs"]
+            )
+            self.assertTrue(any("escapes" in e for e in traversal))
+
 
 class HardcodedChineseTests(unittest.TestCase):
     def test_comments_and_tests_are_ignored_and_production_is_reported(self):
@@ -243,6 +312,83 @@ class HardcodedChineseTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("update.rs:2", errors[0])
 
+    def test_non_test_attributes_are_scanned(self):
+        rel = "crates/schim-app/src/attr.rs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(
+                root,
+                {rel: '#[error("中文错误")]\nfn f() {}\n'},
+            )
+            errors = cs.scan_production_chinese(root, [rel])
+            self.assertEqual(len(errors), 1)
+            self.assertIn(f"{rel}:1", errors[0])
+            self.assertIn("中文错误", errors[0])
+
+    def test_inner_cfg_test_scope_restores_after_block(self):
+        rel = "crates/schim-app/src/inner.rs"
+        content = (
+            "mod t {\n"
+            "    #![cfg(test)]\n"
+            '    const TEST: &str = "测试中文";\n'
+            "}\n"
+            'const PROD: &str = "生产中文";\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(root, {rel: content})
+            errors = cs.scan_production_chinese(root, [rel])
+            self.assertEqual(len(errors), 1)
+            self.assertIn(f"{rel}:5", errors[0])
+            self.assertIn("生产中文", errors[0])
+            self.assertNotIn("测试中文", "\n".join(errors))
+
+    def test_external_cfg_test_module_file_is_skipped(self):
+        parent = "crates/schim-app/src/lib.rs"
+        extra = "crates/schim-app/src/extra.rs"
+        extra_mod = "crates/schim-app/src/extra/mod.rs"
+        files = {
+            parent: "#[cfg(test)]\nmod extra;\n",
+            extra: 'const EXTRA: &str = "外部测试中文";\n',
+            extra_mod: 'const EXTRA_MOD: &str = "外部模块测试中文";\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(root, files)
+            self.assertEqual(
+                cs.scan_production_chinese(root, list(files)), []
+            )
+
+    def test_c_raw_and_c_strings_are_detected(self):
+        rel = "crates/schim-app/src/cstrings.rs"
+        content = (
+            'const A: &str = cr#"a"中文"b"#;\n'
+            'const B: &str = c"中文";\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(root, {rel: content})
+            errors = cs.scan_production_chinese(root, [rel])
+            line_numbers = {
+                int(err.split(":")[1]) for err in errors if f"{rel}:" in err
+            }
+            self.assertEqual(line_numbers, {1, 2})
+            self.assertIn("中文", "\n".join(errors))
+
+    def test_chinese_scanner_rejects_symlink_paths(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            outer = Path(outside)
+            secret = outer / "secret.rs"
+            secret.write_text('const X: &str = "中文";\n', encoding="utf-8")
+            target_dir = root / "crates" / "schim-app" / "src"
+            target_dir.mkdir(parents=True)
+            (target_dir / "link.rs").symlink_to(secret)
+            errors = cs.scan_production_chinese(
+                root, ["crates/schim-app/src/link.rs"]
+            )
+            self.assertTrue(any("symbolic link" in e for e in errors))
+
     def test_i18n_catalog_file_is_skipped(self):
         rel = "crates/schim-core/src/i18n.rs"
         with tempfile.TemporaryDirectory() as tmp:
@@ -305,12 +451,50 @@ class ReleaseNotesTests(unittest.TestCase):
         commented_heading = (
             "<!--\n## 中文\n-->\n\n## English\n\nEnglish body.\n"
         )
-        self.assertTrue(
-            any(
-                "missing heading ## 中文" in e
-                for e in cs.validate_release_notes_text(commented_heading)
-            )
+        self.assertTrue(cs.validate_release_notes_text(commented_heading))
+
+    def test_html_comment_tail_and_fenced_heading_are_rejected(self):
+        comment_tail = (
+            "## 中文 <!--zh-->\n\n中文正文。\n\n## English\n\nEnglish body.\n"
         )
+        self.assertTrue(cs.validate_release_notes_text(comment_tail))
+        fenced = (
+            "## 中文\n\n中文正文。\n\n```md\n## English\n```\n\n"
+            "## English\n\nEnglish body.\n"
+        )
+        errors = cs.validate_release_notes_text(fenced)
+        self.assertTrue(any("inside code fence" in e for e in errors))
+
+    def test_single_quote_toml_with_comments_and_symlink_notes_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(
+                root,
+                {
+                    "Cargo.toml": (
+                        "[workspace.package] # comment\n"
+                        "version = '1.0.0-alpha.1' # trailing comment\n"
+                    ),
+                    "docs/releases/v1.0.0-alpha.1.md": valid_notes(),
+                },
+            )
+            self.assertEqual(cs.get_workspace_version(root), "1.0.0-alpha.1")
+            self.assertEqual(cs.check_release_notes(root), [])
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp)
+            outer = Path(outside)
+            notes_target = outer / "outside-notes.md"
+            notes_target.write_text(valid_notes(), encoding="utf-8")
+            write_files(
+                root,
+                {"Cargo.toml": '[workspace.package]\nversion = "1.0.0-alpha.1"\n'},
+            )
+            docs_dir = root / "docs" / "releases"
+            docs_dir.mkdir(parents=True)
+            (docs_dir / "v1.0.0-alpha.1.md").symlink_to(notes_target)
+            errors = cs.check_release_notes(root)
+            self.assertTrue(any("symbolic link" in e for e in errors))
 
     def test_wrong_or_missing_release_file_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -334,9 +518,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_valid_workflow_passes_and_ignores_comments(self):
         self.assertEqual(cs.check_release_workflow_text(VALID_WORKFLOW), [])
         with_comment = VALID_WORKFLOW.replace(
-            "      - name: Validate release notes",
+            "      - name: Validate bilingual release notes",
             "      # old --generate-notes is intentionally removed\n"
-            "      - name: Validate release notes",
+            "      - name: Validate bilingual release notes",
         )
         self.assertEqual(cs.check_release_workflow_text(with_comment), [])
 
@@ -356,7 +540,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_validation_must_run_before_publish_and_use_notes_file(self):
         no_validation = VALID_WORKFLOW.replace(
-            "      - name: Validate release notes\n"
+            "      - name: Validate bilingual release notes\n"
+            "        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')\n"
             "        run: bash scripts/check-standards.sh --notes-only\n",
             "",
         )
@@ -379,7 +564,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         after_publish = (
             VALID_WORKFLOW.replace(
-                "      - name: Validate release notes\n"
+                "      - name: Validate bilingual release notes\n"
+                "        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')\n"
                 "        run: bash scripts/check-standards.sh --notes-only\n",
                 "",
             )
@@ -402,6 +588,60 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 for e in cs.check_release_workflow_text(wrong_path)
             )
         )
+
+    def test_echo_fake_validation_and_if_false_or_blocking_if_rejected(self):
+        fake = VALID_WORKFLOW.replace(
+            "        run: bash scripts/check-standards.sh --notes-only",
+            "        run: echo bash scripts/check-standards.sh --notes-only",
+        )
+        self.assertTrue(
+            any(
+                "must actually invoke" in e
+                for e in cs.check_release_workflow_text(fake)
+            )
+        )
+        if_false = VALID_WORKFLOW.replace(
+            "        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')\n"
+            "        run: bash scripts/check-standards.sh --notes-only",
+            "        if: false\n"
+            "        run: bash scripts/check-standards.sh --notes-only",
+        )
+        self.assertTrue(
+            any(
+                "if: false" in e
+                for e in cs.check_release_workflow_text(if_false)
+            )
+        )
+        blocking = VALID_WORKFLOW.replace(
+            "        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')\n"
+            "        run: bash scripts/check-standards.sh --notes-only",
+            "        if: github.event_name == 'workflow_dispatch'\n"
+            "        run: bash scripts/check-standards.sh --notes-only",
+        )
+        self.assertTrue(
+            any(
+                "may block tag publish" in e
+                for e in cs.check_release_workflow_text(blocking)
+            )
+        )
+
+    def test_gh_args_must_keep_verify_tag_and_strict_notes_file(self):
+        no_verify = VALID_WORKFLOW.replace(
+            "--verify-tag --notes-file", "--notes-file"
+        )
+        self.assertTrue(
+            any(
+                "--verify-tag" in e
+                for e in cs.check_release_workflow_text(no_verify)
+            )
+        )
+        bypass = VALID_WORKFLOW.replace(
+            '--verify-tag --notes-file "docs/releases/$GITHUB_REF_NAME.md"',
+            "--verify-tag --notes-file other.md "
+            "--title docs/releases/$GITHUB_REF_NAME.md",
+        )
+        errors = cs.check_release_workflow_text(bypass)
+        self.assertTrue(any("--notes-file" in e for e in errors))
 
     def test_missing_publish_job_fails(self):
         errors = cs.check_release_workflow_text("name: Release\njobs:\n  build:\n")

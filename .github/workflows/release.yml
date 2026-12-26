@@ -261,10 +261,12 @@ jobs:
       VERSION: ${{ needs.macos.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         with:
           persist-credentials: false
 
-      - name: Validate release notes
+      - name: Validate bilingual release notes
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         run: bash scripts/check-standards.sh --notes-only
 
       - uses: actions/download-artifact@v7

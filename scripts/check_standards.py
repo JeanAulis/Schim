@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -61,7 +62,7 @@ PLATFORM_WHITELIST = {
     ("crates/schim-app/src/main.rs", "winit_platform"): 2,
     ("crates/schim-app/src/main.rs", "build_platform_hook"): 1,
     ("crates/schim-app/src/scroll_pin.rs", "winit_platform"): 1,
-    ("crates/schim-app/build.rs", "build_platform_hook"): 10,
+    ("crates/schim-app/build.rs", "build_platform_hook"): 6,
 }
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -100,6 +101,32 @@ def git_tracked_files(root: Path) -> list[str]:
     ]
 
 
+def safe_repo_file(root: Path, rel: str):
+    """Resolve a tracked repo-relative path without following symlinks or escaping."""
+    root_res = root.resolve()
+    rel_norm = str(rel).replace("\\", "/")
+    if rel_norm.startswith("/") or re.match(r"^[A-Za-z]:", rel_norm):
+        return None, "path escapes repository root"
+    parts = [part for part in Path(rel_norm).parts if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        return None, "path escapes repository root"
+    current = root
+    for part in parts:
+        current = current / part
+        try:
+            if current.is_symlink():
+                return None, "symbolic link is not allowed"
+        except OSError as exc:
+            return None, f"could not inspect path: {exc}"
+    try:
+        resolved = (root / rel_norm).resolve(strict=False)
+    except OSError as exc:
+        return None, f"could not resolve path: {exc}"
+    if resolved == root_res or root_res not in resolved.parents:
+        return None, "resolved path escapes repository root"
+    return root / rel_norm, None
+
+
 def check_branch_name(github_event_name, github_head_ref) -> list[str]:
     if github_event_name != "pull_request":
         return []
@@ -132,7 +159,10 @@ def check_platform_isolation(root: Path, tracked_files) -> list[str]:
     for rel in files:
         if not (rel.startswith("crates/schim-app/") and rel.endswith(".rs")):
             continue
-        path = root / rel
+        path, path_error = safe_repo_file(root, rel)
+        if path_error is not None:
+            errors.append(f"{rel}:1: {path_error}")
+            continue
         if not path.is_file():
             continue
         try:
@@ -140,18 +170,34 @@ def check_platform_isolation(root: Path, tracked_files) -> list[str]:
         except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"{rel}:1: could not read source: {exc}")
             continue
+        tokens, masked = tokenize_rust(text, mask_comments=True)
+        use_hits = []
+        for use_path, use_line in _collect_use_paths(tokens):
+            rule_id = _use_path_rule(use_path)
+            if rule_id is not None:
+                use_hits.append((rule_id, use_line, use_path))
         for rule_id, pattern in PLATFORM_RULES:
-            matches = list(pattern.finditer(text))
-            if not matches:
+            raw_entries = []
+            for match in pattern.finditer(masked):
+                line = masked.count("\n", 0, match.start()) + 1
+                raw_entries.append((line, match.group(0)))
+            entries = list(raw_entries)
+            seen_lines = {line for line, _ in raw_entries}
+            for hit_rule, use_line, use_path in use_hits:
+                if hit_rule != rule_id or use_line in seen_lines:
+                    continue
+                seen_lines.add(use_line)
+                entries.append((use_line, "use tree " + "::".join(use_path)))
+            if not entries:
                 continue
+            entries.sort(key=lambda entry: entry[0])
             allowed = PLATFORM_WHITELIST.get((rel, rule_id), 0)
-            if len(matches) > allowed:
-                for match in matches[allowed:]:
-                    line = text.count("\n", 0, match.start()) + 1
+            if len(entries) > allowed:
+                for line, description in entries[allowed:]:
                     errors.append(
                         f"{rel}:{line}: forbidden platform pattern {rule_id} "
-                        f"({match.group(0)!r}); allowed={allowed}, "
-                        f"found={len(matches)}"
+                        f"({description!r}); allowed={allowed}, "
+                        f"found={len(entries)}"
                     )
     return errors
 
@@ -166,8 +212,9 @@ class Token:
         self.value = value
 
 
-def tokenize_rust(src: str) -> list[Token]:
+def tokenize_rust(src: str, mask_comments: bool = False):
     tokens: list[Token] = []
+    masked = list(src) if mask_comments else None
     n = len(src)
     i = 1 if src.startswith("\ufeff") else 0
     line = 1
@@ -181,6 +228,12 @@ def tokenize_rust(src: str) -> list[Token]:
         if src.startswith("//", i):
             end = src.find("\n", i + 2)
             if end == -1:
+                end = n
+            if masked is not None:
+                for k in range(i, end):
+                    if masked[k] != "\n":
+                        masked[k] = " "
+            if end >= n:
                 break
             i = end
             continue
@@ -200,6 +253,10 @@ def tokenize_rust(src: str) -> list[Token]:
                     if src[j] == "\n":
                         line += 1
                     j += 1
+            if masked is not None:
+                for k in range(i, j):
+                    if masked[k] != "\n":
+                        masked[k] = " "
             i = j
             continue
 
@@ -208,6 +265,13 @@ def tokenize_rust(src: str) -> list[Token]:
             raw_prefix = 1
         elif (
             c == "b"
+            and i + 2 < n
+            and src[i + 1] == "r"
+            and src[i + 2] in ('"', "#")
+        ):
+            raw_prefix = 2
+        elif (
+            c == "c"
             and i + 2 < n
             and src[i + 1] == "r"
             and src[i + 2] in ('"', "#")
@@ -346,7 +410,112 @@ def tokenize_rust(src: str) -> list[Token]:
 
         tokens.append(Token("punct", c, line, c))
         i += 1
+    if masked is not None:
+        return tokens, "".join(masked)
     return tokens
+
+
+def _parse_use_group(tokens: list[Token], i: int, prefix: list[str]):
+    paths = []
+    n = len(tokens)
+    i += 1  # consume '{'
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "punct":
+            if tok.text == "}":
+                return paths, i + 1
+            if tok.text == ",":
+                i += 1
+                continue
+            if tok.text == ";":
+                return paths, i
+        before = i
+        sub_paths, i = _parse_use_tree(tokens, i, prefix)
+        paths.extend(sub_paths)
+        if i == before:
+            i += 1
+    return paths, i
+
+
+def _parse_use_tree(tokens: list[Token], i: int, prefix: list[str]):
+    paths = []
+    n = len(tokens)
+    segments = list(prefix)
+    if i < n and tokens[i].kind == "punct" and tokens[i].text == "{":
+        return _parse_use_group(tokens, i, segments)
+    if (
+        i + 1 < n
+        and tokens[i].kind == "punct"
+        and tokens[i].text == ":"
+        and tokens[i + 1].kind == "punct"
+        and tokens[i + 1].text == ":"
+    ):
+        i += 2
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "punct":
+            if tok.text in (",", ";", "}"):
+                break
+            if tok.text == "{":
+                sub_paths, i = _parse_use_group(tokens, i, segments)
+                paths.extend(sub_paths)
+                return paths, i
+            if tok.text == "*":
+                segments.append("*")
+                i += 1
+                continue
+            if tok.text == ":" and i + 1 < n and tokens[i + 1].text == ":":
+                i += 2
+                continue
+            i += 1
+            continue
+        if tok.text == "as":
+            i += 1
+            if i < n and (
+                tokens[i].kind == "ident"
+                or tokens[i].text == "_"
+                or tokens[i].text == "*"
+            ):
+                i += 1
+            break
+        segments.append(tok.text)
+        i += 1
+    if segments:
+        paths.append(tuple(segments))
+    return paths, i
+
+
+def _collect_use_paths(tokens: list[Token]):
+    paths = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "punct" and tok.text == "#":
+            attr = _parse_attribute(tokens, i)
+            if attr is not None:
+                i = attr[0]
+                continue
+        if tok.kind == "ident" and tok.text == "use":
+            use_line = tok.line
+            found, end = _parse_use_tree(tokens, i + 1, [])
+            for path in found:
+                paths.append((path, use_line))
+            i = max(end, i + 1)
+            continue
+        i += 1
+    return paths
+
+
+def _use_path_rule(path):
+    if len(path) >= 2:
+        if path[0] == "schim_pal" and path[1] in ("macos", "windows"):
+            return "pal_native_import"
+        if path[0] == "std" and path[1] == "os":
+            return "std_os"
+        if path[0] == "winit" and path[1] == "platform":
+            return "winit_platform"
+    return None
 
 
 def _parse_attribute(tokens: list[Token], i: int):
@@ -450,36 +619,123 @@ def _skip_item(tokens: list[Token], i: int) -> int:
 
 
 def iter_production_string_tokens(tokens: list[Token]):
+    brace_match = {}
+    open_braces = []
+    for idx, tok in enumerate(tokens):
+        if tok.kind == "punct":
+            if tok.text == "{":
+                open_braces.append(idx)
+            elif tok.text == "}" and open_braces:
+                brace_match[open_braces.pop()] = idx
+
+    scope_stack = []
     i = 0
     n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok.kind == "punct":
+            if tok.text == "{":
+                scope_stack.append(i)
+                i += 1
+                continue
+            if tok.text == "}":
+                if scope_stack:
+                    scope_stack.pop()
+                i += 1
+                continue
+            if tok.text == "#":
+                attr = _parse_attribute(tokens, i)
+                if attr is not None:
+                    end, content, inner = attr
+                    if _is_test_attribute(content):
+                        if inner:
+                            if scope_stack:
+                                open_idx = scope_stack[-1]
+                                close_idx = brace_match.get(open_idx, n - 1)
+                                scope_stack.pop()
+                                i = close_idx + 1
+                                continue
+                            return
+                        i = _skip_item(tokens, end)
+                        continue
+                    # Non-test attributes are scanned so literal strings such as
+                    # #[error("...")] cannot hide hard-coded Chinese.
+                    i += 1
+                    continue
+        if tok.kind == "string":
+            yield tok
+        i += 1
+
+
+def _external_test_module_paths(tokens: list[Token], rel: str) -> set[str]:
+    paths = set()
+    n = len(tokens)
+    i = 0
+    parent = Path(rel).parent.as_posix()
+    prefix = "" if parent == "." else parent + "/"
     while i < n:
         tok = tokens[i]
         if tok.kind == "punct" and tok.text == "#":
             attr = _parse_attribute(tokens, i)
             if attr is not None:
                 end, content, inner = attr
-                if _is_test_attribute(content):
-                    if inner:
-                        return
-                    i = _skip_item(tokens, end)
-                    continue
+                if _is_test_attribute(content) and not inner:
+                    j = end
+                    if (
+                        j < n
+                        and tokens[j].kind == "ident"
+                        and tokens[j].text == "pub"
+                    ):
+                        j += 1
+                        if j < n and tokens[j].kind == "punct" and tokens[j].text == "(":
+                            depth = 0
+                            while j < n:
+                                if tokens[j].kind == "punct":
+                                    if tokens[j].text == "(":
+                                        depth += 1
+                                    elif tokens[j].text == ")":
+                                        depth -= 1
+                                        if depth == 0:
+                                            j += 1
+                                            break
+                                j += 1
+                    if (
+                        j + 2 < n
+                        and tokens[j].kind == "ident"
+                        and tokens[j].text == "mod"
+                        and tokens[j + 1].kind == "ident"
+                        and tokens[j + 2].kind == "punct"
+                        and tokens[j + 2].text == ";"
+                    ):
+                        name = tokens[j + 1].text
+                        paths.add(f"{prefix}{name}.rs")
+                        paths.add(f"{prefix}{name}/mod.rs")
+                        i = j + 3
+                        continue
                 i = end
                 continue
-        if tok.kind == "string":
-            yield tok
         i += 1
+    return paths
 
 
 def scan_production_chinese(root: Path, tracked_files) -> list[str]:
     errors: list[str] = []
-    occurrences: dict[tuple[str, str], list[int]] = {}
+    target_files = []
     for raw_rel in tracked_files:
         rel = str(raw_rel).replace("\\", "/")
         if not re.match(r"^crates/[^/]+/src/.*\.rs$", rel):
             continue
         if rel == "crates/schim-core/src/i18n.rs":
             continue
-        path = root / rel
+        target_files.append(rel)
+
+    file_tokens = {}
+    external_test_files = set()
+    for rel in target_files:
+        path, path_error = safe_repo_file(root, rel)
+        if path_error is not None:
+            errors.append(f"{rel}:1: {path_error}")
+            continue
         if not path.is_file():
             continue
         try:
@@ -488,6 +744,16 @@ def scan_production_chinese(root: Path, tracked_files) -> list[str]:
             errors.append(f"{rel}:1: could not read source: {exc}")
             continue
         tokens = tokenize_rust(text)
+        file_tokens[rel] = tokens
+        external_test_files.update(_external_test_module_paths(tokens, rel))
+
+    occurrences: dict[tuple[str, str], list[int]] = {}
+    for rel in target_files:
+        if rel in external_test_files:
+            continue
+        tokens = file_tokens.get(rel)
+        if tokens is None:
+            continue
         for tok in iter_production_string_tokens(tokens):
             value = tok.value or ""
             if CJK_RE.search(value):
@@ -505,8 +771,8 @@ def scan_production_chinese(root: Path, tracked_files) -> list[str]:
 
 
 def get_workspace_version(root: Path):
-    cargo = root / "Cargo.toml"
-    if not cargo.is_file():
+    cargo, path_error = safe_repo_file(root, "Cargo.toml")
+    if path_error is not None or not cargo.is_file():
         return None
     try:
         text = cargo.read_text(encoding="utf-8")
@@ -515,15 +781,41 @@ def get_workspace_version(root: Path):
     for section in ("workspace.package", "package"):
         in_section = False
         for line in text.splitlines():
-            stripped = line.strip()
+            stripped = _strip_toml_comment(line).strip()
             if stripped.startswith("[") and stripped.endswith("]"):
                 in_section = stripped == f"[{section}]"
                 continue
             if in_section:
-                match = re.match(r'^[ \t]*version[ \t]*=[ \t]*"([^"]+)"', line)
+                match = re.match(
+                    r"""^[ \t]*version[ \t]*=[ \t]*(?:"([^"]+)"|'([^']+)')""",
+                    stripped,
+                )
                 if match:
-                    return match.group(1)
+                    return match.group(1) or match.group(2)
     return None
+
+
+def _strip_toml_comment(line: str) -> str:
+    quote = None
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "#":
+            return line[:i]
+        i += 1
+    return line
 
 
 def strip_html_comments(text: str) -> str:
@@ -548,39 +840,49 @@ def validate_release_notes_text(text: str) -> list[str]:
     errors: list[str] = []
     if re.search(r"(?i)\bchore\s*:\s*bump\b", text):
         errors.append('contains "chore: bump" release noise')
-    cleaned = strip_html_comments(text)
+    raw_lines = text.splitlines()
+    cleaned_lines = strip_html_comments(text).splitlines()
+    if len(cleaned_lines) < len(raw_lines):
+        cleaned_lines.extend([""] * (len(raw_lines) - len(cleaned_lines)))
     sections = {"zh": [], "en": []}
     heading_count = {"zh": 0, "en": 0}
     current = None
     in_fence = False
     fence_char = None
-    for raw in cleaned.splitlines():
+    for idx, raw in enumerate(raw_lines):
+        clean = cleaned_lines[idx] if idx < len(cleaned_lines) else ""
+        raw_stripped = raw.strip()
+        clean_stripped = clean.strip()
         if in_fence:
+            if raw_stripped in ("## 中文", "## English"):
+                errors.append(
+                    f"heading {raw_stripped} inside code fence would preempt "
+                    "update.rs line-based parser"
+                )
             if fence_char and re.match(
-                rf"^\s*{re.escape(fence_char)}{{3,}}\s*$", raw
+                rf"^\s*{re.escape(fence_char)}{{3,}}\s*$", clean
             ):
                 in_fence = False
                 fence_char = None
             continue
-        fence = re.match(r"^\s*(`{3,}|~{3,})", raw)
+        fence = re.match(r"^\s*(`{3,}|~{3,})", clean)
         if fence:
             in_fence = True
             fence_char = fence.group(1)[0]
             continue
-        stripped = raw.strip()
-        if stripped == "## 中文":
+        if raw_stripped == "## 中文":
             heading_count["zh"] += 1
             current = "zh"
             continue
-        if stripped == "## English":
+        if raw_stripped == "## English":
             heading_count["en"] += 1
             current = "en"
             continue
-        if stripped.startswith("## "):
+        if raw_stripped.startswith("## "):
             current = None
             continue
-        if current is not None and stripped:
-            sections[current].append(stripped)
+        if current is not None and clean_stripped:
+            sections[current].append(clean_stripped)
 
     for key, label in (("zh", "## 中文"), ("en", "## English")):
         count = heading_count[key]
@@ -602,12 +904,17 @@ def validate_release_notes_text(text: str) -> list[str]:
 
 def check_release_notes(root: Path, version=None) -> list[str]:
     if version is None:
+        _, cargo_error = safe_repo_file(root, "Cargo.toml")
+        if cargo_error is not None:
+            return [f"Cargo.toml: {cargo_error}"]
         version = get_workspace_version(root)
     if not version:
         return ["Cargo.toml: missing [workspace.package] version"]
     notes_rel = Path("docs") / "releases" / f"v{version}.md"
-    notes_path = root / notes_rel
     rel_display = notes_rel.as_posix()
+    notes_path, path_error = safe_repo_file(root, rel_display)
+    if path_error is not None:
+        return [f"{rel_display}: {path_error}"]
     if not notes_path.is_file():
         return [f"{rel_display}: release notes file missing for version {version}"]
     try:
@@ -643,6 +950,181 @@ def strip_yaml_comment(line: str) -> str:
     return line
 
 
+def _normalize_if_value(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1].strip()
+    if value.startswith("${{") and value.endswith("}}"):
+        value = value[3:-2].strip()
+    return value
+
+
+def _is_false_if(value: str) -> bool:
+    compact = re.sub(r"\s+", "", value).lower()
+    compact = compact.replace("${{", "").replace("}}", "")
+    return compact in ("false", "!true") or compact.startswith("false&&")
+
+
+def _is_tag_safe_if(value: str) -> bool:
+    expr = value.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2].strip()
+    expr = re.sub(r"\s+", "", expr).lower().replace('"', "'")
+    while expr.startswith("(") and expr.endswith(")"):
+        depth = 0
+        balanced = True
+        for idx, ch in enumerate(expr):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and idx != len(expr) - 1:
+                    balanced = False
+                    break
+        if not balanced:
+            break
+        expr = expr[1:-1]
+    if not expr:
+        return True
+    safe_predicates = {
+        "github.event_name=='push'",
+        "github.ref_type=='tag'",
+        "startswith(github.ref,'refs/tags/')",
+        "success()",
+        "always()",
+    }
+    parts = expr.split("&&")
+    if not parts or any(part == "" for part in parts):
+        return False
+    for part in parts:
+        part = part.strip()
+        while part.startswith("(") and part.endswith(")"):
+            part = part[1:-1].strip()
+        if "false" in part or part not in safe_predicates:
+            return False
+    return True
+
+
+def _extract_publish_steps(region):
+    step_indent = None
+    for line in region:
+        match = re.match(r"^(\s*)-\s+", line)
+        if match:
+            step_indent = len(match.group(1))
+            break
+    if step_indent is None:
+        return []
+    steps = []
+    current = None
+    for idx, line in enumerate(region):
+        match = re.match(r"^(\s*)-\s+", line)
+        if match and len(match.group(1)) == step_indent:
+            if current is not None:
+                steps.append(current)
+            current = {"lines": [(idx, line)]}
+        elif current is not None:
+            current["lines"].append((idx, line))
+    if current is not None:
+        steps.append(current)
+    return steps
+
+
+def _step_if_value(step):
+    for _, line in step["lines"]:
+        match = re.match(r"^\s*(?:-\s*)?if:\s*(.*)$", line)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def _step_shell_lines(step):
+    result = []
+    lines = step["lines"]
+    i = 0
+    while i < len(lines):
+        region_idx, line = lines[i]
+        match = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", line)
+        if match is None:
+            i += 1
+            continue
+        indent = len(match.group(1))
+        rest = match.group(2).strip()
+        if rest in ("|", "|-", "|+", ">", ">-", ">+"):
+            j = i + 1
+            while j < len(lines):
+                ridx, block_line = lines[j]
+                if block_line.strip() == "":
+                    result.append((ridx, ""))
+                    j += 1
+                    continue
+                lead = len(block_line) - len(block_line.lstrip(" "))
+                if lead <= indent:
+                    break
+                result.append((ridx, block_line.strip()))
+                j += 1
+            i = j
+            continue
+        result.append((region_idx, rest))
+        i += 1
+    return result
+
+
+def _collect_publish_commands(region):
+    commands = []
+    for step in _extract_publish_steps(region):
+        buffer = ""
+        start_idx = None
+        for region_idx, line in _step_shell_lines(step):
+            stripped = line.strip()
+            if not stripped:
+                if buffer:
+                    commands.append((start_idx, buffer))
+                    buffer = ""
+                    start_idx = None
+                continue
+            if stripped.startswith("#"):
+                continue
+            if not buffer:
+                start_idx = region_idx
+            if stripped.endswith("\\"):
+                buffer += stripped[:-1].rstrip() + " "
+                continue
+            buffer += stripped
+            commands.append((start_idx, buffer))
+            buffer = ""
+            start_idx = None
+        if buffer:
+            commands.append((start_idx, buffer))
+    return commands
+
+
+def _is_validation_command(command: str) -> bool:
+    try:
+        tokens = shlex.split(command, comments=False, posix=True)
+    except ValueError:
+        return False
+    scripts = ("scripts/check-standards.sh", "./scripts/check-standards.sh")
+    if len(tokens) == 3 and tokens[0] == "bash" and tokens[1] in scripts and tokens[2] == "--notes-only":
+        return True
+    return len(tokens) == 2 and tokens[0] in scripts and tokens[1] == "--notes-only"
+
+
+def _find_gh_release_commands(commands):
+    found = []
+    for line_idx, command in commands:
+        try:
+            tokens = shlex.split(command, comments=False, posix=True)
+        except ValueError as exc:
+            if re.search(r"\bgh\s+release\s+create\b", command):
+                found.append((line_idx, None, str(exc)))
+            continue
+        for idx in range(len(tokens) - 2):
+            if tokens[idx : idx + 3] == ["gh", "release", "create"]:
+                found.append((line_idx, tokens[idx + 3 :], None))
+                break
+    return found
+
+
 def check_release_workflow_text(text: str) -> list[str]:
     errors: list[str] = []
     cleaned = [strip_yaml_comment(line) for line in text.splitlines()]
@@ -666,57 +1148,103 @@ def check_release_workflow_text(text: str) -> list[str]:
     if re.search(r"--generate-notes\b", joined):
         errors.append("release.yml publish steps must not use --generate-notes")
 
-    validate_idx = None
-    gh_idx = None
-    for idx, line in enumerate(region):
-        if re.search(
-            r"(?:scripts/check-standards\.sh|scripts/check_standards\.py)", line
-        ) and "--notes-only" in line:
-            if validate_idx is None:
-                validate_idx = idx
-        if re.search(r"\bgh\s+release\s+create\b", line) and gh_idx is None:
-            gh_idx = idx
-    if validate_idx is None:
+    steps = _extract_publish_steps(region)
+    for step in steps:
+        if_value = _step_if_value(step)
+        if if_value is None:
+            continue
+        normalized = _normalize_if_value(if_value)
+        if _is_false_if(normalized):
+            errors.append("release.yml publish step must not use if: false")
+            continue
+        if not _is_tag_safe_if(normalized):
+            errors.append(
+                "release.yml publish step if condition may block tag publish "
+                f"validation: {if_value!r}"
+            )
+
+    commands = _collect_publish_commands(region)
+    validate_entries = [
+        (line_idx, command)
+        for line_idx, command in commands
+        if _is_validation_command(command)
+    ]
+    gh_entries = _find_gh_release_commands(commands)
+    if not validate_entries:
         errors.append(
-            "release.yml publish job must invoke scripts/check-standards.sh "
-            "--notes-only before publishing"
+            "release.yml publish job must actually invoke bash "
+            "scripts/check-standards.sh --notes-only before publishing"
         )
-    if gh_idx is None:
+    if not gh_entries:
         errors.append("release.yml publish job missing gh release create command")
         return errors
-    if validate_idx is not None and validate_idx >= gh_idx:
-        errors.append(
-            "release.yml must validate release notes before gh release create"
-        )
+    if validate_entries:
+        validate_idx = min(line_idx for line_idx, _ in validate_entries)
+        gh_idx = min(line_idx for line_idx, _, _ in gh_entries)
+        if validate_idx >= gh_idx:
+            errors.append(
+                "release.yml must validate release notes before gh release create"
+            )
 
-    cmd_parts: list[str] = []
-    j = gh_idx
-    while j < len(region):
-        raw_line = region[j]
-        stripped = raw_line.strip()
-        if not stripped:
-            if cmd_parts:
-                break
-            j += 1
+    for _, args, parse_error in gh_entries:
+        if parse_error is not None or args is None:
+            errors.append(
+                "release.yml gh release create command could not be parsed: "
+                f"{parse_error}"
+            )
             continue
-        cmd_parts.append(stripped.rstrip("\\").strip())
-        if not raw_line.rstrip().endswith("\\"):
-            break
-        j += 1
-    command = " ".join(cmd_parts)
-    notes_path_re = r"docs/releases/\$\{?GITHUB_REF_NAME\}?\.md"
-    has_notes_file = re.search(r"--notes-file(?:\s+|=)", command)
-    has_notes_path = re.search(notes_path_re, command)
-    if not has_notes_file or not has_notes_path:
-        errors.append(
-            "release.yml gh release create must pass --notes-file "
-            "docs/releases/$GITHUB_REF_NAME.md"
-        )
+        if "--verify-tag" not in args:
+            errors.append(
+                "release.yml gh release create must include --verify-tag"
+            )
+        if any(
+            arg == "--generate-notes" or arg.startswith("--generate-notes=")
+            for arg in args
+        ):
+            errors.append("release.yml publish steps must not use --generate-notes")
+        notes_seen = False
+        notes_ok = False
+        for pos, arg in enumerate(args):
+            value = None
+            if arg == "--notes-file":
+                notes_seen = True
+                if pos + 1 < len(args):
+                    value = args[pos + 1]
+            elif arg.startswith("--notes-file="):
+                notes_seen = True
+                value = arg.split("=", 1)[1]
+            if value is not None:
+                if value == "docs/releases/$GITHUB_REF_NAME.md":
+                    notes_ok = True
+                else:
+                    errors.append(
+                        "release.yml gh release create --notes-file must be "
+                        "docs/releases/$GITHUB_REF_NAME.md"
+                    )
+            elif arg == "--notes-file":
+                errors.append(
+                    "release.yml gh release create --notes-file missing value"
+                )
+        if not notes_seen:
+            errors.append(
+                "release.yml gh release create must pass --notes-file "
+                "docs/releases/$GITHUB_REF_NAME.md"
+            )
+        elif not notes_ok and not any(
+            "--notes-file" in err for err in errors
+        ):
+            errors.append(
+                "release.yml gh release create must pass --notes-file "
+                "docs/releases/$GITHUB_REF_NAME.md"
+            )
     return errors
 
 
 def check_release_workflow(root: Path) -> list[str]:
-    workflow = root / ".github" / "workflows" / "release.yml"
+    rel = ".github/workflows/release.yml"
+    workflow, path_error = safe_repo_file(root, rel)
+    if path_error is not None:
+        return [f"{rel}: {path_error}"]
     if not workflow.is_file():
         return [".github/workflows/release.yml: file missing"]
     try:

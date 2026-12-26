@@ -22,7 +22,7 @@
 - **瞬时截屏与窗口自动识别吸附**（macOS `ScreenCaptureKit`，Windows GDI + DWM）
 - **非破坏性矢量二次编辑**（标注、马赛克、高斯模糊、递增序号、文字等）
 - **无损贴图（Pin）与贴图原地二次编辑**
-- **多模态快速复制**（高清图像、色值、原生文件拖拽）
+- **多模态快速复制**（高清图像、色值；原生文件拖拽导出为后续规划项）
 - **零体积膨胀的离线 OCR 与“贴图实况选词”**（macOS `Vision`，Windows WinRT OCR）
 - **零 FFmpeg 捆绑的原生硬件加速录屏与 GIF 导出**（macOS `SCRecordingOutput`/`VideoToolbox`，Windows Media Foundation + WASAPI）
 - **原地翻译与截图翻译**（Apple 离线仅限 macOS 26+，或 Azure / OpenAI 云端）
@@ -95,9 +95,8 @@ flowchart TB
     App --> Core
     App --> Render
     App --> Gif
-    Core <--> Render
+    Render --> Core
     App --> Traits
-    Render --> Traits
     Traits --> Mac
     Traits --> Win
     Traits -.-> Stubs
@@ -154,14 +153,14 @@ Schim/
 
 ### 4.2 非破坏性文档模型（`SchimDocument`）—— 截图编辑 & 贴图编辑
 截屏编辑态与贴图窗口共享一致的 `SchimDocument` 内存文档模型：
-- `BaseFrameStore` 保存当前底图（活跃态 GPU 纹理或静置 `QOI + LZ4` 压缩 CPU 态）；
+- `BaseFrameStore` 保存当前底图：活跃态为 `Active(Arc<RgbaFrame>)` 内存帧（非 GPU 纹理），静置时切换为 `QOI + LZ4` 压缩态，GPU 纹理由 `schim-render` 按需上传；
 - `crop_rect` 保存裁剪框；`AnnotationNode` 保留矩形/椭圆/箭头/画笔/荧光笔/序号/马赛克/模糊/文字等图元的控制点与属性；
 - `HistoryStack` 维护无限撤销/重做，`ocr_cache` 缓存识别结果。
-- 贴图静置 `QOI + LZ4` 压缩释放显存，再编辑时解压回上传；文字在贴图缩放时仍由 `vello` 按矢量重绘保持锐利。
+- 贴图静置 `QOI + LZ4` 压缩释放内存，再编辑时解压并由 `schim-render` 重新上传 GPU 纹理；文字在贴图缩放时仍由 `vello` 按矢量重绘保持锐利。
 
 ### 4.3 快速复制与离屏高清合成导出
 - 绕过窗口缩放状态，`schim-render` 在 `crop_rect` 原始物理分辨率创建离屏目标，依次采样底图、执行 WGSL 滤镜、以 `vello` 叠加矢量标注，再回读 RGBA 编码 PNG/QOI 写入系统剪贴板（`NSPasteboard` / Win32 `CF_DIBV5`、`CF_UNICODETEXT`、`CF_HDROP`）。
-- 多模态复制包括放大镜取色直接复制 `HEX/RGB/HSL/OKLCH` 色值、贴图文件拖拽导出等。
+- 多模态复制包括放大镜取色直接复制 `HEX/RGB/HSL/OKLCH` 色值；贴图文件拖拽导出为后续规划项，尚未实现。
 
 ### 4.4 OCR 与“贴图实况选词”
 - **macOS**：`Vision.framework` 的 `VNRecognizeTextRequest`（`RequestRevision3` + `.accurate` + 自动语种检测），返回带归一化旋转包围盒的文本行/词。
@@ -169,7 +168,7 @@ Schim/
 - **交互**：一键静默提取或贴图实况选词（由 `OcrDocument` 的 `Quad` 热区驱动，拖拽框选局部文字复制）。
 
 ### 4.5 原生录屏与 GIF 导出
-- **macOS**：`SCStream` / `SCRecordingOutput` 输出视频与系统内录音频，`AVAudioEngine` 混入麦克风，`VideoToolbox` 硬编 MP4；`SCContentFilter(excludingWindows:)` 将 Schim 自身浮层从采集流中排除。
+- **macOS**：`SCStream` / `SCRecordingOutput` 输出视频与系统内录音频，并通过 `SCStream` 麦克风输出采集麦克风（非 `AVAudioEngine` 混流），`VideoToolbox` 硬编 MP4；`SCContentFilter(excludingWindows:)` 将 Schim 自身浮层从采集流中排除。
 - **Windows**：GDI 区域采集、Media Foundation MP4 编码、WASAPI 系统音/麦克风采集、暂停恢复、录制边框和完成 HUD，并支持排除自身浮层（失败时记录警告继续）。
 - **GIF**：`schim-gif` 提供帧率抽帧、脏矩形差分与全局/局部调色板量化编码。
 
