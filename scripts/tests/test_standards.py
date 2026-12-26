@@ -216,6 +216,9 @@ class PlatformIsolationTests(unittest.TestCase):
                 "crates/schim-app/src/winit_group.rs": (
                     "use winit::{platform::macos::Fake as F};\n"
                 ),
+                "crates/schim-app/src/raw_group.rs": (
+                    "use r#schim_pal::windows;\n"
+                ),
             }
             write_files(root, files)
             joined = "\n".join(
@@ -227,6 +230,8 @@ class PlatformIsolationTests(unittest.TestCase):
             self.assertIn("pal_native_import", joined)
             self.assertIn("winit_group.rs:1", joined)
             self.assertIn("winit_platform", joined)
+            self.assertIn("raw_group.rs:1", joined)
+            self.assertIn("pal_native_import", joined)
 
     def test_use_tree_leaf_counts_and_multiline_use_masking(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -254,6 +259,19 @@ class PlatformIsolationTests(unittest.TestCase):
             self.assertTrue(
                 any("std_os" in e and "found=2" in e for e in errors)
             )
+
+    def test_precise_capture_use_does_not_mask_following_code(self):
+        rel = "crates/schim-app/src/precise.rs"
+        content = (
+            "fn pid() -> impl Copy + use<> { "
+            "let pid = unsafe { libc::getpid() }; pid }\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(root, {rel: content})
+            errors = cs.check_platform_isolation(root, [rel])
+            self.assertTrue(any("libc" in e for e in errors))
+            self.assertIn(f"{rel}:1", "\n".join(errors))
 
     def test_symlink_and_traversal_paths_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
@@ -415,6 +433,30 @@ class HardcodedChineseTests(unittest.TestCase):
             self.assertIn(sibling, errors[0])
             self.assertIn("兄弟模块中文", errors[0])
 
+    def test_external_cfg_test_inline_module_stack_and_prod_sibling(self):
+        parent = "crates/schim-app/src/foo.rs"
+        test_child = "crates/schim-app/src/foo/sub/update.rs"
+        production = "crates/schim-app/src/foo/update.rs"
+        files = {
+            parent: (
+                "pub mod update;\n"
+                "mod sub {\n"
+                "    #[cfg(test)]\n"
+                "    mod update;\n"
+                "}\n"
+            ),
+            test_child: 'const TEST_CHILD: &str = "内联子模块测试中文";\n',
+            production: 'const PROD: &str = "生产更新模块中文";\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(root, files)
+            errors = cs.scan_production_chinese(root, list(files))
+            self.assertEqual(len(errors), 1)
+            self.assertIn(production, errors[0])
+            self.assertIn("生产更新模块中文", errors[0])
+            self.assertNotIn("内联子模块测试中文", "\n".join(errors))
+
     def test_c_raw_and_c_strings_are_detected(self):
         rel = "crates/schim-app/src/cstrings.rs"
         content = (
@@ -548,6 +590,28 @@ class ReleaseNotesTests(unittest.TestCase):
         )
         errors = cs.validate_release_notes_text(top_case_variant)
         self.assertTrue(any("unexpected level-2 heading" in e for e in errors))
+
+    def test_long_fence_not_closed_by_shorter_fence(self):
+        text = (
+            "~~~~\n"
+            "~~~\n"
+            "## 中文\n"
+            "## English\n"
+            "~~~~\n"
+            "\n"
+            "## 中文\n\n中文正文。\n\n## English\n\nEnglish body.\n"
+        )
+        errors = cs.validate_release_notes_text(text)
+        self.assertTrue(
+            any(
+                "inside code fence" in e and "## 中文" in e for e in errors
+            )
+        )
+        self.assertTrue(
+            any(
+                "inside code fence" in e and "## English" in e for e in errors
+            )
+        )
 
     def test_single_quote_toml_with_comments_and_symlink_notes_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

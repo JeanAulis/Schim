@@ -31,8 +31,8 @@ PLATFORM_RULES = [
     (
         "pal_native_import",
         re.compile(
-            r"schim_pal::(?:macos|windows)\b|"
-            r"schim_pal::\{[^}]*\b(?:macos|windows)\b"
+            r"(?:r#)?schim_pal::(?:r#)?(?:macos|windows)\b|"
+            r"(?:r#)?schim_pal::\{[^}]*\b(?:macos|windows)\b"
         ),
     ),
     (
@@ -41,8 +41,11 @@ PLATFORM_RULES = [
     ),
     ("extern_c_ffi", re.compile(r'\bextern\s+"C"')),
     ("libc", re.compile(r"\blibc\b")),
-    ("std_os", re.compile(r"\bstd::os\b")),
-    ("winit_platform", re.compile(r"\bwinit::platform\b")),
+    ("std_os", re.compile(r"\b(?:r#)?std::(?:r#)?os\b")),
+    (
+        "winit_platform",
+        re.compile(r"\b(?:r#)?winit::(?:r#)?platform\b"),
+    ),
     (
         "build_platform_hook",
         re.compile(
@@ -443,77 +446,110 @@ def tokenize_rust(src: str, mask_comments: bool = False):
     return tokens
 
 
-def _parse_use_group(tokens: list[Token], i: int, prefix: list[str]):
-    paths = []
-    n = len(tokens)
-    i += 1  # consume '{'
-    while i < n:
-        tok = tokens[i]
-        if tok.kind == "punct":
-            if tok.text == "}":
-                return paths, i + 1
-            if tok.text == ",":
-                i += 1
-                continue
-            if tok.text == ";":
-                return paths, i
-        before = i
-        sub_paths, i = _parse_use_tree(tokens, i, prefix)
-        paths.extend(sub_paths)
-        if i == before:
-            i += 1
-    return paths, i
+class _InvalidUseTree(Exception):
+    pass
 
 
-def _parse_use_tree(tokens: list[Token], i: int, prefix: list[str]):
-    paths = []
+def _normalize_use_ident(name: str) -> str:
+    return name[2:] if name.startswith("r#") else name
+
+
+def _is_use_statement_context(tokens: list[Token], i: int) -> bool:
     n = len(tokens)
-    segments = list(prefix)
-    last_line = tokens[i].line if i < n else 1
-    if i < n and tokens[i].kind == "punct" and tokens[i].text == "{":
-        return _parse_use_group(tokens, i, segments)
-    if (
-        i + 1 < n
-        and tokens[i].kind == "punct"
-        and tokens[i].text == ":"
-        and tokens[i + 1].kind == "punct"
-        and tokens[i + 1].text == ":"
-    ):
-        i += 2
-    while i < n:
-        tok = tokens[i]
-        if tok.kind == "punct":
-            if tok.text in (",", ";", "}"):
-                break
-            if tok.text == "{":
-                sub_paths, i = _parse_use_group(tokens, i, segments)
-                paths.extend(sub_paths)
-                return paths, i
-            if tok.text == "*":
-                segments.append("*")
-                last_line = tok.line
-                i += 1
-                continue
-            if tok.text == ":" and i + 1 < n and tokens[i + 1].text == ":":
-                i += 2
-                continue
+    if i + 1 >= n:
+        return False
+    nxt = tokens[i + 1]
+    if nxt.kind == "punct" and nxt.text == "<":
+        return False
+    if i == 0:
+        return True
+    prev = tokens[i - 1]
+    if prev.kind == "punct":
+        return prev.text in (";", "{", "}", "]", ")")
+    if prev.kind == "ident":
+        return prev.text == "pub"
+    return False
+
+
+def _parse_use_group_strict(tokens: list[Token], i: int, prefix: list[str]):
+    n = len(tokens)
+    if i >= n or not (tokens[i].kind == "punct" and tokens[i].text == "{"):
+        raise _InvalidUseTree()
+    entries = []
+    i += 1
+    while True:
+        if i >= n:
+            raise _InvalidUseTree()
+        if tokens[i].kind == "punct" and tokens[i].text == "}":
+            return entries, i + 1
+        sub_entries, i = _parse_use_tree_strict(tokens, i, prefix)
+        entries.extend(sub_entries)
+        if i >= n:
+            raise _InvalidUseTree()
+        if tokens[i].kind == "punct" and tokens[i].text == ",":
             i += 1
             continue
-        if tok.text == "as":
-            i += 1
-            if i < n and (
-                tokens[i].kind == "ident"
-                or tokens[i].text == "_"
-                or tokens[i].text == "*"
-            ):
-                i += 1
-            break
-        segments.append(tok.text)
+        if tokens[i].kind == "punct" and tokens[i].text == "}":
+            return entries, i + 1
+        raise _InvalidUseTree()
+
+
+def _parse_use_tree_strict(tokens: list[Token], i: int, prefix: list[str]):
+    n = len(tokens)
+    if i >= n:
+        raise _InvalidUseTree()
+    if tokens[i].kind == "punct" and tokens[i].text == "{":
+        return _parse_use_group_strict(tokens, i, prefix)
+    if tokens[i].kind == "punct" and tokens[i].text == "*":
+        return [(tuple(list(prefix) + ["*"]), tokens[i].line)], i + 1
+    segments = list(prefix)
+    last_line = tokens[i].line
+    if tokens[i].kind == "punct" and tokens[i].text == ":":
+        if (
+            i + 1 < n
+            and tokens[i + 1].kind == "punct"
+            and tokens[i + 1].text == ":"
+        ):
+            i += 2
+        else:
+            raise _InvalidUseTree()
+    if i >= n or tokens[i].kind != "ident":
+        raise _InvalidUseTree()
+    while True:
+        if i >= n or tokens[i].kind != "ident":
+            raise _InvalidUseTree()
+        tok = tokens[i]
+        segments.append(_normalize_use_ident(tok.text))
         last_line = tok.line
         i += 1
-    if segments:
-        paths.append((tuple(segments), last_line))
-    return paths, i
+        if i < n and tokens[i].kind == "punct" and tokens[i].text == ":":
+            if not (
+                i + 1 < n
+                and tokens[i + 1].kind == "punct"
+                and tokens[i + 1].text == ":"
+            ):
+                raise _InvalidUseTree()
+            i += 2
+            if i >= n:
+                raise _InvalidUseTree()
+            if tokens[i].kind == "punct" and tokens[i].text == "{":
+                return _parse_use_group_strict(tokens, i, segments)
+            if tokens[i].kind == "punct" and tokens[i].text == "*":
+                segments.append("*")
+                last_line = tokens[i].line
+                i += 1
+                break
+            if tokens[i].kind != "ident":
+                raise _InvalidUseTree()
+            continue
+        break
+    if i < n and tokens[i].kind == "ident" and tokens[i].text == "as":
+        i += 1
+        if i >= n or tokens[i].kind != "ident":
+            raise _InvalidUseTree()
+        i += 1
+    entries = [(tuple(segments), last_line)] if segments else []
+    return entries, i
 
 
 def _collect_use_info(tokens: list[Token]):
@@ -528,28 +564,29 @@ def _collect_use_info(tokens: list[Token]):
             if attr is not None:
                 i = attr[0]
                 continue
-        if tok.kind == "ident" and tok.text == "use":
-            found, end = _parse_use_tree(tokens, i + 1, [])
-            entries.extend(found)
-            semi_idx = end
-            while semi_idx < n and not (
-                tokens[semi_idx].kind == "punct"
-                and tokens[semi_idx].text == ";"
-            ):
-                if tokens[semi_idx].kind == "punct" and tokens[semi_idx].text == "#":
-                    break
-                semi_idx += 1
+        if (
+            tok.kind == "ident"
+            and tok.text == "use"
+            and _is_use_statement_context(tokens, i)
+        ):
+            try:
+                found, end = _parse_use_tree_strict(tokens, i + 1, [])
+            except _InvalidUseTree:
+                found, end = None, None
             if (
-                semi_idx < n
-                and tokens[semi_idx].kind == "punct"
-                and tokens[semi_idx].text == ";"
+                found is not None
+                and end is not None
+                and end < n
+                and tokens[end].kind == "punct"
+                and tokens[end].text == ";"
                 and tok.start is not None
-                and tokens[semi_idx].end is not None
+                and tokens[end].end is not None
             ):
-                ranges.append((tok.start, tokens[semi_idx].end))
-                i = semi_idx + 1
-            else:
-                i = max(end, i + 1)
+                entries.extend(found)
+                ranges.append((tok.start, tokens[end].end))
+                i = end + 1
+                continue
+            i += 1
             continue
         i += 1
     return entries, ranges
@@ -729,7 +766,8 @@ def _external_test_module_paths(tokens: list[Token], rel: str) -> set[str]:
         module_dir = (
             f"{parent}/{rel_path.stem}" if parent != "." else rel_path.stem
         )
-    prefix = "" if module_dir == "." else module_dir + "/"
+    module_stack = []
+    brace_stack = []
     while i < n:
         tok = tokens[i]
         if tok.kind == "punct" and tok.text == "#":
@@ -764,13 +802,43 @@ def _external_test_module_paths(tokens: list[Token], rel: str) -> set[str]:
                         and tokens[j + 2].kind == "punct"
                         and tokens[j + 2].text == ";"
                     ):
-                        name = tokens[j + 1].text
+                        name = _normalize_use_ident(tokens[j + 1].text)
+                        base = module_dir
+                        for part in module_stack:
+                            base = (
+                                f"{base}/{part}" if base not in ("", ".") else part
+                            )
+                        prefix = "" if base in ("", ".") else base + "/"
                         paths.add(f"{prefix}{name}.rs")
                         paths.add(f"{prefix}{name}/mod.rs")
                         i = j + 3
                         continue
                 i = end
                 continue
+        if (
+            tok.kind == "ident"
+            and tok.text == "mod"
+            and i + 2 < n
+            and tokens[i + 1].kind == "ident"
+            and tokens[i + 2].kind == "punct"
+            and tokens[i + 2].text == "{"
+        ):
+            module_stack.append(
+                _normalize_use_ident(tokens[i + 1].text)
+            )
+            brace_stack.append(module_stack[-1])
+            i += 3
+            continue
+        if tok.kind == "punct" and tok.text == "{":
+            brace_stack.append(None)
+            i += 1
+            continue
+        if tok.kind == "punct" and tok.text == "}":
+            frame = brace_stack.pop() if brace_stack else None
+            if frame is not None and module_stack:
+                module_stack.pop()
+            i += 1
+            continue
         i += 1
     return paths
 
@@ -924,6 +992,7 @@ def validate_release_notes_text(text: str) -> list[str]:
     current = None
     in_fence = False
     fence_char = None
+    fence_len = None
     in_comment = False
     for idx, raw in enumerate(raw_lines):
         clean = cleaned_lines[idx] if idx < len(cleaned_lines) else ""
@@ -936,16 +1005,19 @@ def validate_release_notes_text(text: str) -> list[str]:
                     f"level-2 heading {raw_stripped!r} inside code fence "
                     "would preempt update.rs line-based parser"
                 )
-            if fence_char and re.match(
-                rf"^\s*{re.escape(fence_char)}{{3,}}\s*$", raw
+            if fence_char and fence_len and re.match(
+                rf"^\s*{re.escape(fence_char)}{{{fence_len},}}\s*$", raw
             ):
                 in_fence = False
                 fence_char = None
+                fence_len = None
             continue
         fence = re.match(r"^\s*(`{3,}|~{3,})", raw)
         if fence and not was_in_comment:
             in_fence = True
-            fence_char = fence.group(1)[0]
+            marker = fence.group(1)
+            fence_char = marker[0]
+            fence_len = len(marker)
             continue
         if raw_stripped.startswith("## "):
             if was_in_comment:
