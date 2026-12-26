@@ -29,9 +29,16 @@ jobs:
         run: |
           VERSION=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name=="schim-app") | .version')
-          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $VERSION 不一致（应为 v$VERSION）"
-            exit 1
+          TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|nightly|canary|alpha|beta|rc|preview)(\.[0-9A-Za-z-]+)*)?$'
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ $TAG_RE ]]; then
+              echo "::error::非法发布 tag $GITHUB_REF_NAME（须为 vX.Y.Z 或 vX.Y.Z-(dev|nightly|canary|alpha|beta|rc|preview)(\.[0-9A-Za-z-]+)*）"
+              exit 1
+            fi
+            if [[ "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+              echo "::error::tag $GITHUB_REF_NAME 与 Cargo.toml 版本 $VERSION 不一致（应为 v$VERSION）"
+              exit 1
+            fi
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -169,9 +176,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $meta = ($metaLines -join "`n") | ConvertFrom-Json
           $version = ($meta.packages | Where-Object { $_.name -eq 'schim-app' } | Select-Object -First 1).version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
-            Write-Host "::error::tag $($env:GITHUB_REF_NAME) 与 Cargo.toml 版本 $version 不一致（应为 v$version）"
-            exit 1
+          $tagRegex = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(dev|nightly|canary|alpha|beta|rc|preview)(\.[0-9A-Za-z-]+)*)?$'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cnotmatch $tagRegex) {
+              Write-Host "::error::非法发布 tag $($env:GITHUB_REF_NAME)（须为 vX.Y.Z 或 vX.Y.Z-(dev|nightly|canary|alpha|beta|rc|preview)(\.[0-9A-Za-z-]+)*）"
+              exit 1
+            }
+            if ($env:GITHUB_REF_NAME -cne "v$version") {
+              Write-Host "::error::tag $($env:GITHUB_REF_NAME) 与 Cargo.toml 版本 $version 不一致（应为 v$version）"
+              exit 1
+            }
           }
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -180,16 +194,17 @@ jobs:
           key: release-windows-${{ matrix.arch }}
 
       # 无物理 GPU 的 Windows 托管 runner 上，WARP 软渲染执行 vello compute shader 会触发
-      # STATUS_ACCESS_VIOLATION (0xc0000005)；跳过这 6 个离屏 GPU 渲染用例（macOS 仍全量运行）。
+      # STATUS_ACCESS_VIOLATION (0xc0000005)；跳过这 7 个离屏 GPU 渲染用例（macOS 仍全量运行）。
       - name: Test
         shell: pwsh
         run: |
-          Write-Host "Skipping 6 offscreen GPU/Metal-only tests on headless Windows runner (WARP DX12 AV) and vision_ocr"
+          Write-Host "Skipping 7 offscreen GPU/Metal-only tests on headless Windows runner (WARP DX12 AV) and vision_ocr"
           cargo test --workspace --locked --target ${{ matrix.target }} -- `
             --skip vision_ocr `
             --skip overflowing_render_is_redone_with_larger_scratch_buffers `
             --skip export_pipeline_renders_annotations_mosaic_blur_and_cjk_text_to_png `
             --skip composite_reproduces_base_pixels_exactly_for_any_crop_and_layer `
+            --skip translation_only_export_respects_crop_scale_and_visibility `
             --skip mosaic_only_touches_its_region_and_matches_between_full_and_cropped_layers `
             --skip expanding_filter_cache_preserves_pixels_at_offset_and_block_edges `
             --skip shapes_macos_modifier_symbols_and_cjk_without_tofu
@@ -300,8 +315,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          STABLE_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          PRERELEASE_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-(dev|nightly|canary|alpha|beta|rc|preview)(\.[0-9A-Za-z-]+)*$'
           PRE=()
-          [[ "$GITHUB_REF_NAME" == *-rc.* ]] && PRE=(--prerelease)
+          if [[ "$GITHUB_REF_NAME" =~ $PRERELEASE_RE ]]; then
+            PRE=(--prerelease)
+          elif [[ ! "$GITHUB_REF_NAME" =~ $STABLE_RE ]]; then
+            echo "::error::非法发布 tag $GITHUB_REF_NAME（须为 vX.Y.Z 或 vX.Y.Z-(dev|nightly|canary|alpha|beta|rc|preview)(\.[0-9A-Za-z-]+)*）"
+            exit 1
+          fi
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             release-out/*.dmg \

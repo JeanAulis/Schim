@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "schim-app"
-version = "0.6.0-rc.8"
+version = "1.0.0-alpha.1"
 dependencies = [
  "keyring",
  "libc",
@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "schim-core"
-version = "0.6.0-rc.8"
+version = "1.0.0-alpha.1"
 dependencies = [
  "lz4_flex",
  "qoi",
@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "schim-gif"
-version = "0.6.0-rc.8"
+version = "1.0.0-alpha.1"
 dependencies = [
  "color_quant 2.0.0",
  "gif",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "schim-pal"
-version = "0.6.0-rc.8"
+version = "1.0.0-alpha.1"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -2103,7 +2103,7 @@ dependencies = [
 
 [[package]]
 name = "schim-render"
-version = "0.6.0-rc.8"
+version = "1.0.0-alpha.1"
 dependencies = [
  "bytemuck",
  "jpeg-encoder",

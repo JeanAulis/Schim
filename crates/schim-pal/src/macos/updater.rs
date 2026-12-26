@@ -399,16 +399,23 @@ mod tests {
 
     #[test]
     fn parses_cf_bundle_short_version_from_plist() {
-        let plist = r#"
-        <dict>
-          <key>CFBundleName</key><string>Schim</string>
-          <key>CFBundleShortVersionString</key><string>0.4.0-pre</string>
-        </dict>
-        "#;
-        assert_eq!(
-            parse_plist_short_version(plist).as_deref(),
-            Some("0.4.0-pre")
-        );
+        for (short, bundle) in [
+            ("0.4.0-pre", "0.4.0"),
+            ("1.0.0-alpha.1", "1.0.0"),
+            ("2.0.0-canary.20261225", "2.0.0"),
+            ("0.6.0", "0.6.0"),
+        ] {
+            let plist = format!(
+                r#"
+                <dict>
+                  <key>CFBundleName</key><string>Schim</string>
+                  <key>CFBundleShortVersionString</key><string>{short}</string>
+                  <key>CFBundleVersion</key><string>{bundle}</string>
+                </dict>
+                "#
+            );
+            assert_eq!(parse_plist_short_version(&plist).as_deref(), Some(short));
+        }
     }
 
     #[test]
