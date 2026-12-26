@@ -689,8 +689,8 @@ fn layout_preferences(
     }
     let hint_height = hint_height.min(max_hint_height);
     let hint = RectF::new(PREF_ROW_X, hint_top, PREF_ROW_WIDTH, hint_height);
-    let panel_height = ((hint.bottom() + 8. - PREF_PANEL_Y).max(PREF_PANEL_MIN_HEIGHT))
-        .min(PREF_PANEL_MAX_BOTTOM - PREF_PANEL_Y);
+    let panel_height = (hint.bottom() + 8. - PREF_PANEL_Y)
+        .clamp(PREF_PANEL_MIN_HEIGHT, PREF_PANEL_MAX_BOTTOM - PREF_PANEL_Y);
     let panel = RectF::new(PREF_PANEL_X, PREF_PANEL_Y, PREF_PANEL_WIDTH, panel_height);
     PrefLayout {
         toggle,
