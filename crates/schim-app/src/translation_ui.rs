@@ -24,6 +24,15 @@ const LABEL_MIN_WIDTH: f32 = 36.0;
 const LABEL_MIN_HEIGHT: f32 = 32.0;
 const BAR_GAP: f32 = 3.0;
 const BAR_MARGIN: f32 = 6.0;
+const PREF_PANEL_X: f32 = 184.0;
+const PREF_PANEL_Y: f32 = 20.0;
+const PREF_PANEL_WIDTH: f32 = 500.0;
+const PREF_PANEL_MIN_HEIGHT: f32 = 400.0;
+const PREF_PANEL_MAX_BOTTOM: f32 = 460.0;
+const PREF_ROW_X: f32 = 193.0;
+const PREF_ROW_WIDTH: f32 = 482.0;
+const PREF_ROW_TOP: f32 = 30.0;
+const PREF_ROW_PITCH: f32 = 36.0;
 
 pub fn label(scene: &mut Scene, te: &mut TextEngine, s: f32, r: RectF, text: &str, active: bool) {
     draw_themed_label(scene, te, s, r, text, active, true, LABEL_FONT)
@@ -104,7 +113,7 @@ fn layout_overlay_bar(
             font: LABEL_FONT,
         };
     }
-    let available = (viewport.0 - 2. * BAR_MARGIN).max(LABEL_MIN_WIDTH);
+    let available = (viewport.0 - 2. * BAR_MARGIN).max(0.);
     let gap = BAR_GAP;
     let mut font = LABEL_FONT;
     let mut single_row = None;
@@ -168,10 +177,9 @@ fn layout_overlay_bar(
         let row_width =
             row.iter().map(|(w, _)| *w).sum::<f32>() + gap * ((row.len().saturating_sub(1)) as f32);
         let row_height = row.first().map(|(_, h)| *h).unwrap_or(LABEL_MIN_HEIGHT);
-        let row_x = ((crop.x + crop.right() - row_width) / 2.).clamp(
-            BAR_MARGIN,
-            (viewport.0 - BAR_MARGIN - row_width).max(BAR_MARGIN),
-        );
+        let max_x = (viewport.0 - BAR_MARGIN - row_width).max(0.);
+        let min_x = BAR_MARGIN.min(max_x);
+        let row_x = ((crop.x + crop.right() - row_width) / 2.).clamp(min_x, max_x);
         let mut x = row_x;
         for &(width, _) in row {
             rects.push(RectF::new(x, row_y, width, row_height));
@@ -180,6 +188,79 @@ fn layout_overlay_bar(
         row_y += row_height + gap;
     }
     OverlayBarLayout { rects, font }
+}
+
+fn place_compare_card(
+    te: &mut TextEngine,
+    text: &str,
+    viewport: (f32, f32),
+    toolbar: RectF,
+    bar_rects: &[RectF],
+) -> Option<RectF> {
+    if viewport.0 <= 0. || viewport.1 <= 0. {
+        return None;
+    }
+    let bar_top = bar_rects.iter().map(|r| r.y).reduce(f32::min);
+    let bar_bottom = bar_rects.iter().map(|r| r.bottom()).reduce(f32::max);
+    let mut blocked: Vec<(f32, f32)> = Vec::new();
+    if let (Some(top), Some(bottom)) = (bar_top, bar_bottom)
+        && bottom > top
+    {
+        blocked.push((top.clamp(0., viewport.1), bottom.clamp(0., viewport.1)));
+    }
+    if toolbar.height > 0. && toolbar.bottom() > toolbar.y {
+        let top = toolbar.y.clamp(0., viewport.1);
+        let bottom = toolbar.bottom().clamp(0., viewport.1);
+        if bottom > top {
+            blocked.push((top, bottom));
+        }
+    }
+    blocked.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (start, end) in blocked {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    let mut free: Vec<(f32, f32)> = Vec::new();
+    let mut cursor = 0.;
+    for (start, end) in merged {
+        if start > cursor {
+            free.push((cursor, start));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < viewport.1 {
+        free.push((cursor, viewport.1));
+    }
+    let &(start, end) =
+        free.iter()
+            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
+    let available = end - start;
+    if available <= 0. {
+        return None;
+    }
+    let width = (viewport.0 - 2. * BAR_MARGIN).clamp(1., 484.);
+    let max_text = (width - LABEL_PAD_X).max(1.);
+    let max_height = available.min(viewport.1 * 0.45).max(0.);
+    let desired = te.measure_text(text, LABEL_FONT, Some(max_text)).1 + 20.;
+    let h = desired.min(max_height);
+    if h <= 0. {
+        return None;
+    }
+    let bar_bottom = bar_bottom.unwrap_or(f32::NEG_INFINITY);
+    let top = if start >= bar_bottom { start } else { end - h };
+    let max_x = (viewport.0 - BAR_MARGIN - width).max(0.);
+    let x = bar_rects
+        .first()
+        .map(|r| r.x)
+        .unwrap_or(BAR_MARGIN)
+        .clamp(0., max_x);
+    Some(RectF::new(x, top, width, h))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,25 +545,11 @@ impl Overlay {
                 .find(|b| b.rect.contains(p))
                 .unwrap_or(&self.blocks[0]);
             let text = format!("{}\n\n{}", b.source, b.text);
-            let x = layout.rects.first().map(|r| r.x).unwrap_or(BAR_MARGIN);
-            let y = layout.rects.first().map(|r| r.y).unwrap_or(BAR_MARGIN);
-            let width = (viewport.0 - 2. * BAR_MARGIN).min(484.);
-            let max_text = (width - LABEL_PAD_X).max(1.);
-            let h =
-                (te.measure_text(&text, LABEL_FONT, Some(max_text)).1 + 20.).min(viewport.1 * 0.45);
-            let top = if y > h + 8. && (toolbar.y >= y || toolbar.bottom() < y - h - 4.) {
-                y - h - 4.
-            } else {
-                (y + h + 4.)
-                    .max(if toolbar.y >= y {
-                        toolbar.bottom() + 6.
-                    } else {
-                        0.
-                    })
-                    .min(viewport.1 - h)
-            };
-            let x = x.min((viewport.0 - BAR_MARGIN - width).max(BAR_MARGIN));
-            label(scene, te, s, RectF::new(x, top, width, h), &text, false);
+            if let Some(card) =
+                place_compare_card(te, &text, viewport, toolbar, &layout.rects)
+            {
+                label(scene, te, s, card, &text, false);
+            }
         }
     }
 }
@@ -520,10 +587,42 @@ struct PrefLayout {
     hint_font: f32,
 }
 
-fn preference_rows(c: &translate::Config, secret: &str, t: &Strings) -> Vec<String> {
+fn display_single_line(te: &mut TextEngine, text: &str, max_width: f32) -> String {
+    let flat: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if te.measure_text(&flat, LABEL_MIN_FONT, None).0 <= max_width {
+        return flat;
+    }
+    let chars: Vec<char> = flat.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        if te.measure_text(&candidate, LABEL_MIN_FONT, None).0 <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}
+
+fn preference_rows(
+    te: &mut TextEngine,
+    c: &translate::Config,
+    secret: &str,
+    t: &Strings,
+) -> Vec<String> {
     let provider = [t.tr_apple, t.tr_azure, t.tr_openai][c.engine.min(2)];
     let mask = "•".repeat(secret.len().min(12));
-    vec![
+    let max_width = (PREF_ROW_WIDTH - LABEL_PAD_X).max(1.);
+    [
         i18n::fill(t.tr_engine, &[&provider]),
         i18n::fill(t.tr_region, &[&c.region]),
         i18n::fill(t.tr_base_url, &[&c.url]),
@@ -533,6 +632,9 @@ fn preference_rows(c: &translate::Config, secret: &str, t: &Strings) -> Vec<Stri
         t.tr_save.to_owned(),
         t.tr_cancel.to_owned(),
     ]
+    .into_iter()
+    .map(|row| display_single_line(te, &row, max_width))
+    .collect()
 }
 
 fn preference_hint_text(
@@ -564,40 +666,34 @@ fn layout_preferences(
     let toggle = RectF::new(10., 270., title_width, LABEL_MIN_HEIGHT);
     let mut rows = Vec::with_capacity(rows_text.len());
     let mut row_fonts = Vec::with_capacity(rows_text.len());
-    let mut y = 30.;
-    let max_width = (482. - LABEL_PAD_X).max(1.);
+    let mut y = PREF_ROW_TOP;
+    let max_width = (PREF_ROW_WIDTH - LABEL_PAD_X).max(1.);
     for text in rows_text {
         let mut font = LABEL_FONT;
         while font > LABEL_MIN_FONT && te.measure_text(text, font, None).0 > max_width {
             font -= 1.;
         }
-        let mut height = (te.measure_text(text, font, Some(max_width)).1 + LABEL_PAD_Y)
-            .ceil()
-            .max(LABEL_MIN_HEIGHT);
-        while height > 64. && font > LABEL_MIN_FONT {
-            font -= 1.;
-            height = (te.measure_text(text, font, Some(max_width)).1 + LABEL_PAD_Y)
-                .ceil()
-                .max(LABEL_MIN_HEIGHT);
-        }
-        rows.push(RectF::new(193., y, 482., height));
+        rows.push(RectF::new(PREF_ROW_X, y, PREF_ROW_WIDTH, LABEL_MIN_HEIGHT));
         row_fonts.push(font);
-        y += height + 4.;
+        y += PREF_ROW_PITCH;
     }
     let hint_top = y + 2.;
+    let max_hint_height = (PREF_PANEL_MAX_BOTTOM - 8. - hint_top).max(LABEL_MIN_HEIGHT);
     let mut hint_font = LABEL_FONT;
     let mut hint_height = (te.measure_text(hint_text, hint_font, Some(max_width)).1 + LABEL_PAD_Y)
         .ceil()
         .max(LABEL_MIN_HEIGHT);
-    while hint_top + hint_height + 8. > 468. && hint_font > LABEL_MIN_FONT {
+    while hint_height > max_hint_height && hint_font > LABEL_MIN_FONT {
         hint_font -= 1.;
         hint_height = (te.measure_text(hint_text, hint_font, Some(max_width)).1 + LABEL_PAD_Y)
             .ceil()
             .max(LABEL_MIN_HEIGHT);
     }
-    let hint = RectF::new(193., hint_top, 482., hint_height);
-    let panel_height = ((hint.bottom() + 8.) - 20.).max(400.);
-    let panel = RectF::new(184., 20., 500., panel_height);
+    let hint_height = hint_height.min(max_hint_height);
+    let hint = RectF::new(PREF_ROW_X, hint_top, PREF_ROW_WIDTH, hint_height);
+    let panel_height = ((hint.bottom() + 8. - PREF_PANEL_Y).max(PREF_PANEL_MIN_HEIGHT))
+        .min(PREF_PANEL_MAX_BOTTOM - PREF_PANEL_Y);
+    let panel = RectF::new(PREF_PANEL_X, PREF_PANEL_Y, PREF_PANEL_WIDTH, panel_height);
     PrefLayout {
         toggle,
         panel,
@@ -676,7 +772,7 @@ impl Preferences {
     pub fn draw(&mut self, scene: &mut Scene, te: &mut TextEngine, s: f32, dark: bool) {
         let t = i18n::t();
         let title = t.tr_title;
-        let rows = preference_rows(&self.config, &self.secret, t);
+        let rows = preference_rows(te, &self.config, &self.secret, t);
         let hint_text = preference_hint_text(&self.config, self.message, t);
         let layout = layout_preferences(te, title, &rows, &hint_text);
         let toggle = layout.toggle;
@@ -722,25 +818,19 @@ impl Preferences {
         if !self.open {
             return false;
         }
-        let panel = self
-            .layout
-            .as_ref()
-            .map(|l| l.panel)
-            .unwrap_or(RectF::new(184., 20., 500., 400.));
+        let had_layout = self.layout.is_some();
+        let (panel, row) = match self.layout.as_ref() {
+            Some(layout) => (layout.panel, layout.rows.iter().position(|r| r.contains(p))),
+            None => (RectF::new(184., 20., 500., 400.), None),
+        };
         if !panel.contains(p) {
             *self = Self::default();
             return false;
         }
-        let rows: Vec<RectF> = self
-            .layout
-            .as_ref()
-            .map(|l| l.rows.clone())
-            .unwrap_or_else(|| {
-                (0..8)
-                    .map(|i| RectF::new(193., 30. + i as f32 * 36., 482., 32.))
-                    .collect()
-            });
-        if let Some(field) = rows.iter().position(|r| r.contains(p)) {
+        if !had_layout {
+            return true;
+        }
+        if let Some(field) = row {
             self.pending = None;
             self.field = field;
             self.message = None;
@@ -911,6 +1001,12 @@ mod pending_tests {
         }
     }
 
+    fn draw_pref(p: &mut Preferences) {
+        let mut scene = Scene::new();
+        let mut te = TextEngine::new();
+        p.draw(&mut scene, &mut te, 1., true);
+    }
+
     #[test]
     fn slow_clipboard_read_does_not_block_and_applies_unicode_and_empty() {
         let (gate_tx, gate_rx) = mpsc::channel::<()>();
@@ -968,6 +1064,7 @@ mod pending_tests {
         let mut p = pending_pref(1, rx);
         p.config.region = "old".into();
         p.config.url = "url".into();
+        draw_pref(&mut p);
         assert!(p.click(PointF::new(200., 30. + 2. * 36. + 5.)));
         assert!(p.pending.is_none());
         assert_eq!(p.field, 2);
@@ -979,6 +1076,7 @@ mod pending_tests {
         let (tx, rx) = mpsc::channel();
         let mut p = pending_pref(1, rx);
         p.config.region = "keep".into();
+        draw_pref(&mut p);
         assert!(p.click(PointF::new(200., 35.)));
         assert!(p.pending.is_none());
         let _ = tx.send(Some("late".into()));
@@ -991,6 +1089,7 @@ mod pending_tests {
         let (tx, rx) = mpsc::channel();
         let mut p = pending_pref(1, rx);
         p.config.region = "bad\ncontrol".into();
+        draw_pref(&mut p);
         assert!(p.click(PointF::new(200., 30. + 6. * 36. + 5.)));
         assert!(p.pending.is_none());
         let _ = tx.send(Some("late".into()));
@@ -1116,6 +1215,10 @@ mod i18n_layout_tests {
         }
     }
 
+    fn rects_overlap(a: &RectF, b: &RectF) -> bool {
+        a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+    }
+
     #[test]
     fn overlay_status_and_pref_messages_follow_catalog() {
         let zh = Locale::ZhHans.strings();
@@ -1223,6 +1326,14 @@ mod i18n_layout_tests {
             rows.insert(rect.y.to_bits());
         }
         assert!(rows.len() > 1, "narrow bar should wrap into multiple rows");
+
+        let tiny = (40., 300.);
+        let tiny_layout =
+            layout_overlay_bar(&mut te, &items, crop, RectF::new(0., 0., 0., 0.), tiny);
+        for rect in &tiny_layout.rects {
+            assert!(rect.x >= 0. && rect.right() <= tiny.0 + 0.01, "{rect:?}");
+            assert!(rect.width <= (tiny.0 - 2. * BAR_MARGIN).max(0.) + 0.01);
+        }
     }
 
     #[test]
@@ -1352,7 +1463,7 @@ mod i18n_layout_tests {
         config.model = "gpt-4o-mini".into();
         let secret = "super-secret-translation-key";
         for t in [zh, en] {
-            let rows = preference_rows(&config, secret, t);
+            let rows = preference_rows(&mut te, &config, secret, t);
             let hint = preference_hint_text(
                 &config,
                 Some(PrefMessage::Error(TranslateError::Network)),
@@ -1414,5 +1525,133 @@ mod i18n_layout_tests {
         );
         assert!(p.click(layout.rows[7].center()));
         assert!(!p.open);
+    }
+
+    #[test]
+    fn preferences_long_and_multiline_values_keep_actions_inside_viewport() {
+        let mut te = TextEngine::new();
+        let en = Locale::En.strings();
+        let long_url = format!("https://translation.example.com/{}", "a".repeat(600));
+        let mut lines: Vec<String> = (0..30)
+            .map(|i| format!("line {i:02} {}", "b".repeat(40)))
+            .collect();
+        lines.insert(0, format!("你好😀{}", "c".repeat(300)));
+        let long_model = lines.join("\n");
+        let mut p = Preferences {
+            open: true,
+            ..Default::default()
+        };
+        p.config.engine = 2;
+        p.config.region = "eastus".into();
+        p.config.url = long_url.clone();
+        p.config.model = long_model.clone();
+        p.secret = "super-secret-value".into();
+        let mut scene = Scene::new();
+        p.draw(&mut scene, &mut te, 1., true);
+        let layout = p.layout.clone().expect("layout after draw");
+        assert_eq!(layout.rows.len(), 8);
+        for (i, rect) in layout.rows.iter().enumerate() {
+            assert!(
+                rect.height <= LABEL_MIN_HEIGHT + 0.01,
+                "row {i} too tall: {rect:?}"
+            );
+            assert!(rect.bottom() <= 480., "row {i} out of viewport: {rect:?}");
+            assert!(rect.x >= layout.panel.x && rect.right() <= layout.panel.right());
+        }
+        for pair in layout.rows.windows(2) {
+            assert!(!rects_overlap(&pair[0], &pair[1]), "rows overlap: {pair:?}");
+            assert!(pair[0].bottom() <= pair[1].y);
+        }
+        assert!(layout.rows[6].bottom() <= 480.);
+        assert!(layout.rows[7].bottom() <= 480.);
+        assert!(!rects_overlap(&layout.hint, &layout.rows[7]));
+        assert!(layout.hint.y >= layout.rows[7].bottom());
+        assert!(layout.hint.bottom() <= 480.);
+        assert!(layout.hint.bottom() <= 460. + 0.01);
+        assert!(layout.panel.bottom() <= 460. + 0.01);
+        assert_eq!(p.config.url, long_url);
+        assert_eq!(p.config.model, long_model);
+
+        let rows = preference_rows(&mut te, &p.config, &p.secret, en);
+        assert_eq!(rows.len(), 8);
+        for row in &rows {
+            assert!(
+                !row.contains('\n') && !row.contains('\r'),
+                "multiline row: {row:?}"
+            );
+            assert!(
+                te.measure_text(row, LABEL_MIN_FONT, None).0
+                    <= PREF_ROW_WIDTH - LABEL_PAD_X + 0.01,
+                "row too wide: {row:?}"
+            );
+        }
+        assert!(rows[2].contains("Base URL ") && rows[2].ends_with('…'));
+        assert!(rows[3].contains("Model ") && rows[3].ends_with('…'));
+    }
+
+    #[test]
+    fn compare_card_never_overlaps_multirow_bar_or_toolbar() {
+        let mut te = TextEngine::new();
+        let en = Locale::En.strings();
+        let items = [
+            en.tr_show_translation,
+            en.tr_compare,
+            en.tr_copy_source,
+            en.tr_copy_translation,
+            en.tr_lang_zh,
+            en.tr_close,
+        ];
+        let viewport = (320., 400.);
+        let crop = RectF::new(0., 0., 320., 400.);
+        let toolbar = RectF::new(0., 254., 320., 134.);
+        let layout = layout_overlay_bar(&mut te, &items, crop, toolbar, viewport);
+        let rows: BTreeSet<_> = layout.rects.iter().map(|r| r.y.to_bits()).collect();
+        assert!(rows.len() >= 2, "expected multi-row bar: {:?}", layout.rects);
+        let long_text = (0..60)
+            .map(|i| format!("line {i:02} long bilingual comparison text {}", "x".repeat(24)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let card = place_compare_card(&mut te, &long_text, viewport, toolbar, &layout.rects)
+            .expect("compare card fits");
+        for rect in &layout.rects {
+            assert!(
+                !rects_overlap(&card, rect),
+                "card {card:?} overlaps bar {rect:?}"
+            );
+        }
+        assert!(
+            !rects_overlap(&card, &toolbar),
+            "card {card:?} overlaps toolbar {toolbar:?}"
+        );
+        assert!(card.x >= 0. && card.right() <= viewport.0 + 0.01);
+        assert!(card.y >= 0. && card.bottom() <= viewport.1 + 0.01);
+        assert!(card.height <= viewport.1 * 0.45 + 0.01);
+    }
+
+    #[test]
+    fn preferences_click_before_first_draw_does_not_trigger_destructive_row() {
+        let mut te = TextEngine::new();
+        let mut scene = Scene::new();
+        let mut p = Preferences {
+            open: true,
+            ..Default::default()
+        };
+        p.config.engine = 2;
+        p.config.url = "https://test.invalid/v1".into();
+        p.secret = "keep-this-secret".into();
+        assert!(p.layout.is_none());
+        assert!(p.click(PointF::new(200., 190.)));
+        assert_eq!(p.secret, "keep-this-secret");
+        assert_eq!(p.message, None);
+        assert_eq!(p.config.engine, 2);
+        assert_eq!(p.field, 0);
+
+        p.draw(&mut scene, &mut te, 1., true);
+        let layout = p.layout.clone().expect("layout after first draw");
+        assert_eq!(layout.rows.len(), 8);
+        let row4 = layout.rows[4].center();
+        assert!(p.click(row4));
+        assert!(p.secret.is_empty());
+        assert!(p.message.is_some());
     }
 }

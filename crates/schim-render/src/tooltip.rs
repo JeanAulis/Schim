@@ -67,7 +67,15 @@ pub fn toolbar_tooltip(
     surface: ToolbarSurface,
     shortcuts: &ShortcutConfig,
 ) -> Option<String> {
-    let t = i18n::t();
+    toolbar_tooltip_with_strings(kind, surface, shortcuts, i18n::t())
+}
+
+fn toolbar_tooltip_with_strings(
+    kind: ToolbarButtonKind,
+    surface: ToolbarSurface,
+    shortcuts: &ShortcutConfig,
+    t: &Strings,
+) -> Option<String> {
     let with_key = |template: &str, key: &str| i18n::fill(template, &[&key]);
     Some(match kind {
         ToolbarButtonKind::Tool(tool) => tool_name(t, tool).to_owned(),
@@ -126,7 +134,14 @@ pub fn toolbar_tooltip(
 
 /// Label for a button of the Pin hover action bar, with its shortcut.
 pub fn pin_action_tooltip(kind: PinActionKind, shortcuts: &ShortcutConfig) -> String {
-    let t = i18n::t();
+    pin_action_tooltip_with_strings(kind, shortcuts, i18n::t())
+}
+
+fn pin_action_tooltip_with_strings(
+    kind: PinActionKind,
+    shortcuts: &ShortcutConfig,
+    t: &Strings,
+) -> String {
     let (template, key) = match kind {
         PinActionKind::EditToggle => (t.tip_pin_edit, shortcuts.local_edit_pin.display_platform()),
         PinActionKind::OcrToggle => (t.tip_ocr, shortcuts.local_ocr.display_platform()),
@@ -224,7 +239,7 @@ pub(crate) fn draw_tooltip(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use schim_core::i18n::{Locale, set_locale};
+    use schim_core::i18n::Locale;
 
     #[test]
     fn bubble_goes_below_then_above_and_stays_on_screen() {
@@ -279,26 +294,27 @@ mod tests {
         ];
         let surfaces = [ToolbarSurface::Capture, ToolbarSurface::Pin];
 
-        let previous = i18n::locale();
-        let mut per_locale = Vec::new();
-        for locale in Locale::ALL {
-            set_locale(locale);
-            let mut labels = Vec::new();
-            for kind in kinds {
-                for surface in surfaces {
-                    let label = toolbar_tooltip(kind, surface, &shortcuts)
-                        .unwrap_or_else(|| panic!("no label for {kind:?}"));
-                    assert!(!label.contains("{}"), "unfilled placeholder in {label:?}");
-                    labels.push(label);
+        let per_locale: Vec<Vec<String>> = Locale::ALL
+            .into_iter()
+            .map(|locale| {
+                let t = locale.strings();
+                let mut labels = Vec::new();
+                for kind in kinds {
+                    for surface in surfaces {
+                        let label = toolbar_tooltip_with_strings(kind, surface, &shortcuts, t)
+                            .unwrap_or_else(|| panic!("no label for {kind:?}"));
+                        assert!(!label.contains("{}"), "unfilled placeholder in {label:?}");
+                        labels.push(label);
+                    }
                 }
-            }
-            labels.push(pin_action_tooltip(
-                PinActionKind::PassthroughToggle,
-                &shortcuts,
-            ));
-            per_locale.push(labels);
-        }
-        set_locale(previous);
+                labels.push(pin_action_tooltip_with_strings(
+                    PinActionKind::PassthroughToggle,
+                    &shortcuts,
+                    t,
+                ));
+                labels
+            })
+            .collect();
 
         let [zh, en] = &per_locale[..] else {
             unreachable!()
@@ -316,10 +332,11 @@ mod tests {
         assert!(en.contains(&copy_finish.to_owned()), "{en:?}");
         assert!(en.contains(&"Done Editing  E".to_owned()), "{en:?}");
         assert!(
-            toolbar_tooltip(
+            toolbar_tooltip_with_strings(
                 ToolbarButtonKind::ColorSwatch(ColorRgba::new(1, 2, 3, 255)),
                 ToolbarSurface::Pin,
-                &shortcuts
+                &shortcuts,
+                Locale::En.strings()
             )
             .is_none()
         );
@@ -332,11 +349,15 @@ mod tests {
                 "Cmd+Shift+S".parse().unwrap(),
             )
             .unwrap();
-        set_locale(Locale::En);
         assert_eq!(
-            toolbar_tooltip(ToolbarButtonKind::SaveAs, ToolbarSurface::Capture, &custom).as_deref(),
+            toolbar_tooltip_with_strings(
+                ToolbarButtonKind::SaveAs,
+                ToolbarSurface::Capture,
+                &custom,
+                Locale::En.strings()
+            )
+            .as_deref(),
             Some("Save As…")
         );
-        set_locale(previous);
     }
 }
