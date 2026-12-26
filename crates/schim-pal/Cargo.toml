@@ -3,6 +3,7 @@ name = "schim-pal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+links = "schim_native"
 
 [dependencies]
 schim-core.workspace = true
@@ -11,6 +12,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+serde_json = "1"
 png.workspace = true
 schim-gif.workspace = true
 objc2.workspace = true

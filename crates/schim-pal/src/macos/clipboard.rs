@@ -56,6 +56,13 @@ impl ClipboardProvider for MacClipboard {
         Some(NSPasteboard::generalPasteboard().changeCount())
     }
 
+    fn read_text(&self) -> Option<String> {
+        objc2::rc::autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            unsafe { pb.stringForType(NSPasteboardTypeString) }.map(|s| s.to_string())
+        })
+    }
+
     fn copy_text(&self, text: &str) -> Result<(), PalError> {
         let pb = NSPasteboard::generalPasteboard();
         pb.clearContents();

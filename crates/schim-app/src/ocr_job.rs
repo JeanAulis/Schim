@@ -75,7 +75,10 @@ impl OcrRequest {
         };
         let result = provider.recognize(&self.frame, &hints);
         #[cfg(windows)]
-        let missing_language = matches!(&result,Err(schim_pal::PalError::OcrFailed(reason)) if reason==schim_pal::windows::MISSING_PACK);
+        let missing_language = result
+            .as_ref()
+            .err()
+            .is_some_and(schim_pal::platform::is_missing_ocr_pack);
         let result = result
             .map(|mut doc| {
                 doc.translate(self.offset.x, self.offset.y);

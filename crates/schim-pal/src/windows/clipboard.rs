@@ -91,10 +91,7 @@ impl WindowsClipboard {
                 return None;
             }
             let words = std::slice::from_raw_parts(ptr, len);
-            let result = words
-                .iter()
-                .position(|&x| x == 0)
-                .and_then(|end| String::from_utf16(&words[..end]).ok());
+            let result = decode_unicode_text(words);
             GlobalUnlock(handle);
             result
         }
@@ -110,6 +107,10 @@ impl ClipboardProvider for WindowsClipboard {
         let count =
             unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
         (count != 0).then_some(count as isize)
+    }
+
+    fn read_text(&self) -> Option<String> {
+        Self::read_unicode_text()
     }
 
     fn copy_file_url(&self, path: &std::path::Path) -> Result<(), PalError> {
@@ -205,5 +206,39 @@ impl ClipboardProvider for WindowsClipboard {
                 *out = [src[2], src[1], src[0], src[3]];
             }
         })
+    }
+}
+
+/// Decodes a CF_UNICODETEXT buffer, rejecting empty, oversized, unterminated or invalid UTF-16.
+fn decode_unicode_text(words: &[u16]) -> Option<String> {
+    if words.is_empty() || words.len() > 65536 {
+        return None;
+    }
+    words
+        .iter()
+        .position(|&x| x == 0)
+        .and_then(|end| String::from_utf16(&words[..end]).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_boundaries_and_invalid_input() {
+        assert_eq!(decode_unicode_text(&[]), None);
+        assert_eq!(decode_unicode_text(&[b'A' as u16, b'B' as u16]), None);
+        assert_eq!(decode_unicode_text(&[0]), Some(String::new()));
+        assert_eq!(decode_unicode_text(&[0xD800, 0]), None);
+
+        let mut text = "你好😀".encode_utf16().collect::<Vec<_>>();
+        text.push(0);
+        assert_eq!(decode_unicode_text(&text).as_deref(), Some("你好😀"));
+
+        let mut max = vec![b'A' as u16; 65536];
+        max[65535] = 0;
+        assert_eq!(decode_unicode_text(&max).unwrap().len(), 65535);
+        let too_long = vec![b'A' as u16; 65537];
+        assert_eq!(decode_unicode_text(&too_long), None);
     }
 }

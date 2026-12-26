@@ -9,6 +9,20 @@ use crate::{
     ClipboardProvider, MediaRecorder, OcrProvider, PalError, RegionCapturer, ScreenCapturer,
 };
 
+pub use crate::network;
+
+/// Failure modes of the macOS system offline translation bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalTranslationError {
+    Unavailable,
+    Language,
+    Pack,
+    Failed,
+    BadResponse,
+    Cancelled,
+    Timeout,
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     pub use crate::macos::{
@@ -204,6 +218,109 @@ pub fn default_clipboard() -> Box<dyn ClipboardProvider> {
     Box::new(PlatformClipboard::new())
 }
 
+/// Runs the OS-native offline translation provider, if this target has one enabled.
+pub fn translate_local(
+    rows: &[String],
+    target: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<String>, LocalTranslationError> {
+    #[cfg(all(target_os = "macos", apple_translate))]
+    {
+        crate::macos::translation::translate_local(rows, target, cancel)
+    }
+    #[cfg(not(all(target_os = "macos", apple_translate)))]
+    {
+        let _ = (rows, target, cancel);
+        Err(LocalTranslationError::Unavailable)
+    }
+}
+
+fn translation_curl_for(
+    policy: &schim_core::network::NetworkProxy,
+) -> Result<std::process::Command, PalError> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new(
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
+                .join("System32")
+                .join("curl.exe"),
+        );
+        cmd.creation_flags(0x08000000);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = std::process::Command::new("/usr/bin/curl");
+    crate::network::configure_curl(&mut cmd, policy)?;
+    if policy.mode != schim_core::network::ProxyMode::Direct {
+        cmd.args(["--noproxy", "localhost,127.0.0.1,::1"]);
+    }
+    Ok(cmd)
+}
+
+/// Builds a hidden `curl` command using the shared proxy policy for translation requests.
+pub fn translation_curl() -> Result<std::process::Command, PalError> {
+    translation_curl_for(&crate::network::proxy())
+}
+
+/// Asks Windows to show its OCR language-pack guidance; other targets have no such prompt.
+pub fn prompt_ocr_language() -> Result<(), PalError> {
+    #[cfg(windows)]
+    {
+        crate::windows::prompt_ocr_language()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
+    }
+}
+
+/// Verifies a downloaded Windows payload's SHA-256 and removes it on mismatch.
+pub fn verify_download(path: &std::path::Path, expected: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        crate::windows::verify_download(path, expected)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, expected);
+        Err("download verification is only implemented on Windows".into())
+    }
+}
+
+/// Stages a verified Windows executable into its target path.
+pub fn stage_executable(
+    src: &std::path::Path,
+    target: &std::path::Path,
+    hash: &str,
+) -> Result<(), PalError> {
+    #[cfg(windows)]
+    {
+        crate::windows::update::stage_executable(src, target, hash)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (src, target, hash);
+        Err(PalError::UnsupportedPlatform)
+    }
+}
+
+/// Whether `error` reports the Windows missing OCR language-pack condition.
+pub fn is_missing_ocr_pack(error: &PalError) -> bool {
+    #[cfg(windows)]
+    {
+        match error {
+            PalError::OcrFailed(reason) => reason.as_str() == crate::windows::MISSING_PACK,
+            _ => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = error;
+        false
+    }
+}
+
 pub fn default_ocr() -> Box<dyn OcrProvider> {
     Box::new(PlatformOcr::new())
 }
@@ -382,3 +499,64 @@ pub fn shift_pressed() -> Option<bool> {
 
 #[cfg(windows)]
 pub use crate::windows::{capture_pan, watch_pan};
+
+#[cfg(test)]
+mod platform_isolation_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_ocr_pack_recognizes_windows_pack_error_only() {
+        assert!(is_missing_ocr_pack(&PalError::OcrFailed(
+            crate::windows::MISSING_PACK.into()
+        )));
+        assert!(!is_missing_ocr_pack(&PalError::OcrFailed("other".into())));
+        assert!(!is_missing_ocr_pack(&PalError::ClipboardFailed("x".into())));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn missing_ocr_pack_is_false_off_windows() {
+        assert!(!is_missing_ocr_pack(&PalError::OcrFailed(
+            "No Windows OCR language pack installed".into()
+        )));
+        assert!(!is_missing_ocr_pack(&PalError::UnsupportedPlatform));
+    }
+
+    #[cfg(not(all(target_os = "macos", apple_translate)))]
+    #[test]
+    fn translate_local_is_unavailable_without_apple_translate() {
+        let rows = vec!["你好".to_string()];
+        assert_eq!(
+            translate_local(&rows, "en", &std::sync::atomic::AtomicBool::new(false)),
+            Err(LocalTranslationError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn translation_curl_keeps_q_first_and_loopback_exemption() {
+        use schim_core::network::{NetworkProxy, ProxyMode};
+        let mut direct = NetworkProxy::custom("http://127.0.0.1:8080").unwrap();
+        direct.mode = ProxyMode::Direct;
+        let cmd = translation_curl_for(&direct).unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.join(" ").as_str(), "-q --noproxy *");
+
+        let custom = NetworkProxy::custom("http://127.0.0.1:8080").unwrap();
+        let cmd = translation_curl_for(&custom).unwrap();
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[0].as_str(), "-q");
+        assert_eq!(args[1].as_str(), "--proxy");
+        assert_eq!(args[2].as_str(), custom.address());
+        assert_eq!(args[3].as_str(), "--noproxy");
+        assert_eq!(args[4].as_str(), "");
+        assert_eq!(args[5].as_str(), "--noproxy");
+        assert_eq!(args[6].as_str(), "localhost,127.0.0.1,::1");
+    }
+}

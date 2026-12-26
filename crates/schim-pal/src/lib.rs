@@ -134,6 +134,8 @@ pub trait ClipboardProvider: Send + Sync {
     fn change_count(&self) -> Option<isize> {
         None
     }
+    /// Reads the clipboard's plain-text contents, if any.
+    fn read_text(&self) -> Option<String>;
     fn copy_text(&self, text: &str) -> Result<(), PalError>;
     fn copy_file_url(&self, path: &Path) -> Result<(), PalError>;
     fn copy_png_bytes(&self, png_bytes: &[u8]) -> Result<(), PalError>;

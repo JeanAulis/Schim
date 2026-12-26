@@ -67,6 +67,10 @@ impl RegionCapturer for StubRegionCapturer {
 }
 
 impl ClipboardProvider for StubPlatform {
+    fn read_text(&self) -> Option<String> {
+        None
+    }
+
     fn copy_text(&self, _text: &str) -> Result<(), PalError> {
         Err(PalError::UnsupportedPlatform)
     }
@@ -304,4 +308,14 @@ impl RecordingFrame {
     }
     pub fn set_paused(&self, _: bool) {}
     pub fn refresh(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_clipboard_read_text_returns_none() {
+        assert_eq!(StubPlatform::new().read_text(), None);
+    }
 }

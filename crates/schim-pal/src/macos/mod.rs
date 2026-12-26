@@ -9,6 +9,7 @@ pub mod ocr;
 pub mod permissions;
 pub mod recorder;
 pub mod tray;
+pub mod translation;
 pub mod updater;
 pub mod window;
 
