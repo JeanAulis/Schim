@@ -153,10 +153,10 @@ Schim/
 
 ### 4.2 非破坏性文档模型（`SchimDocument`）—— 截图编辑 & 贴图编辑
 截屏编辑态与贴图窗口共享一致的 `SchimDocument` 内存文档模型：
-- `BaseFrameStore` 保存当前底图：活跃态为 `Active(Arc<RgbaFrame>)` 内存帧（非 GPU 纹理），静置时切换为 `QOI + LZ4` 压缩态，GPU 纹理由 `schim-render` 按需上传；
+- `BaseFrameStore` 保存当前底图：活跃态为 `Active(Arc<RgbaFrame>)` CPU 内存帧，静置时仅将 CPU 端 `RgbaFrame` 替换为 `QOI + LZ4` 压缩字节以释放系统内存，GPU 渲染层保持保留；
 - `crop_rect` 保存裁剪框；`AnnotationNode` 保留矩形/椭圆/箭头/画笔/荧光笔/序号/马赛克/模糊/文字等图元的控制点与属性；
 - `HistoryStack` 维护无限撤销/重做，`ocr_cache` 缓存识别结果。
-- 贴图静置 `QOI + LZ4` 压缩释放内存，再编辑时解压并由 `schim-render` 重新上传 GPU 纹理；文字在贴图缩放时仍由 `vello` 按矢量重绘保持锐利。
+- 贴图静置压缩仅替换 CPU 端帧数据、释放系统内存，重新进入编辑时仅在 CPU 端按需解压，无需重新上传 GPU 纹理；GPU 渲染层（含滤镜）保持保留。文字在贴图缩放时仍由 `vello` 按矢量重绘保持锐利。
 
 ### 4.3 快速复制与离屏高清合成导出
 - 绕过窗口缩放状态，`schim-render` 在 `crop_rect` 原始物理分辨率创建离屏目标，依次采样底图、执行 WGSL 滤镜、以 `vello` 叠加矢量标注，再回读 RGBA 编码 PNG/QOI 写入系统剪贴板（`NSPasteboard` / Win32 `CF_DIBV5`、`CF_UNICODETEXT`、`CF_HDROP`）。
@@ -191,7 +191,7 @@ Schim/
 | 风险点 | 具体表现与成因 | 工程应对策略 |
 | :--- | :--- | :--- |
 | **全屏遮罩层级与 IME 焦点冲突** | macOS 全屏 App 上非激活面板默认无法接收键盘与中文输入；Windows 无边框窗输入法表现不同 | macOS 仅在激活文字工具时临时成为 Key Window 并挂载 `NSTextView`；Windows 使用原生 Unicode EDIT 子窗口；退出编辑立即恢复画布渲染 |
-| **多 4K/5K 显示器瞬时显存峰值** | 多屏高分辨率全屏快照与多贴图长期驻留积累显存 | 会话结束销毁未选中的整屏纹理；贴图静置 `>3s` 自动 `QOI + LZ4` 压缩释放显存 |
+| **多 4K/5K 显示器瞬时显存峰值** | 多屏高分辨率全屏快照同时驻留带来瞬时 GPU 纹理峰值 | 会话结束销毁未选中的整屏纹理；贴图静置自动用 `QOI + LZ4` 压缩替换 CPU 端帧以释放系统内存（GPU 渲染层保持保留） |
 | **系统权限与平台差异** | macOS 严格管控屏幕录制/辅助功能/麦克风；Windows 无同款授权面板但存在 OCR 语言包与受保护内容差异 | macOS 启动/首次触发时检查权限并引导系统设置；Windows 缺 OCR 语言包时引导语言设置；双端 CI 与白名单门禁防平台调用越界 |
 | **Windows 无签名分发风险** | 未签名安装包可能触发 SmartScreen，自动覆盖更新存在替换/回滚风险 | 无签名阶段仅手动下载 + `SHA256SUMS.txt` 校验指引，禁止应用内自动覆盖；保留 PAL 签名/替换/回滚与 `VERIFY` 校验，待代码签名后规划自动升级 |
 | **翻译与更新跨层/语言冻结回归** | 后台线程提前格式化错误会冻结语言；多线程并发访问 `NSPasteboard` 会崩溃；Windows 旧裸 `.exe` 误走自动安装 | 类型化错误枚举 + 渲染时查 i18n；`NSPasteboard` 进程内互斥锁与 autoreleasepool；共用 `can_auto_install` 与精确资产匹配；静态门禁防止新增硬编码中文与平台越界 |

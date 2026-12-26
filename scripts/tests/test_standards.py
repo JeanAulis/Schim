@@ -228,6 +228,33 @@ class PlatformIsolationTests(unittest.TestCase):
             self.assertIn("winit_group.rs:1", joined)
             self.assertIn("winit_platform", joined)
 
+    def test_use_tree_leaf_counts_and_multiline_use_masking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_rel = "crates/schim-app/src/main.rs"
+            multiline = (
+                "use {\n"
+                "    std::os::windows::fs::OpenOptionsExt,\n"
+                "    std::path::Path,\n"
+                "};\n"
+            )
+            write_files(root, {main_rel: multiline})
+            self.assertEqual(
+                cs.check_platform_isolation(root, [main_rel]), []
+            )
+
+            grouped_rel = "crates/schim-app/src/two.rs"
+            grouped = (
+                "use std::{os::windows::fs::OpenOptionsExt, "
+                "os::windows::io::AsRawHandle};\n"
+            )
+            write_files(root, {grouped_rel: grouped})
+            errors = cs.check_platform_isolation(root, [grouped_rel])
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(
+                any("std_os" in e and "found=2" in e for e in errors)
+            )
+
     def test_symlink_and_traversal_paths_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
             root = Path(tmp)
@@ -343,13 +370,25 @@ class HardcodedChineseTests(unittest.TestCase):
             self.assertIn("生产中文", errors[0])
             self.assertNotIn("测试中文", "\n".join(errors))
 
-    def test_external_cfg_test_module_file_is_skipped(self):
+    def test_external_cfg_test_root_module_extra_rs_skipped(self):
         parent = "crates/schim-app/src/lib.rs"
         extra = "crates/schim-app/src/extra.rs"
-        extra_mod = "crates/schim-app/src/extra/mod.rs"
         files = {
             parent: "#[cfg(test)]\nmod extra;\n",
             extra: 'const EXTRA: &str = "外部测试中文";\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(root, files)
+            self.assertEqual(
+                cs.scan_production_chinese(root, list(files)), []
+            )
+
+    def test_external_cfg_test_root_module_extra_mod_skipped(self):
+        parent = "crates/schim-app/src/lib.rs"
+        extra_mod = "crates/schim-app/src/extra/mod.rs"
+        files = {
+            parent: "#[cfg(test)]\nmod extra;\n",
             extra_mod: 'const EXTRA_MOD: &str = "外部模块测试中文";\n',
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -358,6 +397,23 @@ class HardcodedChineseTests(unittest.TestCase):
             self.assertEqual(
                 cs.scan_production_chinese(root, list(files)), []
             )
+
+    def test_external_cfg_test_non_root_module_only_skips_child_dir(self):
+        parent = "crates/schim-app/src/foo.rs"
+        child = "crates/schim-app/src/foo/update.rs"
+        sibling = "crates/schim-app/src/update.rs"
+        files = {
+            parent: "#[cfg(test)]\nmod update;\n",
+            child: 'const CHILD: &str = "子模块测试中文";\n',
+            sibling: 'const SIBLING: &str = "兄弟模块中文";\n',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_files(root, files)
+            errors = cs.scan_production_chinese(root, list(files))
+            self.assertEqual(len(errors), 1)
+            self.assertIn(sibling, errors[0])
+            self.assertIn("兄弟模块中文", errors[0])
 
     def test_c_raw_and_c_strings_are_detected(self):
         rel = "crates/schim-app/src/cstrings.rs"
@@ -464,6 +520,34 @@ class ReleaseNotesTests(unittest.TestCase):
         )
         errors = cs.validate_release_notes_text(fenced)
         self.assertTrue(any("inside code fence" in e for e in errors))
+
+    def test_fenced_and_multiline_comment_heading_variants_rejected(self):
+        fenced_lower = (
+            "## 中文\n\n中文正文。\n\n```md\n## english\n```\n\n"
+            "## English\n\nEnglish body.\n"
+        )
+        errors = cs.validate_release_notes_text(fenced_lower)
+        self.assertTrue(any("inside code fence" in e for e in errors))
+
+        fenced_other = (
+            "## 中文\n\n中文正文。\n\n```md\n## Other\n```\n\n"
+            "## English\n\nEnglish body.\n"
+        )
+        errors = cs.validate_release_notes_text(fenced_other)
+        self.assertTrue(any("inside code fence" in e for e in errors))
+
+        comment_heading = (
+            "## 中文\n\n中文正文。\n\n<!--\n## 中文\n-->\n\n"
+            "## English\n\nEnglish body.\n"
+        )
+        errors = cs.validate_release_notes_text(comment_heading)
+        self.assertTrue(any("inside HTML comment" in e for e in errors))
+
+        top_case_variant = (
+            "## 中文\n\n中文正文。\n\n## english\n\nEnglish body.\n"
+        )
+        errors = cs.validate_release_notes_text(top_case_variant)
+        self.assertTrue(any("unexpected level-2 heading" in e for e in errors))
 
     def test_single_quote_toml_with_comments_and_symlink_notes_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -642,6 +726,67 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         errors = cs.check_release_workflow_text(bypass)
         self.assertTrue(any("--notes-file" in e for e in errors))
+
+    def test_fake_gh_continue_on_error_and_single_quote_notes_rejected(self):
+        fake_gh = VALID_WORKFLOW.replace(
+            'gh release create "$GITHUB_REF_NAME"',
+            'echo gh release create "$GITHUB_REF_NAME"',
+        )
+        self.assertTrue(
+            any(
+                "gh release create" in e
+                for e in cs.check_release_workflow_text(fake_gh)
+            )
+        )
+        coe_true = VALID_WORKFLOW.replace(
+            "        run: bash scripts/check-standards.sh --notes-only",
+            "        continue-on-error: true\n"
+            "        run: bash scripts/check-standards.sh --notes-only",
+        )
+        self.assertTrue(
+            any(
+                "continue-on-error" in e
+                for e in cs.check_release_workflow_text(coe_true)
+            )
+        )
+        coe_expr = VALID_WORKFLOW.replace(
+            "        run: bash scripts/check-standards.sh --notes-only",
+            "        continue-on-error: ${{ true }}\n"
+            "        run: bash scripts/check-standards.sh --notes-only",
+        )
+        self.assertTrue(
+            any(
+                "continue-on-error" in e
+                for e in cs.check_release_workflow_text(coe_expr)
+            )
+        )
+        single_sep = VALID_WORKFLOW.replace(
+            '--verify-tag --notes-file "docs/releases/$GITHUB_REF_NAME.md"',
+            "--verify-tag --notes-file 'docs/releases/$GITHUB_REF_NAME.md'",
+        )
+        self.assertTrue(
+            any(
+                "--notes-file" in e
+                for e in cs.check_release_workflow_text(single_sep)
+            )
+        )
+        single_eq = VALID_WORKFLOW.replace(
+            '--verify-tag --notes-file "docs/releases/$GITHUB_REF_NAME.md"',
+            "--verify-tag --notes-file='docs/releases/$GITHUB_REF_NAME.md'",
+        )
+        self.assertTrue(
+            any(
+                "--notes-file" in e
+                for e in cs.check_release_workflow_text(single_eq)
+            )
+        )
+
+    def test_gh_command_with_env_and_exec_is_accepted(self):
+        env_exec = VALID_WORKFLOW.replace(
+            'gh release create "$GITHUB_REF_NAME"',
+            'GH_TOKEN=x exec gh release create "$GITHUB_REF_NAME"',
+        )
+        self.assertEqual(cs.check_release_workflow_text(env_exec), [])
 
     def test_missing_publish_job_fails(self):
         errors = cs.check_release_workflow_text("name: Release\njobs:\n  build:\n")

@@ -57,9 +57,9 @@ PLATFORM_RULES = [
 PLATFORM_WHITELIST = {
     ("crates/schim-app/src/large_alloc.rs", "libc"): 12,
     ("crates/schim-app/src/ocr_worker.rs", "libc"): 9,
-    ("crates/schim-app/src/ocr_worker.rs", "std_os"): 1,
+    ("crates/schim-app/src/ocr_worker.rs", "std_os"): 3,
     ("crates/schim-app/src/main.rs", "std_os"): 1,
-    ("crates/schim-app/src/main.rs", "winit_platform"): 2,
+    ("crates/schim-app/src/main.rs", "winit_platform"): 3,
     ("crates/schim-app/src/main.rs", "build_platform_hook"): 1,
     ("crates/schim-app/src/scroll_pin.rs", "winit_platform"): 1,
     ("crates/schim-app/build.rs", "build_platform_hook"): 6,
@@ -170,9 +170,16 @@ def check_platform_isolation(root: Path, tracked_files) -> list[str]:
         except (OSError, UnicodeDecodeError) as exc:
             errors.append(f"{rel}:1: could not read source: {exc}")
             continue
-        tokens, masked = tokenize_rust(text, mask_comments=True)
+        tokens, comment_masked = tokenize_rust(text, mask_comments=True)
+        use_entries, use_ranges = _collect_use_info(tokens)
+        masked_chars = list(comment_masked)
+        for start, end in use_ranges:
+            for k in range(max(0, start), min(len(masked_chars), end)):
+                if masked_chars[k] not in ("\n", "\r"):
+                    masked_chars[k] = " "
+        masked = "".join(masked_chars)
         use_hits = []
-        for use_path, use_line in _collect_use_paths(tokens):
+        for use_path, use_line in use_entries:
             rule_id = _use_path_rule(use_path)
             if rule_id is not None:
                 use_hits.append((rule_id, use_line, use_path))
@@ -182,11 +189,9 @@ def check_platform_isolation(root: Path, tracked_files) -> list[str]:
                 line = masked.count("\n", 0, match.start()) + 1
                 raw_entries.append((line, match.group(0)))
             entries = list(raw_entries)
-            seen_lines = {line for line, _ in raw_entries}
             for hit_rule, use_line, use_path in use_hits:
-                if hit_rule != rule_id or use_line in seen_lines:
+                if hit_rule != rule_id:
                     continue
-                seen_lines.add(use_line)
                 entries.append((use_line, "use tree " + "::".join(use_path)))
             if not entries:
                 continue
@@ -203,13 +208,23 @@ def check_platform_isolation(root: Path, tracked_files) -> list[str]:
 
 
 class Token:
-    __slots__ = ("kind", "text", "line", "value")
+    __slots__ = ("kind", "text", "line", "value", "start", "end")
 
-    def __init__(self, kind: str, text: str, line: int, value=None):
+    def __init__(
+        self,
+        kind: str,
+        text: str,
+        line: int,
+        value=None,
+        start=None,
+        end=None,
+    ):
         self.kind = kind
         self.text = text
         self.line = line
         self.value = value
+        self.start = start
+        self.end = end
 
 
 def tokenize_rust(src: str, mask_comments: bool = False):
@@ -278,6 +293,7 @@ def tokenize_rust(src: str, mask_comments: bool = False):
         ):
             raw_prefix = 2
         if raw_prefix:
+            token_start = i
             j = i + raw_prefix
             hashes = 0
             while j < n and src[j] == "#":
@@ -302,6 +318,8 @@ def tokenize_rust(src: str, mask_comments: bool = False):
                         src[content_start:content_end],
                         start_line,
                         content,
+                        token_start,
+                        i,
                     )
                 )
                 continue
@@ -312,6 +330,7 @@ def tokenize_rust(src: str, mask_comments: bool = False):
         elif c in ("b", "c") and i + 1 < n and src[i + 1] == '"':
             str_start = i + 1
         if str_start is not None:
+            token_start = i
             start_line = line
             j = str_start + 1
             chars: list[str] = []
@@ -362,7 +381,14 @@ def tokenize_rust(src: str, mask_comments: bool = False):
                 chars.append(ch)
                 j += 1
             tokens.append(
-                Token("string", src[str_start:j], start_line, "".join(chars))
+                Token(
+                    "string",
+                    src[str_start:j],
+                    start_line,
+                    "".join(chars),
+                    token_start,
+                    j,
+                )
             )
             i = j
             continue
@@ -396,7 +422,9 @@ def tokenize_rust(src: str, mask_comments: bool = False):
                 j += 2
             while j < n and (src[j].isalnum() or src[j] == "_"):
                 j += 1
-            tokens.append(Token("ident", src[start:j], line, src[start:j]))
+            tokens.append(
+                Token("ident", src[start:j], line, src[start:j], start, j)
+            )
             i = j
             continue
 
@@ -404,11 +432,11 @@ def tokenize_rust(src: str, mask_comments: bool = False):
             j = i
             while j < n and (src[j].isalnum() or src[j] in "._"):
                 j += 1
-            tokens.append(Token("number", src[i:j], line))
+            tokens.append(Token("number", src[i:j], line, None, i, j))
             i = j
             continue
 
-        tokens.append(Token("punct", c, line, c))
+        tokens.append(Token("punct", c, line, c, i, i + 1))
         i += 1
     if masked is not None:
         return tokens, "".join(masked)
@@ -441,6 +469,7 @@ def _parse_use_tree(tokens: list[Token], i: int, prefix: list[str]):
     paths = []
     n = len(tokens)
     segments = list(prefix)
+    last_line = tokens[i].line if i < n else 1
     if i < n and tokens[i].kind == "punct" and tokens[i].text == "{":
         return _parse_use_group(tokens, i, segments)
     if (
@@ -462,6 +491,7 @@ def _parse_use_tree(tokens: list[Token], i: int, prefix: list[str]):
                 return paths, i
             if tok.text == "*":
                 segments.append("*")
+                last_line = tok.line
                 i += 1
                 continue
             if tok.text == ":" and i + 1 < n and tokens[i + 1].text == ":":
@@ -479,14 +509,16 @@ def _parse_use_tree(tokens: list[Token], i: int, prefix: list[str]):
                 i += 1
             break
         segments.append(tok.text)
+        last_line = tok.line
         i += 1
     if segments:
-        paths.append(tuple(segments))
+        paths.append((tuple(segments), last_line))
     return paths, i
 
 
-def _collect_use_paths(tokens: list[Token]):
-    paths = []
+def _collect_use_info(tokens: list[Token]):
+    entries = []
+    ranges = []
     i = 0
     n = len(tokens)
     while i < n:
@@ -497,17 +529,35 @@ def _collect_use_paths(tokens: list[Token]):
                 i = attr[0]
                 continue
         if tok.kind == "ident" and tok.text == "use":
-            use_line = tok.line
             found, end = _parse_use_tree(tokens, i + 1, [])
-            for path in found:
-                paths.append((path, use_line))
-            i = max(end, i + 1)
+            entries.extend(found)
+            semi_idx = end
+            while semi_idx < n and not (
+                tokens[semi_idx].kind == "punct"
+                and tokens[semi_idx].text == ";"
+            ):
+                if tokens[semi_idx].kind == "punct" and tokens[semi_idx].text == "#":
+                    break
+                semi_idx += 1
+            if (
+                semi_idx < n
+                and tokens[semi_idx].kind == "punct"
+                and tokens[semi_idx].text == ";"
+                and tok.start is not None
+                and tokens[semi_idx].end is not None
+            ):
+                ranges.append((tok.start, tokens[semi_idx].end))
+                i = semi_idx + 1
+            else:
+                i = max(end, i + 1)
             continue
         i += 1
-    return paths
+    return entries, ranges
 
 
 def _use_path_rule(path):
+    if path and path[0] == "libc":
+        return "libc"
     if len(path) >= 2:
         if path[0] == "schim_pal" and path[1] in ("macos", "windows"):
             return "pal_native_import"
@@ -671,8 +721,15 @@ def _external_test_module_paths(tokens: list[Token], rel: str) -> set[str]:
     paths = set()
     n = len(tokens)
     i = 0
-    parent = Path(rel).parent.as_posix()
-    prefix = "" if parent == "." else parent + "/"
+    rel_path = Path(rel)
+    parent = rel_path.parent.as_posix()
+    if rel_path.name in ("lib.rs", "main.rs", "mod.rs"):
+        module_dir = parent
+    else:
+        module_dir = (
+            f"{parent}/{rel_path.stem}" if parent != "." else rel_path.stem
+        )
+    prefix = "" if module_dir == "." else module_dir + "/"
     while i < n:
         tok = tokens[i]
         if tok.kind == "punct" and tok.text == "#":
@@ -836,6 +893,24 @@ def strip_html_comments(text: str) -> str:
     return "".join(out)
 
 
+def _update_html_comment_state(line: str, in_comment: bool) -> bool:
+    i = 0
+    while i < len(line):
+        if in_comment:
+            end = line.find("-->", i)
+            if end == -1:
+                return True
+            in_comment = False
+            i = end + 3
+        else:
+            start = line.find("<!--", i)
+            if start == -1:
+                return False
+            in_comment = True
+            i = start + 4
+    return in_comment
+
+
 def validate_release_notes_text(text: str) -> list[str]:
     errors: list[str] = []
     if re.search(r"(?i)\bchore\s*:\s*bump\b", text):
@@ -849,40 +924,53 @@ def validate_release_notes_text(text: str) -> list[str]:
     current = None
     in_fence = False
     fence_char = None
+    in_comment = False
     for idx, raw in enumerate(raw_lines):
         clean = cleaned_lines[idx] if idx < len(cleaned_lines) else ""
         raw_stripped = raw.strip()
         clean_stripped = clean.strip()
+        was_in_comment = in_comment
         if in_fence:
-            if raw_stripped in ("## 中文", "## English"):
+            if raw_stripped.startswith("## "):
                 errors.append(
-                    f"heading {raw_stripped} inside code fence would preempt "
-                    "update.rs line-based parser"
+                    f"level-2 heading {raw_stripped!r} inside code fence "
+                    "would preempt update.rs line-based parser"
                 )
             if fence_char and re.match(
-                rf"^\s*{re.escape(fence_char)}{{3,}}\s*$", clean
+                rf"^\s*{re.escape(fence_char)}{{3,}}\s*$", raw
             ):
                 in_fence = False
                 fence_char = None
             continue
-        fence = re.match(r"^\s*(`{3,}|~{3,})", clean)
-        if fence:
+        fence = re.match(r"^\s*(`{3,}|~{3,})", raw)
+        if fence and not was_in_comment:
             in_fence = True
             fence_char = fence.group(1)[0]
             continue
-        if raw_stripped == "## 中文":
-            heading_count["zh"] += 1
-            current = "zh"
-            continue
-        if raw_stripped == "## English":
-            heading_count["en"] += 1
-            current = "en"
-            continue
         if raw_stripped.startswith("## "):
-            current = None
+            if was_in_comment:
+                errors.append(
+                    f"level-2 heading {raw_stripped!r} inside HTML comment "
+                    "would preempt update.rs line-based parser"
+                )
+                current = None
+            elif raw_stripped == "## 中文":
+                heading_count["zh"] += 1
+                current = "zh"
+            elif raw_stripped == "## English":
+                heading_count["en"] += 1
+                current = "en"
+            else:
+                errors.append(
+                    f"unexpected level-2 heading {raw_stripped!r}; "
+                    "only exact '## 中文' and '## English' are allowed"
+                )
+                current = None
+            in_comment = _update_html_comment_state(raw, in_comment)
             continue
         if current is not None and clean_stripped:
             sections[current].append(clean_stripped)
+        in_comment = _update_html_comment_state(raw, in_comment)
 
     for key, label in (("zh", "## 中文"), ("en", "## English")):
         count = heading_count[key]
@@ -1037,6 +1125,16 @@ def _step_if_value(step):
     return None
 
 
+def _step_continue_on_error(step):
+    for _, line in step["lines"]:
+        match = re.match(
+            r"^\s*(?:-\s*)?continue-on-error:\s*(.*)$", line
+        )
+        if match:
+            return match.group(1).strip()
+    return None
+
+
 def _step_shell_lines(step):
     result = []
     lines = step["lines"]
@@ -1087,7 +1185,7 @@ def _collect_publish_commands(region):
             if not buffer:
                 start_idx = region_idx
             if stripped.endswith("\\"):
-                buffer += stripped[:-1].rstrip() + " "
+                buffer += stripped[:-1]
                 continue
             buffer += stripped
             commands.append((start_idx, buffer))
@@ -1109,6 +1207,54 @@ def _is_validation_command(command: str) -> bool:
     return len(tokens) == 2 and tokens[0] in scripts and tokens[1] == "--notes-only"
 
 
+def _raw_shell_words(command: str):
+    words = []
+    buf = []
+    quote = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote:
+            buf.append(ch)
+            if quote == '"' and ch == "\\" and i + 1 < n:
+                buf.append(command[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(command[i + 1])
+            i += 2
+            continue
+        if ch.isspace():
+            if buf:
+                words.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        words.append("".join(buf))
+    return words
+
+
+def _valid_notes_raw(value: str) -> bool:
+    return value in (
+        "docs/releases/$GITHUB_REF_NAME.md",
+        '"docs/releases/$GITHUB_REF_NAME.md"',
+    )
+
+
 def _find_gh_release_commands(commands):
     found = []
     for line_idx, command in commands:
@@ -1116,12 +1262,46 @@ def _find_gh_release_commands(commands):
             tokens = shlex.split(command, comments=False, posix=True)
         except ValueError as exc:
             if re.search(r"\bgh\s+release\s+create\b", command):
-                found.append((line_idx, None, str(exc)))
+                found.append((line_idx, None, None, str(exc)))
             continue
-        for idx in range(len(tokens) - 2):
-            if tokens[idx : idx + 3] == ["gh", "release", "create"]:
-                found.append((line_idx, tokens[idx + 3 :], None))
-                break
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "exec" or re.match(
+                r"^[A-Za-z_][A-Za-z0-9_]*=", tok
+            ):
+                idx += 1
+                continue
+            break
+        if idx + 2 < len(tokens) and tokens[idx : idx + 3] == [
+            "gh",
+            "release",
+            "create",
+        ]:
+            raw_words = _raw_shell_words(command)
+            raw_args = None
+            for raw_idx in range(len(raw_words) - 2):
+                if (
+                    raw_words[raw_idx] == "gh"
+                    and raw_words[raw_idx + 1] == "release"
+                    and raw_words[raw_idx + 2] == "create"
+                ):
+                    raw_args = raw_words[raw_idx + 3 :]
+                    break
+            found.append((line_idx, tokens[idx + 3 :], raw_args, None))
+        elif any(
+            tokens[pos : pos + 3] == ["gh", "release", "create"]
+            for pos in range(max(0, len(tokens) - 2))
+        ):
+            found.append(
+                (
+                    line_idx,
+                    None,
+                    None,
+                    "gh release create must be the executed command "
+                    "(not echo/prefixed)",
+                )
+            )
     return found
 
 
@@ -1151,17 +1331,25 @@ def check_release_workflow_text(text: str) -> list[str]:
     steps = _extract_publish_steps(region)
     for step in steps:
         if_value = _step_if_value(step)
-        if if_value is None:
-            continue
-        normalized = _normalize_if_value(if_value)
-        if _is_false_if(normalized):
-            errors.append("release.yml publish step must not use if: false")
-            continue
-        if not _is_tag_safe_if(normalized):
-            errors.append(
-                "release.yml publish step if condition may block tag publish "
-                f"validation: {if_value!r}"
-            )
+        if if_value is not None:
+            normalized = _normalize_if_value(if_value)
+            if _is_false_if(normalized):
+                errors.append("release.yml publish step must not use if: false")
+            elif not _is_tag_safe_if(normalized):
+                errors.append(
+                    "release.yml publish step if condition may block tag publish "
+                    f"validation: {if_value!r}"
+                )
+        coe_value = _step_continue_on_error(step)
+        if coe_value is not None:
+            coe_normalized = _normalize_if_value(coe_value)
+            coe_compact = re.sub(r"\s+", "", coe_normalized).lower()
+            coe_compact = coe_compact.replace("${{", "").replace("}}", "")
+            if coe_compact != "false":
+                errors.append(
+                    "release.yml publish step continue-on-error must be false "
+                    f"or omitted: {coe_value!r}"
+                )
 
     commands = _collect_publish_commands(region)
     validate_entries = [
@@ -1180,16 +1368,16 @@ def check_release_workflow_text(text: str) -> list[str]:
         return errors
     if validate_entries:
         validate_idx = min(line_idx for line_idx, _ in validate_entries)
-        gh_idx = min(line_idx for line_idx, _, _ in gh_entries)
+        gh_idx = min(line_idx for line_idx, _, _, _ in gh_entries)
         if validate_idx >= gh_idx:
             errors.append(
                 "release.yml must validate release notes before gh release create"
             )
 
-    for _, args, parse_error in gh_entries:
+    for _, args, raw_args, parse_error in gh_entries:
         if parse_error is not None or args is None:
             errors.append(
-                "release.yml gh release create command could not be parsed: "
+                "release.yml gh release create command invalid: "
                 f"{parse_error}"
             )
             continue
@@ -1236,6 +1424,34 @@ def check_release_workflow_text(text: str) -> list[str]:
             errors.append(
                 "release.yml gh release create must pass --notes-file "
                 "docs/releases/$GITHUB_REF_NAME.md"
+            )
+        raw_notes_seen = False
+        if raw_args is not None:
+            for pos, raw_arg in enumerate(raw_args):
+                if raw_arg == "--notes-file":
+                    raw_notes_seen = True
+                    if (
+                        pos + 1 >= len(raw_args)
+                        or not _valid_notes_raw(raw_args[pos + 1])
+                    ):
+                        errors.append(
+                            "release.yml gh release create --notes-file raw value "
+                            "must be unquoted docs/releases/$GITHUB_REF_NAME.md "
+                            "or double-quoted; single quotes prevent shell expansion"
+                        )
+                elif raw_arg.startswith("--notes-file="):
+                    raw_notes_seen = True
+                    raw_value = raw_arg.split("=", 1)[1]
+                    if not _valid_notes_raw(raw_value):
+                        errors.append(
+                            "release.yml gh release create --notes-file raw value "
+                            "must be unquoted docs/releases/$GITHUB_REF_NAME.md "
+                            "or double-quoted; single quotes prevent shell expansion"
+                        )
+        if notes_seen and not raw_notes_seen:
+            errors.append(
+                "release.yml gh release create --notes-file raw form could not be "
+                "verified; use unquoted or double-quoted path"
             )
     return errors
 
