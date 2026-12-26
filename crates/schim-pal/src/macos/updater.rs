@@ -55,23 +55,25 @@ fn curl(policy: &schim_core::network::NetworkProxy) -> Result<Command, PalError>
 /// Fetches a UTF-8 text response using macOS `/usr/bin/curl`.
 pub fn fetch_text_url(url: &str, user_agent: &str, max_secs: u32) -> Result<String, PalError> {
     let policy = network::proxy();
-    let output = curl(&policy)?
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-        ])
-        .arg(max_secs.to_string())
-        .args(["-H", "Cache-Control: no-cache"])
-        .args(["-H", "Accept: application/vnd.github+json"])
-        .args(["-H", &format!("User-Agent: {user_agent}")])
-        .arg(url)
-        .stdin(Stdio::null())
-        .output()
+    let mut cmd = curl(&policy)?;
+    cmd.args([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+    ])
+    .arg(max_secs.to_string())
+    .args(["-H", "Cache-Control: no-cache"])
+    .args(["-H", "Accept: application/vnd.github+json"])
+    .args(["-H", &format!("User-Agent: {user_agent}")])
+    .arg(url)
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let output = network::spawn_curl(&mut cmd, &policy, None, "")?
+        .wait_with_output()
         .map_err(|e| PalError::UpdateFailed(format!("failed to run curl: {e}")))?;
 
     if !output.status.success() {
@@ -96,26 +98,25 @@ pub fn download_file_with_progress(
     on_progress: &dyn Fn(u64, u64),
 ) -> Result<bool, PalError> {
     let policy = network::proxy();
-    let mut child = curl(&policy)?
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "600",
-        ])
-        .args(["-H", &format!("User-Agent: {user_agent}")])
-        .arg("-o")
-        .arg(dest_path)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| PalError::UpdateFailed(format!("failed to start curl download: {e}")))?;
+    let mut cmd = curl(&policy)?;
+    cmd.args([
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "600",
+    ])
+    .args(["-H", &format!("User-Agent: {user_agent}")])
+    .arg("-o")
+    .arg(dest_path)
+    .arg(url)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    let mut child = network::spawn_curl(&mut cmd, &policy, None, "")?;
 
     let mut last_reported = 0u64;
     loop {

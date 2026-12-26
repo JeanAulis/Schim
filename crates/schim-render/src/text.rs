@@ -234,7 +234,12 @@ impl TextEngine {
         );
     }
 
-    fn paint(scene: &mut Scene, layout: &Layout<[u8; 4]>, origin: PointF, base_transform: Affine) {
+    pub(crate) fn paint(
+        scene: &mut Scene,
+        layout: &Layout<[u8; 4]>,
+        origin: PointF,
+        base_transform: Affine,
+    ) {
         let transform =
             base_transform * Affine::translate((f64::from(origin.x), f64::from(origin.y)));
 

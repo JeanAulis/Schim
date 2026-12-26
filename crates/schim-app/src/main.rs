@@ -207,7 +207,6 @@ impl CaptureOutput {
 
 #[derive(Debug)]
 enum AppUserEvent {
-    ProxyDialogFinished,
     Action(SystemAction, Instant),
     Preview(u64, Instant, schim_pal::CapturePreview),
     Captured(u64, Instant, Result<CaptureSnapshot, PalError>),
@@ -308,6 +307,7 @@ fn main() -> ExitCode {
     let open_settings_on_start = args.iter().any(|a| a == "--settings");
     let config = AppConfig::load_or_default();
     schim_pal::platform::network::set_proxy(&config.network_proxy);
+    translate::set_config(&config.translation);
     logging::init(&config.logging);
     set_preferred_gpu_power(config.gpu_power_preference);
     config.apply_language();
@@ -1700,6 +1700,7 @@ impl SchimApp {
         }
         self.config = new_cfg;
         schim_pal::platform::network::set_proxy(&self.config.network_proxy);
+        translate::set_config(&self.config.translation);
         self.config.apply_language();
         logging::apply_config(
             &self.config.logging,
@@ -1856,7 +1857,6 @@ impl SchimApp {
             }
         };
         match SettingsWindow::create(
-            self.proxy.clone(),
             event_loop,
             &gpu,
             self.config.clone(),
@@ -2429,12 +2429,6 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     pin.doc.base_frame = store;
                 }
             }
-            AppUserEvent::ProxyDialogFinished => {
-                if let Some(sw) = &mut self.settings_win {
-                    let outcome = sw.poll_proxy_dialog();
-                    self.handle_settings_outcome(event_loop, outcome);
-                }
-            }
             AppUserEvent::OcrDone(done) => self.on_ocr_done(*done),
             AppUserEvent::Update(ev) => self.on_update_event(event_loop, *ev),
             AppUserEvent::Component(ev) => {
@@ -2901,7 +2895,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     // The first frame can be skipped while the new window is still occluded;
                     // redraw once it becomes visible or the window stays blank.
                     WindowEvent::Occluded(false) => SettingsOutcome::Redraw,
-                    WindowEvent::CloseRequested => SettingsOutcome::CloseWindow,
+                    WindowEvent::CloseRequested => sw.request_close(),
                     _ => SettingsOutcome::None,
                 }
             } else {

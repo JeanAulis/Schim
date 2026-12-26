@@ -90,6 +90,7 @@ pub struct AppConfig {
     pub show_in_dock: bool,
     /// `wgpu` adapter power preference (`"high-performance"` or `"low-power"`).
     pub gpu_power_preference: GpuPowerPreference,
+    pub translation: crate::translate::Config,
     pub network_proxy: schim_core::network::NetworkProxy,
     /// Silently check GitHub Releases on launch.
     pub auto_check_updates: bool,
@@ -146,6 +147,7 @@ impl Default for AppConfig {
             menu_bar_click: MenuBarClick::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
+            translation: Default::default(),
             network_proxy: Default::default(),
             auto_check_updates: true,
             update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,
@@ -199,11 +201,12 @@ impl AppConfig {
                 self.show_in_dock = source.show_in_dock;
                 self.menu_bar_click = source.menu_bar_click;
                 self.gpu_power_preference = source.gpu_power_preference;
-                self.network_proxy = source.network_proxy.clone();
                 self.auto_check_updates = source.auto_check_updates;
                 self.update_check_frequency = source.update_check_frequency;
                 self.include_prereleases = source.include_prereleases;
             }
+            SettingsCategory::Proxy => self.network_proxy = source.network_proxy,
+            SettingsCategory::Translation => self.translation = source.translation,
             SettingsCategory::Capture => {
                 self.default_color = source.default_color;
                 self.stroke_width = source.stroke_width;
@@ -246,6 +249,7 @@ impl AppConfig {
         if let Ok(raw) = fs::read_to_string(&path)
             && let Ok(mut parsed) = toml::from_str::<Self>(&raw)
         {
+            parsed.import_translation(&raw);
             parsed.sanitize();
             // A global policy explicitly saved by the user always wins, even System.
             if let Some(proxy) = crate::translate::legacy_proxy(&raw) {
@@ -254,7 +258,16 @@ impl AppConfig {
             }
             return parsed;
         }
-        Self::default()
+        Self {
+            translation: crate::translate::Config::load(),
+            ..Self::default()
+        }
+    }
+
+    fn import_translation(&mut self, raw: &str) {
+        if toml::from_str::<toml::Table>(raw).is_ok_and(|t| !t.contains_key("translation")) {
+            self.translation = crate::translate::Config::load();
+        }
     }
 
     pub fn load_strict() -> Result<Self, String> {
@@ -264,6 +277,7 @@ impl AppConfig {
             .map_err(|e| fill(t.config_read_failed, &[&path.display(), &e]))?;
         let mut parsed =
             toml::from_str::<Self>(&raw).map_err(|e| fill(t.config_parse_failed, &[&e]))?;
+        parsed.import_translation(&raw);
         parsed.sanitize();
         Ok(parsed)
     }
@@ -272,6 +286,12 @@ impl AppConfig {
     pub fn sanitize(&mut self) {
         if self.menu_bar_click == MenuBarClick::Unknown {
             self.menu_bar_click = MenuBarClick::default();
+        }
+        if self.translation.target >= crate::translate::LANG.len() {
+            self.translation.target = 0;
+        }
+        if self.translation.engine > 2 {
+            self.translation.engine = 0;
         }
         self.scroll_capture_quality = self.scroll_capture_quality.normalized();
         if !self.stroke_width.is_finite() {
@@ -483,7 +503,14 @@ mod tests {
                 reset.update_check_frequency,
                 expected.update_check_frequency
             );
-            assert_eq!(reset.network_proxy, expected.network_proxy);
+            assert_eq!(
+                reset.network_proxy,
+                if page == SettingsCategory::Proxy {
+                    defaults.network_proxy.clone()
+                } else {
+                    cfg.network_proxy.clone()
+                }
+            );
             assert_eq!(reset.auto_check_updates, expected.auto_check_updates);
             assert_eq!(reset.include_prereleases, expected.include_prereleases);
             assert_eq!(

@@ -124,15 +124,23 @@ Every shortcut can be re-recorded from the menu bar / tray menu under Keyboard S
 
 ## In-place translation
 
-Press `Option + Shift + T` on macOS (or `Alt + Shift + T` on Windows) and select an area; releasing translates once. You can also capture first and click the translate icon in the toolbar. It translates into Simplified Chinese by default; click the language control to choose another target. Click Show original to switch back to the source image, or enable Compare and hover a block to see source and translation side by side. The floating bar copies text; copying images, saving or pinning keeps the currently visible layers. Press Esc to exit standalone translation.
+Press `Option + Shift + T` on macOS (or `Alt + Shift + T` on Windows) and select an area; releasing translates once. You can also capture first and click the translate icon in the toolbar. It translates into Simplified Chinese by default; click the language control to choose another target. Click Show original to switch back to the source image, or enable Compare and hover a block to see source and translation side by side. The floating bar copies text; copying images, saving or pinning keeps the currently visible layers. Retry a failed request directly. Esc dismisses the language picker or comparison before exiting standalone translation.
 
-In Settings → Translation, click the engine row to switch engines, edit the fields, then click Save translation settings. Pasting replaces the entire field.
+Choose the engine and default target language in Settings → Translation. Tab and Shift+Tab move between fields. Use Cmd/Ctrl+A before pasting to replace a field. Test translation uses the draft settings and a sample sentence. Click Save or press Cmd/Ctrl+S to apply.
 
 - **Apple Offline (macOS, default)**: built with macOS 26 SDK or later; requires **macOS 26+** and downloaded source and target language packs. A selection automatically determines one source language. **On Windows and older macOS systems, switch to a cloud engine.**
 - **Azure Translator**: requires a Region and Subscription Key.
-- **OpenAI-compatible service**: requires Base URL, Model and API Key. The URL includes the service version path, e.g. `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1`. The service must support Chat Completions JSON object response mode. Local services without authentication can use any non-empty placeholder key.
+- **OpenAI-compatible service**: requires Base URL, Model and API Key. The URL includes the service version path, e.g. `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1`. The service must support Chat Completions JSON object response mode. Unauthenticated loopback services can leave the key blank.
 
-OCR runs locally. Cloud engines send the recognized text to the selected provider and may incur charges. Keys are stored in the macOS Keychain or Windows Credential Manager; leaving the key field blank keeps the existing key. Non-secret settings are saved as `translation.toml` in the config directory. Translation results are cached in memory only; screenshot saving and auto-save still follow existing settings. Network requests use system curl and follow the global proxy setting in General; if no global proxy is configured, a valid legacy custom translation proxy is migrated to the global proxy. Loopback addresses connect directly.
+OCR runs locally. Cloud engines send the recognized text to the selected provider and may incur charges. Keys are stored in the macOS Keychain or Windows Credential Manager; leaving the key field blank keeps the existing key. Non-secret settings are saved in the `[translation]` section of `config.toml`. If this section is missing, Schim reads the legacy `translation.toml` at startup. Translation results are cached in memory only; screenshot saving and auto-save still follow existing settings.
+
+## Network proxy
+
+Settings → Network Proxy controls cloud translation, updates and component downloads. System mode uses environment variables first, then static system proxies. Direct mode ignores proxies. Custom mode supports HTTP, HTTPS, SOCKS5 and SOCKS5H. SOCKS5H resolves hostnames on the proxy.
+
+- Enter a host and port, optionally adding a username, password and comma-separated bypass hosts or IP addresses. Translation services on localhost, 127.0.0.1 and [::1] always connect directly.
+- Test connection checks `api.github.com` with the draft settings. In custom mode it ignores the bypass list. Save applies the settings to new requests.
+- The system credential store keeps passwords by server and username. Leave the password blank to keep the saved value. Choose Clear credential and confirm to delete it. If authentication is no longer needed, also clear the username and save.
 
 ## Configuration
 

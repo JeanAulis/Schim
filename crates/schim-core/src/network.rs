@@ -1,4 +1,4 @@
-//! Shared proxy policy. Credentials are deliberately unsupported.
+//! Shared proxy policy. Passwords live only in the platform credential store.
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +17,8 @@ pub struct NetworkProxy {
     pub mode: ProxyMode,
     #[serde(deserialize_with = "read_address")]
     address: String,
+    pub username: String,
+    pub bypass: String,
 }
 
 fn read_address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -35,7 +37,21 @@ impl NetworkProxy {
         valid_address(address).then(|| Self {
             mode: ProxyMode::Custom,
             address: address.into(),
+            ..Self::default()
         })
+    }
+
+    pub fn valid_options(&self) -> bool {
+        !self.username.contains(':')
+            && !self.username.chars().any(char::is_control)
+            && (self.bypass.is_empty()
+                || self.bypass.split(',').all(|host| {
+                    let host = host.trim_start_matches('.');
+                    host.parse::<std::net::IpAddr>().is_ok()
+                        || (!host.is_empty()
+                            && !host.contains(':')
+                            && valid_address(&format!("http://{host}:1")))
+                }))
     }
 
     pub fn address(&self) -> &str {

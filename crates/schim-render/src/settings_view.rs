@@ -1,6 +1,7 @@
 //! Pure-GPU (`vello` + `parley`) macOS-style sidebar Settings panel renderer.
 
 use schim_core::i18n;
+mod services;
 use schim_core::{
     AutoSaveCleanupMode, AutoSaveDirSummary, AutoSaveRetention, AvailableUpdate,
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
@@ -11,6 +12,7 @@ use schim_core::{
     SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency,
     UpdateStatus, format_bytes,
 };
+pub use services::{PROTOCOLS, ServiceField, ServiceView};
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -320,6 +322,9 @@ pub enum DropdownId {
     DockVisibility,
     GpuPower,
     NetworkProxy,
+    ProxyProtocol,
+    TranslationEngine,
+    TranslationTarget,
     AutoCheckUpdates,
     UpdateChannel,
     DefaultColor,
@@ -361,6 +366,11 @@ pub enum DirectoryTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsButtonKind {
     SidebarCategory(SettingsCategory),
+    EditField(ServiceField),
+    SaveService,
+    RevertService,
+    ClearCredential,
+    TestService,
     DropdownTrigger(DropdownId),
     DropdownOption(DropdownId, usize),
     ChooseDirectory(DirectoryTarget),
@@ -399,6 +409,7 @@ pub struct SettingsLayout {
     pub buttons: Vec<(SettingsButtonKind, RectF)>,
     pub dropdown_items: Vec<(SettingsButtonKind, RectF)>,
     pub dropdown_menu_rect: Option<RectF>,
+    pub field_positions: Vec<(ServiceField, RectF, Vec<(f32, usize)>)>,
     pub body_rect: RectF,
     pub body_max_scroll: f32,
     pub log_box_rect: Option<RectF>,
@@ -430,7 +441,7 @@ pub struct SettingsValuesView<'a> {
     pub menu_bar_click: schim_core::settings::MenuBarClick,
     pub show_in_dock: bool,
     pub gpu_power_preference: GpuPowerPreference,
-    pub proxy_mode: schim_core::network::ProxyMode,
+    pub service: ServiceView<'a>,
     pub update_check_frequency: UpdateCheckFrequency,
     pub include_prereleases: bool,
     pub default_color: ColorRgba,
@@ -582,6 +593,18 @@ pub fn draw_settings_panel(
 
     let content_start_y = body_rect.y + CONTENT_PAD_Y - scroll_y;
     let content_end_y = match view.active_category {
+        SettingsCategory::Translation | SettingsCategory::Proxy => services::draw(
+            scene,
+            text_engine,
+            view,
+            &pal,
+            &mut layout,
+            &mut trigger_rects,
+            ui_to_phys,
+            pad_x,
+            content_start_y,
+            content_w,
+        ),
         SettingsCategory::General => draw_general_tab(
             scene,
             text_engine,
@@ -880,6 +903,8 @@ fn draw_sidebar(
         (SidebarCategory(Capture), Icon::Pen, t.cat_capture),
         (SidebarCategory(Recording), Icon::Video, t.cat_recording),
         (SidebarCategory(Shortcuts), Icon::Keyboard, t.cat_shortcuts),
+        (SidebarCategory(Translation), Icon::Translate, t.tr_title),
+        (SidebarCategory(Proxy), Icon::Globe, t.proxy_title),
         (SidebarCategory(Logs), Icon::LogDoc, t.cat_logs),
         (OpenFeedback, Icon::Message, t.settings_btn_feedback),
     ];
@@ -978,6 +1003,8 @@ fn draw_content_header(
         SettingsCategory::Capture => (t.cat_capture, t.cat_capture_sub),
         SettingsCategory::Recording => (t.cat_recording, t.cat_recording_sub),
         SettingsCategory::Shortcuts => (t.cat_shortcuts, t.cat_shortcuts_sub),
+        SettingsCategory::Translation => (t.tr_title, t.tr_sub),
+        SettingsCategory::Proxy => (t.proxy_title, t.proxy_desc),
         SettingsCategory::Logs => (t.cat_logs, t.cat_logs_sub),
     };
 
@@ -1119,7 +1146,12 @@ fn draw_footer(
     );
     scene.fill(Fill::NonZero, ui_to_phys, pal.border_structural, None, &sep);
 
-    let done_label = i18n::t().settings_btn_done;
+    let dirty = view.values.service.dirty;
+    let done_label = if dirty {
+        i18n::t().form_save
+    } else {
+        i18n::t().settings_btn_done
+    };
     let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_on_accent);
     let (tw, _) = text_engine.measure_styled_text(done_label, btn_style, None);
     let done_w = (tw + 28.0).max(70.0);
@@ -1130,6 +1162,25 @@ fn draw_footer(
         PRIMARY_BTN_H,
     );
 
+    let mut status_right = done_rect.x;
+    if dirty {
+        let label = i18n::t().form_revert;
+        let w = (text_engine.measure_styled_text(label, btn_style, None).0 + 24.).max(70.);
+        status_right -= w + 8.;
+        draw_compact_button(
+            scene,
+            text_engine,
+            pal,
+            layout,
+            ui_to_phys,
+            RectF::new(status_right, done_rect.y, w, PRIMARY_BTN_H),
+            SettingsButtonKind::RevertService,
+            label,
+            false,
+            view.hovered_button,
+            None,
+        );
+    }
     if !view.status_message.is_empty() {
         let color = if view.status_is_error {
             pal.text_status_err
@@ -1143,7 +1194,7 @@ fn draw_footer(
             pal.text_muted
         };
         let status_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, color);
-        let status_max_w = (done_rect.x - main_x - CONTENT_PAD_X - 16.0).max(120.0);
+        let status_max_w = (status_right - main_x - CONTENT_PAD_X - 16.0).max(120.0);
         let (_, sh) =
             text_engine.measure_styled_text(view.status_message, status_style, Some(status_max_w));
         text_engine.draw_styled_text(
@@ -1163,7 +1214,11 @@ fn draw_footer(
         layout,
         ui_to_phys,
         done_rect,
-        SettingsButtonKind::Close,
+        if dirty {
+            SettingsButtonKind::SaveService
+        } else {
+            SettingsButtonKind::Close
+        },
         done_label,
         true,
         view.hovered_button,
@@ -1721,11 +1776,7 @@ fn draw_updates_card(
 
     let card_dd_w = card_dropdown_width(
         text_engine,
-        &[
-            DropdownId::NetworkProxy,
-            DropdownId::AutoCheckUpdates,
-            DropdownId::UpdateChannel,
-        ],
+        &[DropdownId::AutoCheckUpdates, DropdownId::UpdateChannel],
         &view.values,
     );
     let r2_h = measure_dropdown_row_h(
@@ -1734,7 +1785,6 @@ fn draw_updates_card(
         width,
         card_dd_w,
     );
-    let proxy_h = measure_dropdown_row_h(text_engine, t.proxy_desc, width, card_dd_w);
     let r3_h = measure_dropdown_row_h(text_engine, t.pref_update_channel_desc, width, card_dd_w);
 
     let whats_new_desc = match view.update_notes_range {
@@ -1755,7 +1805,7 @@ fn draw_updates_card(
         y,
         width,
         t.sec_software_updates,
-        proxy_h + r1_h + r2_h + r3_h + r4_h,
+        r1_h + r2_h + r3_h + r4_h,
     );
 
     // Row 1: version status + progress bar + action buttons.
@@ -1910,29 +1960,6 @@ fn draw_updates_card(
         None,
     );
     ry += r2_h;
-
-    draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
-    draw_dropdown_row(
-        scene,
-        text_engine,
-        view,
-        pal,
-        layout,
-        triggers,
-        ui_to_phys,
-        RectF::new(x, ry, width, proxy_h),
-        card_dd_w,
-        RowText {
-            title: t.proxy_title,
-            desc: t.proxy_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        DropdownId::NetworkProxy,
-        proxy_label(view.values.proxy_mode),
-        None,
-    );
-    ry += proxy_h;
 
     // Row 3: join beta testing toggle.
     draw_row_sep(scene, pal, ui_to_phys, x, ry, width);
@@ -3843,6 +3870,21 @@ fn draw_row_text_block(
     desc_max_w: f32,
 ) {
     let title_style = TextStyle::new(FONT_ROW_TITLE, WEIGHT_REGULAR, pal.text_primary);
+    if row_text.desc.is_empty() && !row_text.restart_badge {
+        let (_, h) = text_engine.measure_styled_text(row_text.title, title_style, None);
+        text_engine.draw_styled_text(
+            scene,
+            row_text.title,
+            PointF::new(
+                row_rect.x + CARD_PAD_X,
+                row_rect.y + (row_rect.height - h) * 0.5,
+            ),
+            title_style,
+            None,
+            ui_to_phys,
+        );
+        return;
+    }
     let desc_style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, pal.text_muted);
 
     let (tw, title_h) = text_engine.measure_styled_text(row_text.title, title_style, None);
@@ -4918,6 +4960,36 @@ fn build_dropdown_options(
                 selected: values.gpu_power_preference == pref,
             })
             .collect(),
+        DropdownId::TranslationEngine
+        | DropdownId::TranslationTarget
+        | DropdownId::ProxyProtocol => {
+            let service = &values.service;
+            let (labels, selected): (&[&str], usize) = match dd_id {
+                DropdownId::TranslationEngine => {
+                    (&[t.tr_apple, t.tr_azure, t.tr_openai], service.engine)
+                }
+                DropdownId::TranslationTarget => (
+                    &[
+                        t.tr_lang_zh,
+                        t.tr_lang_en,
+                        t.tr_lang_ja,
+                        t.tr_lang_ko,
+                        t.tr_lang_fr,
+                    ],
+                    service.target,
+                ),
+                _ => (&PROTOCOLS, service.protocol),
+            };
+            labels
+                .iter()
+                .enumerate()
+                .map(|(i, label)| DropdownOption {
+                    label: label.to_string(),
+                    selected: i == selected,
+                    swatch: None,
+                })
+                .collect()
+        }
         DropdownId::NetworkProxy => {
             use schim_core::network::ProxyMode::*;
             [System, Direct, Custom]
@@ -4925,7 +4997,7 @@ fn build_dropdown_options(
                 .map(|mode| DropdownOption {
                     label: proxy_label(mode).into(),
                     swatch: None,
-                    selected: values.proxy_mode == mode,
+                    selected: values.service.proxy_mode == mode,
                 })
                 .collect()
         }
@@ -5401,7 +5473,7 @@ mod tests {
             menu_bar_click: Default::default(),
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
-            proxy_mode: Default::default(),
+            service: Default::default(),
             update_check_frequency: UpdateCheckFrequency::OnLaunch,
             include_prereleases: false,
             default_color: ColorRgba::RED,
@@ -6348,6 +6420,129 @@ mod tests {
             );
             if kind != SettingsButtonKind::ModalPanel {
                 assert_eq!(min_modal.hit_test(rect.center()), Some(kind));
+            }
+        }
+    }
+
+    #[test]
+    fn service_controls_follow_engine_and_clip_to_body() {
+        use ServiceField::*;
+        use SettingsButtonKind::*;
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+        let mut view = SettingsPanelView {
+            viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
+            scale_factor: 1.5,
+            dark: false,
+            active_category: SettingsCategory::General,
+            values: sample_values(&shortcuts),
+            app_version: env!("CARGO_PKG_VERSION"),
+            update_status: &UpdateStatus::Idle,
+            update_notes_range: None,
+            optional_components: &[],
+            restart_needed: false,
+            dock_restart_pending: false,
+            gpu_restart_pending: false,
+            open_dropdown: None,
+            recording_slot: None,
+            hovered_button: None,
+            os_conflict_slots: &[],
+            logs: &[],
+            body_scroll_y: 0.0,
+            log_scroll_y: 0.0,
+            status_message: "",
+            status_saved: false,
+            status_is_error: false,
+        };
+        for locale in i18n::Locale::ALL {
+            i18n::set_locale(locale);
+            view.status_message = i18n::t().form_dirty;
+            for cat in [SettingsCategory::Translation, SettingsCategory::Proxy] {
+                view.active_category = cat;
+                for (i, mode) in [
+                    schim_core::network::ProxyMode::System,
+                    schim_core::network::ProxyMode::Direct,
+                    schim_core::network::ProxyMode::Custom,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    view.values.service = ServiceView {
+                        proxy_mode: mode,
+                        engine: i,
+                        host: "127.0.0.1",
+                        port: "7890",
+                        username: "example",
+                        secret_len: 12,
+                        region: "eastasia",
+                        url: "https://api.openai.com/v1",
+                        model: "gpt-4o-mini",
+                        dirty: true,
+                        ..Default::default()
+                    };
+                    for size in [(820., 584.), (680., 480.)] {
+                        view.viewport_logical = size;
+                        view.dark = cat == SettingsCategory::Proxy;
+                        view.body_scroll_y = 0.;
+                        let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                        let has = |field| {
+                            layout
+                                .buttons
+                                .iter()
+                                .any(|(kind, _)| *kind == EditField(field))
+                        };
+                        assert_eq!(has(Region), cat == SettingsCategory::Translation && i == 1);
+                        assert_eq!(has(Url), cat == SettingsCategory::Translation && i == 2);
+                        assert_eq!(has(Key), cat == SettingsCategory::Translation && i != 0);
+                        assert_eq!(has(Password), cat == SettingsCategory::Proxy && i == 2);
+                        for (kind, r) in &layout.buttons {
+                            assert_eq!(
+                                layout.hit_test(r.center()),
+                                Some(*kind),
+                                "{cat:?} {kind:?}"
+                            );
+                        }
+                        view.body_scroll_y = layout.body_max_scroll;
+                        let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                        for action in [SaveService, RevertService, TestService] {
+                            let r = layout
+                                .buttons
+                                .iter()
+                                .find(|(kind, _)| *kind == action)
+                                .unwrap()
+                                .1;
+                            assert_eq!(layout.hit_test(r.center()), Some(action));
+                            assert!(
+                                r.bottom()
+                                    <= if action == TestService {
+                                        layout.body_rect.bottom() + 0.01
+                                    } else {
+                                        size.1
+                                    }
+                            );
+                        }
+                        if let Ok(dir) = std::env::var("SCHIM_PREVIEW_DIR")
+                            && i == 2
+                            && size.0 == 820.
+                        {
+                            let gpu = crate::GpuContext::global().unwrap();
+                            let (w, h) = (
+                                (size.0 * view.scale_factor) as u32,
+                                (size.1 * view.scale_factor) as u32,
+                            );
+                            let tex = gpu.render_scene_to_texture(&scene, w, h, None).unwrap();
+                            let rgba = crate::readback_rgba_texture(&gpu, &tex, w, h).unwrap();
+                            let frame =
+                                schim_core::RgbaFrame::new(w, h, view.scale_factor, rgba).unwrap();
+                            std::fs::write(
+                                format!("{dir}/{cat:?}-{locale:?}.png"),
+                                crate::encode_png(&frame).unwrap(),
+                            )
+                            .unwrap();
+                        }
+                    }
+                }
             }
         }
     }

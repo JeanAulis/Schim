@@ -49,7 +49,11 @@ fn curl(
 }
 pub fn fetch_text_url(url: &str, agent: &str, seconds: u32) -> Result<String, PalError> {
     let policy = network::proxy();
-    let out = curl(&policy, url, agent, seconds)?.output().map_err(fail)?;
+    let mut cmd = curl(&policy, url, agent, seconds)?;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = network::spawn_curl(&mut cmd, &policy, None, "")?
+        .wait_with_output()
+        .map_err(fail)?;
     if !out.status.success() {
         return Err(network::transfer_error(
             out.status.code(),
@@ -83,11 +87,8 @@ pub fn download_file_with_progress(
     let mut cmd = curl(&policy, url, agent, 600)?;
     let file = fs::File::create_new(dest).map_err(fail)?;
     let mut guard = Partial(dest.to_owned(), true);
-    let mut child = cmd
-        .stderr(Stdio::piped())
-        .stdout(Stdio::from(file))
-        .spawn()
-        .map_err(fail)?;
+    cmd.stderr(Stdio::piped()).stdout(Stdio::from(file));
+    let mut child = network::spawn_curl(&mut cmd, &policy, None, "")?;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
