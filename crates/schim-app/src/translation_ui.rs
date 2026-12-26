@@ -237,9 +237,9 @@ fn place_compare_card(
     if cursor < viewport.1 {
         free.push((cursor, viewport.1));
     }
-    let &(start, end) =
-        free.iter()
-            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
+    let &(start, end) = free
+        .iter()
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))?;
     let available = end - start;
     if available <= 0. {
         return None;
@@ -545,9 +545,7 @@ impl Overlay {
                 .find(|b| b.rect.contains(p))
                 .unwrap_or(&self.blocks[0]);
             let text = format!("{}\n\n{}", b.source, b.text);
-            if let Some(card) =
-                place_compare_card(te, &text, viewport, toolbar, &layout.rects)
-            {
+            if let Some(card) = place_compare_card(te, &text, viewport, toolbar, &layout.rects) {
                 label(scene, te, s, card, &text, false);
             }
         }
@@ -1580,8 +1578,7 @@ mod i18n_layout_tests {
                 "multiline row: {row:?}"
             );
             assert!(
-                te.measure_text(row, LABEL_MIN_FONT, None).0
-                    <= PREF_ROW_WIDTH - LABEL_PAD_X + 0.01,
+                te.measure_text(row, LABEL_MIN_FONT, None).0 <= PREF_ROW_WIDTH - LABEL_PAD_X + 0.01,
                 "row too wide: {row:?}"
             );
         }
@@ -1606,9 +1603,18 @@ mod i18n_layout_tests {
         let toolbar = RectF::new(0., 254., 320., 134.);
         let layout = layout_overlay_bar(&mut te, &items, crop, toolbar, viewport);
         let rows: BTreeSet<_> = layout.rects.iter().map(|r| r.y.to_bits()).collect();
-        assert!(rows.len() >= 2, "expected multi-row bar: {:?}", layout.rects);
+        assert!(
+            rows.len() >= 2,
+            "expected multi-row bar: {:?}",
+            layout.rects
+        );
         let long_text = (0..60)
-            .map(|i| format!("line {i:02} long bilingual comparison text {}", "x".repeat(24)))
+            .map(|i| {
+                format!(
+                    "line {i:02} long bilingual comparison text {}",
+                    "x".repeat(24)
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n\n");
         let card = place_compare_card(&mut te, &long_text, viewport, toolbar, &layout.rects)
