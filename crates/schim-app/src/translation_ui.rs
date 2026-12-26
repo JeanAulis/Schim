@@ -800,6 +800,19 @@ impl Preferences {
         draw_themed_label(scene, te, s, hint_rect, &hint_text, false, dark, hint_font);
     }
     pub fn click(&mut self, p: PointF) -> bool {
+        self.click_with_clear(p, |config| {
+            let entry = config.entry().map_err(|_| PrefMessage::ClearFailed)?;
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(_) => Err(PrefMessage::ClearFailed),
+            }
+        })
+    }
+    fn click_with_clear(
+        &mut self,
+        p: PointF,
+        clear_key: impl FnOnce(&translate::Config) -> Result<(), PrefMessage>,
+    ) -> bool {
         let toggle = self
             .layout
             .as_ref()
@@ -839,12 +852,10 @@ impl Preferences {
                 }
                 4 if self.config.engine != 0 => {
                     self.secret.clear();
-                    self.message = Some(match self.config.entry() {
-                        Ok(entry) => match entry.delete_credential() {
-                            Ok(()) | Err(keyring::Error::NoEntry) => PrefMessage::Cleared,
-                            Err(_) => PrefMessage::ClearFailed,
-                        },
-                        Err(_) => PrefMessage::ClearFailed,
+                    let result = clear_key(&self.config);
+                    self.message = Some(match result {
+                        Ok(()) => PrefMessage::Cleared,
+                        Err(e) => e,
                     });
                 }
                 6 => {
@@ -1645,8 +1656,17 @@ mod i18n_layout_tests {
         p.config.engine = 2;
         p.config.url = "https://test.invalid/v1".into();
         p.secret = "keep-this-secret".into();
+        let mut clear_calls = 0usize;
         assert!(p.layout.is_none());
-        assert!(p.click(PointF::new(200., 190.)));
+        assert!(p.click_with_clear(PointF::new(200., 190.), |_| {
+            clear_calls += 1;
+            Ok(())
+        }));
+        assert!(p.click_with_clear(PointF::new(200., 262.), |_| {
+            clear_calls += 1;
+            Ok(())
+        }));
+        assert_eq!(clear_calls, 0);
         assert_eq!(p.secret, "keep-this-secret");
         assert_eq!(p.message, None);
         assert_eq!(p.config.engine, 2);
@@ -1656,8 +1676,13 @@ mod i18n_layout_tests {
         let layout = p.layout.clone().expect("layout after first draw");
         assert_eq!(layout.rows.len(), 8);
         let row4 = layout.rows[4].center();
-        assert!(p.click(row4));
+        assert!(p.click_with_clear(row4, |config| {
+            assert_eq!(config.engine, 2);
+            clear_calls += 1;
+            Ok(())
+        }));
+        assert_eq!(clear_calls, 1);
         assert!(p.secret.is_empty());
-        assert!(p.message.is_some());
+        assert_eq!(p.message, Some(PrefMessage::Cleared));
     }
 }
