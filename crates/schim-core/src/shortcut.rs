@@ -524,7 +524,7 @@ impl ShortcutSlot {
         match self {
             Self::GlobalCapture => t.slot_global_capture,
             Self::GlobalOcr => t.slot_global_ocr,
-            Self::GlobalTranslate => "原地翻译 / Translate",
+            Self::GlobalTranslate => t.slot_global_translate,
             Self::GlobalRecord => t.slot_global_record,
             Self::GlobalUnlockPins => t.slot_global_unlock_pins,
             Self::GlobalToggleCursor => t.slot_global_toggle_cursor,
@@ -743,6 +743,23 @@ impl ShortcutConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translate_slot_label_uses_active_catalog() {
+        let label = ShortcutSlot::GlobalTranslate.label();
+        assert!(
+            label == "原地翻译" || label == "Translate in place",
+            "unexpected translate slot label: {label:?}"
+        );
+        assert_eq!(
+            crate::i18n::Locale::ZhHans.strings().slot_global_translate,
+            "原地翻译"
+        );
+        assert_eq!(
+            crate::i18n::Locale::En.strings().slot_global_translate,
+            "Translate in place"
+        );
+    }
 
     #[test]
     fn binding_roundtrip_and_macos_display() {

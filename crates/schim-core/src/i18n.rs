@@ -159,6 +159,7 @@ catalog! {
     // ── Shortcut slots ──────────────────────────────────────────────────────
     slot_global_capture => { zh: "区域截图 / 窗口吸附", en: "Capture area / snap to window" },
     slot_global_ocr => { zh: "快速选区 OCR 识字", en: "Quick OCR on a selection" },
+    slot_global_translate => { zh: "原地翻译", en: "Translate in place" },
     slot_global_record => { zh: "开始 / 停止区域录屏", en: "Start / stop area recording" },
     slot_global_unlock_pins => { zh: "解除全部贴图穿透", en: "Turn off click-through on all pins" },
     slot_global_toggle_cursor => { zh: "切换截屏显示鼠标指针", en: "Toggle mouse cursor in screenshots" },
@@ -516,6 +517,7 @@ catalog! {
     tip_redo => { zh: "重做  {}", en: "Redo  {}" },
     tip_pin => { zh: "贴到屏幕  {}", en: "Pin to Screen  {}" },
     tip_ocr => { zh: "识字 (OCR)  {}", en: "Live Text (OCR)  {}" },
+    tip_translate => { zh: "翻译", en: "Translate" },
     tip_record_mp4 => { zh: "录制 MP4", en: "Record MP4" },
     tip_record_gif => { zh: "录制 GIF", en: "Record GIF" },
     tip_scroll_capture => { zh: "滚动长截图  {}", en: "Scrolling Capture  {}" },
@@ -529,6 +531,60 @@ catalog! {
     tip_pin_edit => { zh: "编辑标注  {}", en: "Annotate  {}" },
     tip_pin_passthrough => { zh: "鼠标穿透  {}", en: "Click-Through  {}" },
     tip_pin_close => { zh: "关闭贴图  {}", en: "Close Pin  {}" },
+
+    // ── Translation ─────────────────────────────────────────────────────────
+    tr_recognizing => { zh: "识别中…", en: "Recognizing…" },
+    tr_no_text => { zh: "未识别到文字，请重新框选", en: "No text found. Select again." },
+    tr_translating => { zh: "翻译中…", en: "Translating…" },
+    tr_show_translation => { zh: "显示译文", en: "Show translation" },
+    tr_show_source => { zh: "显示原文", en: "Show original" },
+    tr_lang_zh => { zh: "简体中文", en: "Simplified Chinese" },
+    tr_lang_en => { zh: "英语", en: "English" },
+    tr_lang_ja => { zh: "日语", en: "Japanese" },
+    tr_lang_ko => { zh: "韩语", en: "Korean" },
+    tr_lang_fr => { zh: "法语", en: "French" },
+    tr_close => { zh: "关闭 ×", en: "Close ×" },
+    tr_compare => { zh: "双语对照", en: "Compare" },
+    tr_copy_source => { zh: "复制原文", en: "Copy original" },
+    tr_copy_translation => { zh: "复制译文", en: "Copy translation" },
+    tr_target => { zh: "目标语言", en: "Target language" },
+    tr_title => { zh: "翻译", en: "Translation" },
+    tr_apple => { zh: "Apple 离线", en: "Apple Offline" },
+    tr_azure => { zh: "Azure", en: "Azure" },
+    tr_openai => { zh: "OpenAI 兼容", en: "OpenAI-compatible" },
+    tr_engine => { zh: "翻译引擎 {} › 点击切换", en: "Engine {} › Click to switch" },
+    tr_region => { zh: "Azure 区域 {}", en: "Azure Region {}" },
+    tr_base_url => { zh: "服务地址 {}", en: "Base URL {}" },
+    tr_model => { zh: "模型 {}", en: "Model {}" },
+    tr_clear => { zh: "清除已保存密钥", en: "Clear saved key" },
+    tr_key => { zh: "API / Subscription Key（留空保留） {}", en: "API / Subscription Key (leave blank to keep) {}" },
+    tr_save => { zh: "保存翻译设置", en: "Save translation settings" },
+    tr_cancel => { zh: "取消 Esc", en: "Cancel Esc" },
+    tr_privacy => { zh: "云端会将识别文字发送给所选服务商。密钥保存在系统凭据库。", en: "Cloud translation sends recognized text to the selected provider. Keys are stored in the system credential store." },
+    tr_hint => { zh: "点击字段输入，支持粘贴。代理请在通用设置中配置。", en: "Click a field to type or paste. Set the proxy in General." },
+    tr_clear_failed => { zh: "无法清除系统密钥", en: "Could not clear the stored key" },
+    tr_cleared => { zh: "已清除密钥", en: "Key cleared" },
+    tr_saved => { zh: "已保存", en: "Saved" },
+    tr_write_failed => { zh: "无法写入系统凭据库", en: "Could not write to the system credential store" },
+    tr_save_failed => { zh: "配置保存失败", en: "Could not save settings" },
+    tr_offline => { zh: "需 macOS 26+ 和已下载语言包，请切换 Azure / OpenAI", en: "Requires macOS 26+ and downloaded language packs. Switch to Azure or OpenAI." },
+    tr_controls => { zh: "配置包含控制字符", en: "Settings contain control characters" },
+    tr_url_invalid => { zh: "地址不能包含凭据、空格或参数", en: "URL cannot contain credentials, spaces or parameters" },
+    tr_credentials => { zh: "系统凭据不可用", en: "System credential store unavailable" },
+    tr_bad => { zh: "翻译响应不完整或 ID 不匹配", en: "Incomplete response or mismatched IDs" },
+    tr_missing_key => { zh: "请在设置页配置翻译密钥", en: "Set a translation key in Settings" },
+    tr_missing_region => { zh: "请配置 Region", en: "Set the Azure region" },
+    tr_endpoint => { zh: "请检查 Base URL 和 Model", en: "Check the base URL and model" },
+    tr_network => { zh: "网络或代理错误，请检查连接", en: "Network or proxy error. Check your connection." },
+    tr_cancelled => { zh: "已取消", en: "Cancelled" },
+    tr_too_large => { zh: "翻译响应过大", en: "Translation response too large" },
+    tr_rate => { zh: "额度不足或请求过快", en: "Quota exceeded or too many requests" },
+    tr_auth => { zh: "请检查密钥和区域", en: "Check your key and region" },
+    tr_request => { zh: "请检查服务地址、模型或请求长度", en: "Check the URL, model or request length" },
+    tr_timeout => { zh: "离线翻译超时", en: "Offline translation timed out" },
+    tr_failed => { zh: "离线翻译失败", en: "Offline translation failed" },
+    tr_language => { zh: "语种无法识别或不支持", en: "Unrecognized or unsupported language" },
+    tr_pack => { zh: "未安装语言包，请在系统设置中下载", en: "Download the missing language pack in System Settings" },
 
     // ── Pin window ──────────────────────────────────────────────────────────
     quick_ocr_busy => { zh: "正在识别文字… · Esc 取消", en: "Recognizing text… · Esc to cancel" },
@@ -661,6 +717,93 @@ mod tests {
                 "placeholder count differs for {key}"
             );
         }
+    }
+
+    #[test]
+    fn translation_keys_are_complete_in_both_locales() {
+        let required = [
+            "tr_recognizing",
+            "tr_no_text",
+            "tr_translating",
+            "tr_show_translation",
+            "tr_show_source",
+            "tr_lang_zh",
+            "tr_lang_en",
+            "tr_lang_ja",
+            "tr_lang_ko",
+            "tr_lang_fr",
+            "tr_close",
+            "tr_compare",
+            "tr_copy_source",
+            "tr_copy_translation",
+            "tr_target",
+            "tr_title",
+            "tr_apple",
+            "tr_azure",
+            "tr_openai",
+            "tr_engine",
+            "tr_region",
+            "tr_base_url",
+            "tr_model",
+            "tr_clear",
+            "tr_key",
+            "tr_save",
+            "tr_cancel",
+            "tr_privacy",
+            "tr_hint",
+            "tr_clear_failed",
+            "tr_cleared",
+            "tr_saved",
+            "tr_write_failed",
+            "tr_save_failed",
+            "tr_offline",
+            "tr_controls",
+            "tr_url_invalid",
+            "tr_credentials",
+            "tr_bad",
+            "tr_missing_key",
+            "tr_missing_region",
+            "tr_endpoint",
+            "tr_network",
+            "tr_cancelled",
+            "tr_too_large",
+            "tr_rate",
+            "tr_auth",
+            "tr_request",
+            "tr_timeout",
+            "tr_failed",
+            "tr_language",
+            "tr_pack",
+        ];
+        let zh_entries = Locale::ZhHans.strings().entries();
+        let en_entries = Locale::En.strings().entries();
+        for key in required {
+            let zh_text = zh_entries
+                .iter()
+                .find_map(|(k, text)| (*k == key).then_some(*text))
+                .unwrap_or_else(|| panic!("missing zh key {key}"));
+            let en_text = en_entries
+                .iter()
+                .find_map(|(k, text)| (*k == key).then_some(*text))
+                .unwrap_or_else(|| panic!("missing en key {key}"));
+            assert!(
+                !zh_text.is_empty() && !en_text.is_empty(),
+                "blank translation string for {key}"
+            );
+            assert_eq!(
+                zh_text.matches("{}").count(),
+                en_text.matches("{}").count(),
+                "placeholder count differs for {key}"
+            );
+        }
+        let zh = Locale::ZhHans.strings();
+        let en = Locale::En.strings();
+        assert_eq!(zh.slot_global_translate, "原地翻译");
+        assert_eq!(en.slot_global_translate, "Translate in place");
+        assert_eq!(zh.tip_translate, "翻译");
+        assert_eq!(en.tip_translate, "Translate");
+        assert_eq!(fill(zh.tr_engine, &[&"Azure"]), "翻译引擎 Azure › 点击切换");
+        assert_eq!(fill(en.tr_engine, &[&"Azure"]), "Engine Azure › Click to switch");
     }
 
     #[test]

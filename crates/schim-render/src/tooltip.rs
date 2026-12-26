@@ -81,7 +81,7 @@ pub fn toolbar_tooltip(
         ToolbarButtonKind::Redo => with_key(t.tip_redo, REDO),
         ToolbarButtonKind::Pin => with_key(t.tip_pin, &shortcuts.local_pin.display_platform()),
         ToolbarButtonKind::Ocr => with_key(t.tip_ocr, &shortcuts.local_ocr.display_platform()),
-        ToolbarButtonKind::Translate => "翻译 / Translate".into(),
+        ToolbarButtonKind::Translate => t.tip_translate.into(),
         ToolbarButtonKind::RecordMp4 => t.tip_record_mp4.to_owned(),
         ToolbarButtonKind::RecordGif => t.tip_record_gif.to_owned(),
         ToolbarButtonKind::ScrollCapture => with_key(
@@ -269,6 +269,7 @@ mod tests {
             ToolbarButtonKind::Redo,
             ToolbarButtonKind::Pin,
             ToolbarButtonKind::Ocr,
+            ToolbarButtonKind::Translate,
             ToolbarButtonKind::RecordMp4,
             ToolbarButtonKind::RecordGif,
             ToolbarButtonKind::Save,
@@ -304,6 +305,8 @@ mod tests {
         };
         assert_ne!(zh, en, "Chinese and English labels should differ");
         assert!(zh.contains(&"贴到屏幕  T".to_owned()), "{zh:?}");
+        assert!(zh.contains(&"翻译".to_owned()), "{zh:?}");
+        assert!(en.contains(&"Translate".to_owned()), "{en:?}");
         assert!(en.contains(&"Click-Through  P".to_owned()), "{en:?}");
         let copy_finish = if cfg!(windows) {
             "Copy and Finish  Enter"
