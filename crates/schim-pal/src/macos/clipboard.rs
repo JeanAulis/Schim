@@ -1,6 +1,7 @@
 //! macOS NSPasteboard clipboard integration for text, file URLs, and Retina PNG images.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
@@ -11,6 +12,12 @@ use schim_core::RgbaFrame;
 use schim_core::recording::resolve_clipboard_file_path;
 
 use crate::{ClipboardProvider, PalError};
+
+static PASTEBOARD_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_pasteboard() -> MutexGuard<'static, ()> {
+    PASTEBOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Debug, Default)]
 pub struct MacClipboard;
@@ -53,10 +60,12 @@ fn write_file_url_to_pasteboard(pb: &NSPasteboard, path: &Path) -> Result<(), Pa
 
 impl ClipboardProvider for MacClipboard {
     fn change_count(&self) -> Option<isize> {
-        Some(NSPasteboard::generalPasteboard().changeCount())
+        let _guard = lock_pasteboard();
+        objc2::rc::autoreleasepool(|_| Some(NSPasteboard::generalPasteboard().changeCount()))
     }
 
     fn read_text(&self) -> Option<String> {
+        let _guard = lock_pasteboard();
         objc2::rc::autoreleasepool(|_| {
             let pb = NSPasteboard::generalPasteboard();
             unsafe { pb.stringForType(NSPasteboardTypeString) }.map(|s| s.to_string())
@@ -64,36 +73,45 @@ impl ClipboardProvider for MacClipboard {
     }
 
     fn copy_text(&self, text: &str) -> Result<(), PalError> {
-        let pb = NSPasteboard::generalPasteboard();
-        pb.clearContents();
-        let ns_str = NSString::from_str(text);
-        let ok = unsafe { pb.setString_forType(&ns_str, NSPasteboardTypeString) };
-        if ok {
-            Ok(())
-        } else {
-            Err(PalError::ClipboardFailed(
-                "NSPasteboard failed to write UTF-8 text".into(),
-            ))
-        }
+        let _guard = lock_pasteboard();
+        objc2::rc::autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let ns_str = NSString::from_str(text);
+            let ok = unsafe { pb.setString_forType(&ns_str, NSPasteboardTypeString) };
+            if ok {
+                Ok(())
+            } else {
+                Err(PalError::ClipboardFailed(
+                    "NSPasteboard failed to write UTF-8 text".into(),
+                ))
+            }
+        })
     }
 
     fn copy_file_url(&self, path: &Path) -> Result<(), PalError> {
-        let pb = NSPasteboard::generalPasteboard();
-        write_file_url_to_pasteboard(&pb, path)
+        let _guard = lock_pasteboard();
+        objc2::rc::autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            write_file_url_to_pasteboard(&pb, path)
+        })
     }
 
     fn copy_png_bytes(&self, png_bytes: &[u8]) -> Result<(), PalError> {
-        let pb = NSPasteboard::generalPasteboard();
-        pb.clearContents();
-        let ns_data = NSData::with_bytes(png_bytes);
-        let ok = unsafe { pb.setData_forType(Some(&ns_data), NSPasteboardTypePNG) };
-        if ok {
-            Ok(())
-        } else {
-            Err(PalError::ClipboardFailed(
-                "NSPasteboard failed to write PNG data".into(),
-            ))
-        }
+        let _guard = lock_pasteboard();
+        objc2::rc::autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let ns_data = NSData::with_bytes(png_bytes);
+            let ok = unsafe { pb.setData_forType(Some(&ns_data), NSPasteboardTypePNG) };
+            if ok {
+                Ok(())
+            } else {
+                Err(PalError::ClipboardFailed(
+                    "NSPasteboard failed to write PNG data".into(),
+                ))
+            }
+        })
     }
 
     fn copy_rgba_frame(&self, frame: &RgbaFrame) -> Result<(), PalError> {
@@ -180,5 +198,21 @@ mod tests {
 
         pb.clearContents();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_read_text_calls_do_not_crash() {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..10 {
+                        let _ = MacClipboard::new().read_text();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
     }
 }

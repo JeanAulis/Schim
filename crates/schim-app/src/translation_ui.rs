@@ -516,6 +516,19 @@ impl Preferences {
         repeat: bool,
         window: Option<&Arc<Window>>,
     ) {
+        self.handle_key_with_reader(logical_key, primary, repeat, window, || {
+            schim_pal::platform::default_clipboard().read_text()
+        });
+    }
+
+    fn handle_key_with_reader(
+        &mut self,
+        logical_key: &winit::keyboard::Key,
+        primary: bool,
+        repeat: bool,
+        window: Option<&Arc<Window>>,
+        reader: impl FnOnce() -> Option<String> + Send + 'static,
+    ) {
         use winit::keyboard::{Key, NamedKey};
         if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             *self = Self::default();
@@ -525,8 +538,8 @@ impl Preferences {
             self.pending = None;
             return;
         }
-        let paste = primary
-            && matches!(logical_key, Key::Character(k) if k.eq_ignore_ascii_case("v"));
+        let paste =
+            primary && matches!(logical_key, Key::Character(k) if k.eq_ignore_ascii_case("v"));
         if paste {
             if repeat {
                 return;
@@ -534,9 +547,7 @@ impl Preferences {
             self.pending = None;
             let field = self.field;
             let weak = window.map(Arc::downgrade);
-            self.pending = Some(spawn_paste(field, weak, || {
-                schim_pal::platform::default_clipboard().read_text()
-            }));
+            self.pending = Some(spawn_paste(field, weak, reader));
             self.message = "";
             return;
         }
@@ -597,7 +608,11 @@ mod pending_tests {
     use super::*;
     use schim_core::PointF;
     use std::{
-        sync::mpsc,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
         time::{Duration, Instant},
     };
     use winit::keyboard::Key;
@@ -744,26 +759,55 @@ mod pending_tests {
 
     #[test]
     fn paste_shortcut_only_spawns_background_read_for_editable_fields() {
+        let calls = Arc::new(AtomicUsize::new(0));
         let mut p = Preferences {
             open: true,
             field: 0,
             ..Default::default()
         };
-        p.handle_key(&Key::Character("v".into()), true, false, None);
+        let calls_in_non_editable = Arc::clone(&calls);
+        p.handle_key_with_reader(&Key::Character("v".into()), true, false, None, move || {
+            calls_in_non_editable.fetch_add(1, Ordering::Relaxed);
+            None
+        });
         assert!(p.pending.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
 
+        let calls_on_repeat = Arc::clone(&calls);
         let mut p = Preferences {
             open: true,
             field: 1,
             ..Default::default()
         };
-        p.handle_key(&Key::Character("v".into()), true, false, None);
-        assert!(p.pending.is_some());
+        p.handle_key_with_reader(&Key::Character("v".into()), true, true, None, move || {
+            calls_on_repeat.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+        assert!(p.pending.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
 
         let (old_tx, old_rx) = mpsc::channel();
         let mut p = pending_pref(1, old_rx);
-        p.handle_key(&Key::Character("v".into()), true, false, None);
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let calls_in_thread = Arc::clone(&calls);
+        p.handle_key_with_reader(&Key::Character("v".into()), true, false, None, move || {
+            gate_rx.recv().unwrap();
+            calls_in_thread.fetch_add(1, Ordering::Relaxed);
+            Some("注入文本".into())
+        });
         assert!(p.pending.is_some());
         assert!(old_tx.send(Some("old".into())).is_err());
+        p.poll_pending();
+        assert!(p.pending.is_some());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        gate_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while p.pending.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            p.poll_pending();
+        }
+        assert!(p.pending.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(p.config.region, "注入文本");
     }
 }

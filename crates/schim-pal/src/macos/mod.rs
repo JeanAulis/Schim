@@ -8,8 +8,8 @@ pub mod ime;
 pub mod ocr;
 pub mod permissions;
 pub mod recorder;
-pub mod tray;
 pub mod translation;
+pub mod tray;
 pub mod updater;
 pub mod window;
 
