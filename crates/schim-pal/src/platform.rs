@@ -543,9 +543,8 @@ mod platform_isolation_tests {
                 .collect()
         }
         fn has_bypass(args: &[String]) -> bool {
-            args.windows(2).any(|pair| {
-                pair[0] == "--noproxy" && pair[1].as_str() == "localhost,127.0.0.1,::1"
-            })
+            args.windows(2)
+                .any(|pair| pair[0] == "--noproxy" && pair[1].as_str() == "localhost,127.0.0.1,::1")
         }
 
         let system = NetworkProxy::default();
