@@ -203,7 +203,7 @@ fn prepare_proxy_save(message: &mut String, error: &mut bool, until: &mut Option
 }
 
 struct ProxyDialog {
-    _process: Option<schim_pal::network::ProxyProcess>,
+    _process: Option<schim_pal::platform::network::ProxyProcess>,
     original: schim_core::network::NetworkProxy,
     result: std::sync::mpsc::Receiver<std::io::Result<Option<String>>>,
 }
@@ -241,7 +241,7 @@ impl ProxyDialog {
         let (tx, result) = std::sync::mpsc::channel();
 
         let address = original.address().to_owned();
-        let process = schim_pal::network::prompt_proxy(&address, move |answer| {
+        let process = schim_pal::platform::network::prompt_proxy(&address, move |answer| {
             Self::publish(tx, answer, || {
                 let _ = events.send_event(crate::AppUserEvent::ProxyDialogFinished);
             });
@@ -610,6 +610,7 @@ impl SettingsWindow {
         };
         self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
         if self.pending_confirmation.is_none() {
+            self.translation.poll_pending();
             self.translation
                 .draw(&mut self.scene, text_engine, self.scale_factor, dark);
         }
@@ -923,8 +924,9 @@ impl SettingsWindow {
     pub fn on_key_input(&mut self, event: &KeyEvent) -> SettingsOutcome {
         if self.translation.open {
             if event.state == ElementState::Pressed {
+                let window = Arc::clone(&self.window);
                 self.translation
-                    .key(event, primary_modifier(self.modifiers));
+                    .key(event, primary_modifier(self.modifiers), &window);
             }
             return SettingsOutcome::Redraw;
         }

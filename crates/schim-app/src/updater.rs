@@ -378,7 +378,7 @@ where
     });
     let expected_sha = resolve_expected_sha256(update, dmg_name, &user_agent)?;
     #[cfg(windows)]
-    let actual_sha = schim_pal::windows::verify_download(&tmp_dmg, &expected_sha)
+    let actual_sha = schim_pal::platform::verify_download(&tmp_dmg, &expected_sha)
         .map_err(|_| t.update_err_checksum_mismatch.to_string())?;
     #[cfg(not(windows))]
     {
@@ -403,7 +403,7 @@ where
         version: update.version.clone(),
     });
     #[cfg(windows)]
-    schim_pal::windows::update::stage_executable(&tmp_dmg, &target_app, &actual_sha)
+    schim_pal::platform::stage_executable(&tmp_dmg, &target_app, &actual_sha)
         .map_err(pal_err_message)?;
     #[cfg(not(windows))]
     schim_pal::platform::install_dmg_into_app_bundle(&tmp_dmg, &work_dir, &target_app)

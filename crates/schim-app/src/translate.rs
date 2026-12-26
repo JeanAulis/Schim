@@ -2,7 +2,7 @@ use schim_core::translation::Block;
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
@@ -203,35 +203,16 @@ fn fenced_json_and_truncated_transport() {
     assert!(parse_response(&vec![b'0'; LIMIT + 4], Some(0)).is_err());
     assert_eq!(parse_response(b"{}200", Some(0)).unwrap(), json!({}));
 }
-#[cfg(windows)]
-pub fn hidden(name: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut c = Command::new(
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
-            .join("System32")
-            .join(name),
-    );
-    c.creation_flags(0x08000000);
-    c
-}
 const NET: &str = "网络或代理错误，请检查连接";
 const LIMIT: usize = 4 * 1024 * 1024;
 fn request(data: String, cancel: &AtomicBool) -> Result<Value> {
-    #[cfg(windows)]
-    let mut cmd = hidden("curl.exe");
-    #[cfg(not(windows))]
-    let mut cmd = Command::new("/usr/bin/curl");
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消");
     }
-    let policy = schim_pal::network::proxy();
-    schim_pal::network::configure_curl(&mut cmd, &policy).map_err(|_| NET)?;
-    if policy.mode != schim_core::network::ProxyMode::Direct
-        && (data.starts_with("url = \"http://localhost:")
-            || data.starts_with("url = \"http://127.0.0.1:"))
-    {
-        cmd.args(["--noproxy", "localhost,127.0.0.1,::1"]);
-    }
+    let bypass_loopback = data.starts_with("url = \"http://localhost:")
+        || data.starts_with("url = \"http://127.0.0.1:")
+        || data.starts_with("url = \"http://[::1]:");
+    let mut cmd = schim_pal::platform::translation_curl(bypass_loopback).map_err(|_| NET)?;
     let mut child = cmd
         .args([
             "-gs",
@@ -337,91 +318,17 @@ fn ids() {
     assert!(aligned(&json!([{"id":0,"text":"a"},{"id":0,"text":"b"}]), 2).is_err());
     assert!(aligned(&json!([]), 1).is_err());
 }
-#[cfg(not(apple_translate))]
-fn local(_: &[String], _: &str, _: &AtomicBool) -> Result<Vec<String>> {
-    Err(OFFLINE)
-}
-
-#[cfg(any(apple_translate, test))]
-fn wait_local(
-    rx: std::sync::mpsc::Receiver<Result<Vec<String>>>,
-    cancel: &AtomicBool,
-) -> Result<Vec<String>> {
-    use std::sync::mpsc::RecvTimeoutError;
-    let deadline = std::time::Instant::now() + Duration::from_secs(35);
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("已取消");
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err("离线翻译超时");
-        }
-        match rx.recv_timeout(Duration::from_millis(60)) {
-            Ok(reply) => return reply,
-            Err(RecvTimeoutError::Disconnected) => return Err("离线翻译失败"),
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-    }
-}
-#[test]
-fn offline_wait_cancels_without_callback() {
-    let (_tx, rx) = std::sync::mpsc::channel();
-    let flag = AtomicBool::new(false);
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            std::thread::sleep(Duration::from_millis(10));
-            flag.store(true, Ordering::Relaxed)
-        });
-        assert_eq!(wait_local(rx, &flag), Err("已取消"));
-    });
-    assert!(matches!(run(vec![], "en", &flag), Err("已取消")));
-}
-#[cfg(apple_translate)]
 fn local(rows: &[String], target: &str, cancel: &AtomicBool) -> Result<Vec<String>> {
-    use std::{
-        ffi::{CStr, CString, c_char, c_void},
-        sync::mpsc,
-    };
-    type Tx = mpsc::Sender<Result<Vec<String>>>;
-    extern "C" fn reply(token: usize, status: i32, data: *const c_char) {
-        // The Swift task owns this sender until its single callback, even after Rust stops waiting.
-        let tx = unsafe { Box::from_raw(token as *mut Tx) };
-        let _ = tx.send(match status {
-            0 if !data.is_null() => {
-                serde_json::from_slice(unsafe { CStr::from_ptr(data) }.to_bytes()).map_err(|_| BAD)
-            }
-            1 => Err(OFFLINE),
-            2 => Err("语种无法识别或不支持"),
-            3 => Err("未安装语言包，请在系统设置中下载"),
-            _ => Err("离线翻译失败"),
-        });
-    }
-    unsafe extern "C" {
-        fn schim_translate(
-            input: *const c_char,
-            target: *const c_char,
-            token: usize,
-            callback: extern "C" fn(usize, i32, *const c_char),
-        ) -> *mut c_void;
-        fn schim_translation_finish(handle: *mut c_void, cancel: bool);
-    }
-    let (tx, rx): (Tx, _) = mpsc::channel();
-    let input = CString::new(json!(rows).to_string()).unwrap();
-    let target = CString::new(target).map_err(|_| BAD)?;
-    let handle = unsafe {
-        schim_translate(
-            input.as_ptr(),
-            target.as_ptr(),
-            Box::into_raw(Box::new(tx)) as usize,
-            reply,
-        )
-    };
-    let result = wait_local(rx, cancel);
-    // Balance passRetained once, independently of the callback's lifetime.
-    if !handle.is_null() {
-        unsafe { schim_translation_finish(handle, result.is_err()) }
-    }
-    result
+    use schim_pal::platform::LocalTranslationError as E;
+    schim_pal::platform::translate_local(rows, target, cancel).map_err(|e| match e {
+        E::Unavailable => OFFLINE,
+        E::Language => "语种无法识别或不支持",
+        E::Pack => "未安装语言包，请在系统设置中下载",
+        E::Failed => "离线翻译失败",
+        E::BadResponse => BAD,
+        E::Cancelled => "已取消",
+        E::Timeout => "离线翻译超时",
+    })
 }
 
 #[test]

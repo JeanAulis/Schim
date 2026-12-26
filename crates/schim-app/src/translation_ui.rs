@@ -323,8 +323,63 @@ pub struct Preferences {
     secret: String,
     field: usize,
     message: &'static str,
+    pending: Option<(usize, std::sync::mpsc::Receiver<Option<String>>)>,
 }
+
+fn spawn_paste(
+    field: usize,
+    window: Option<std::sync::Weak<Window>>,
+    read: impl FnOnce() -> Option<String> + Send + 'static,
+) -> (usize, mpsc::Receiver<Option<String>>) {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let pasted = read();
+        if tx.send(pasted).is_ok()
+            && let Some(w) = window.as_ref().and_then(|w| w.upgrade())
+        {
+            w.request_redraw();
+        }
+    });
+    (field, rx)
+}
+
 impl Preferences {
+    fn field_value_mut(&mut self, field: usize) -> Option<&mut String> {
+        match field {
+            1 => Some(&mut self.config.region),
+            2 => Some(&mut self.config.url),
+            3 => Some(&mut self.config.model),
+            5 => Some(&mut self.secret),
+            _ => None,
+        }
+    }
+
+    /// Applies a completed background clipboard read (or drops it if the field/window changed).
+    pub fn poll_pending(&mut self) {
+        let Some((field, rx)) = self.pending.as_ref() else {
+            return;
+        };
+        let field = *field;
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending = None;
+                return;
+            }
+        };
+        self.pending = None;
+        if !self.open || self.field != field {
+            return;
+        }
+        if let Some(text) = result
+            && let Some(value) = self.field_value_mut(field)
+        {
+            *value = text;
+            self.message = "";
+        }
+    }
+
     pub fn draw(&self, scene: &mut Scene, te: &mut TextEngine, s: f32, dark: bool) {
         let label = |scene: &mut Scene, te: &mut TextEngine, s, r, text: &str, active| {
             themed_label(scene, te, s, r, text, active, dark)
@@ -400,6 +455,7 @@ impl Preferences {
             return false;
         }
         if RectF::new(193., 30., 482., 288.).contains(p) && (p.y - 30.) % 36. < 32. {
+            self.pending = None;
             self.field = ((p.y - 30.) / 36.) as usize;
             self.message = "";
             match self.field {
@@ -449,35 +505,59 @@ impl Preferences {
             .and_then(|_| std::fs::write(path, toml::to_string(c).unwrap()))
             .map_err(|_| "配置保存失败")
     }
-    pub fn key(&mut self, e: &winit::event::KeyEvent, primary: bool) {
+    pub fn key(&mut self, e: &winit::event::KeyEvent, primary: bool, window: &Arc<Window>) {
+        self.handle_key(&e.logical_key, primary, e.repeat, Some(window));
+    }
+
+    fn handle_key(
+        &mut self,
+        logical_key: &winit::keyboard::Key,
+        primary: bool,
+        repeat: bool,
+        window: Option<&Arc<Window>>,
+    ) {
+        self.handle_key_with_reader(logical_key, primary, repeat, window, || {
+            schim_pal::platform::default_clipboard().read_text()
+        });
+    }
+
+    fn handle_key_with_reader(
+        &mut self,
+        logical_key: &winit::keyboard::Key,
+        primary: bool,
+        repeat: bool,
+        window: Option<&Arc<Window>>,
+        reader: impl FnOnce() -> Option<String> + Send + 'static,
+    ) {
         use winit::keyboard::{Key, NamedKey};
-        if e.logical_key == Key::Named(NamedKey::Escape) {
+        if matches!(logical_key, Key::Named(NamedKey::Escape)) {
             *self = Self::default();
             return;
         }
-        let value = match self.field {
-            1 => &mut self.config.region,
-            2 => &mut self.config.url,
-            3 => &mut self.config.model,
-
-            5 => &mut self.secret,
-            _ => return,
+        if !matches!(self.field, 1 | 2 | 3 | 5) {
+            self.pending = None;
+            return;
+        }
+        let paste =
+            primary && matches!(logical_key, Key::Character(k) if k.eq_ignore_ascii_case("v"));
+        if paste {
+            if repeat {
+                return;
+            }
+            self.pending = None;
+            let field = self.field;
+            let weak = window.map(Arc::downgrade);
+            self.pending = Some(spawn_paste(field, weak, reader));
+            self.message = "";
+            return;
+        }
+        self.pending = None;
+        let Some(value) = self.field_value_mut(self.field) else {
+            return;
         };
-        match &e.logical_key {
+        match logical_key {
             Key::Named(NamedKey::Backspace) => {
                 value.pop();
-            }
-            Key::Character(k) if primary && k.eq_ignore_ascii_case("v") => {
-                #[cfg(windows)]
-                let pasted = schim_pal::windows::WindowsClipboard::read_unicode_text();
-                #[cfg(not(windows))]
-                let pasted = std::process::Command::new("/usr/bin/pbpaste")
-                    .output()
-                    .ok()
-                    .and_then(|out| String::from_utf8(out.stdout).ok());
-                if let Some(text) = pasted {
-                    *value = text
-                }
             }
             Key::Character(k) if !primary => value.push_str(k),
             _ => {}
@@ -521,4 +601,213 @@ fn preferences_release_outside_clicks() {
     assert!(p.click(PointF::new(225., 350.)));
     assert!(!p.click(PointF::new(30., 90.)));
     assert!(!p.open);
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+    use schim_core::PointF;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        time::{Duration, Instant},
+    };
+    use winit::keyboard::Key;
+
+    fn pending_pref(field: usize, rx: mpsc::Receiver<Option<String>>) -> Preferences {
+        Preferences {
+            open: true,
+            field,
+            pending: Some((field, rx)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn slow_clipboard_read_does_not_block_and_applies_unicode_and_empty() {
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let started = Instant::now();
+        let (field, rx) = spawn_paste(2, None, move || {
+            gate_rx.recv().unwrap();
+            Some("https://例子.org/v1".into())
+        });
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(field, 2);
+        let mut p = pending_pref(field, rx);
+        p.config.url = "old".into();
+        p.poll_pending();
+        assert!(p.pending.is_some());
+        assert_eq!(p.config.url, "old");
+        gate_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while p.pending.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            p.poll_pending();
+        }
+        assert!(p.pending.is_none());
+        assert_eq!(p.config.url, "https://例子.org/v1");
+
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(1, rx);
+        p.config.region = "old".into();
+        tx.send(Some(String::new())).unwrap();
+        p.poll_pending();
+        assert_eq!(p.config.region, "");
+    }
+
+    #[test]
+    fn none_and_disconnected_clipboard_keep_original_values() {
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(3, rx);
+        p.config.model = "model".into();
+        tx.send(None).unwrap();
+        p.poll_pending();
+        assert!(p.pending.is_none());
+        assert_eq!(p.config.model, "model");
+
+        let (tx, rx) = mpsc::channel::<Option<String>>();
+        let mut p = pending_pref(5, rx);
+        p.secret = "secret".into();
+        drop(tx);
+        p.poll_pending();
+        assert!(p.pending.is_none());
+        assert_eq!(p.secret, "secret");
+    }
+
+    #[test]
+    fn switching_field_or_engine_drops_pending_result() {
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(1, rx);
+        p.config.region = "old".into();
+        p.config.url = "url".into();
+        assert!(p.click(PointF::new(200., 30. + 2. * 36. + 5.)));
+        assert!(p.pending.is_none());
+        assert_eq!(p.field, 2);
+        let _ = tx.send(Some("late".into()));
+        p.poll_pending();
+        assert_eq!(p.config.region, "old");
+        assert_eq!(p.config.url, "url");
+
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(1, rx);
+        p.config.region = "keep".into();
+        assert!(p.click(PointF::new(200., 35.)));
+        assert!(p.pending.is_none());
+        let _ = tx.send(Some("late".into()));
+        p.poll_pending();
+        assert_eq!(p.config.region, "keep");
+    }
+
+    #[test]
+    fn save_and_close_drop_pending_without_applying_late_results() {
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(1, rx);
+        p.config.region = "bad\ncontrol".into();
+        assert!(p.click(PointF::new(200., 30. + 6. * 36. + 5.)));
+        assert!(p.pending.is_none());
+        let _ = tx.send(Some("late".into()));
+        p.poll_pending();
+        assert_eq!(p.config.region, "bad\ncontrol");
+
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(1, rx);
+        p.config.region = "keep".into();
+        p.open = false;
+        let _ = tx.send(Some("late".into()));
+        p.poll_pending();
+        assert!(p.pending.is_none());
+        assert_eq!(p.config.region, "keep");
+
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(1, rx);
+        p.config.region = "keep".into();
+        assert!(p.click(PointF::new(20., 280.)));
+        assert!(p.pending.is_none());
+        assert!(!p.open);
+        assert!(p.click(PointF::new(20., 280.)));
+        assert!(p.open && p.pending.is_none());
+        let _ = tx.send(Some("late".into()));
+        p.poll_pending();
+        assert!(p.pending.is_none());
+    }
+
+    #[test]
+    fn manual_edit_drops_pending_and_ignores_late_clipboard_result() {
+        let (tx, rx) = mpsc::channel();
+        let mut p = pending_pref(1, rx);
+        p.config.region = "ab".into();
+        p.handle_key(&Key::Character("c".into()), false, false, None);
+        assert!(p.pending.is_none());
+        assert_eq!(p.config.region, "abc");
+        let _ = tx.send(Some("late".into()));
+        p.poll_pending();
+        assert_eq!(p.config.region, "abc");
+
+        let mut p = Preferences {
+            open: true,
+            field: 1,
+            ..Default::default()
+        };
+        p.config.region = "keep".into();
+        p.handle_key(&Key::Character("v".into()), true, true, None);
+        assert!(p.pending.is_none());
+        assert_eq!(p.config.region, "keep");
+    }
+
+    #[test]
+    fn paste_shortcut_only_spawns_background_read_for_editable_fields() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut p = Preferences {
+            open: true,
+            field: 0,
+            ..Default::default()
+        };
+        let calls_in_non_editable = Arc::clone(&calls);
+        p.handle_key_with_reader(&Key::Character("v".into()), true, false, None, move || {
+            calls_in_non_editable.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+        assert!(p.pending.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let calls_on_repeat = Arc::clone(&calls);
+        let mut p = Preferences {
+            open: true,
+            field: 1,
+            ..Default::default()
+        };
+        p.handle_key_with_reader(&Key::Character("v".into()), true, true, None, move || {
+            calls_on_repeat.fetch_add(1, Ordering::Relaxed);
+            None
+        });
+        assert!(p.pending.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let (old_tx, old_rx) = mpsc::channel();
+        let mut p = pending_pref(1, old_rx);
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let calls_in_thread = Arc::clone(&calls);
+        p.handle_key_with_reader(&Key::Character("v".into()), true, false, None, move || {
+            gate_rx.recv().unwrap();
+            calls_in_thread.fetch_add(1, Ordering::Relaxed);
+            Some("注入文本".into())
+        });
+        assert!(p.pending.is_some());
+        assert!(old_tx.send(Some("old".into())).is_err());
+        p.poll_pending();
+        assert!(p.pending.is_some());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        gate_tx.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while p.pending.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            p.poll_pending();
+        }
+        assert!(p.pending.is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(p.config.region, "注入文本");
+    }
 }
