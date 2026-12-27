@@ -565,6 +565,7 @@ impl SettingsWindow {
                     id: c.id,
                     name: &c.name,
                     model: &c.model,
+                    target: c.target,
                     engine: c.engine,
                     active: c.id == self.config.translation.id,
                     proxy: c.proxy.as_ref().map(|p| p.mode),
@@ -574,22 +575,7 @@ impl SettingsWindow {
         }
         let dirty = service.dirty;
         let feedback = service.result;
-        let proxy = self.active_category == SettingsCategory::Proxy && service.checked;
-        let t = i18n::t();
-        let status = match feedback {
-            Some((_, true)) if proxy && dirty => t.form_draft_failed,
-            Some((_, true)) if proxy => t.form_saved_failed,
-            Some((msg, true)) => msg,
-            Some((_, false)) if proxy && dirty => t.form_draft_ok,
-            Some((_, false)) if proxy => t.form_saved_ok,
-            _ if dirty => t.form_dirty,
-            _ if (proxy || self.active_category == SettingsCategory::Translation)
-                && self.status_message == t.settings_status_ready =>
-            {
-                t.form_save_hint
-            }
-            _ => &self.status_message,
-        };
+        let status = services::footer(self.active_category, &service, &self.status_message);
         let view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
@@ -666,9 +652,10 @@ impl SettingsWindow {
             body_scroll_y: self.body_scroll_y,
             log_scroll_y: self.log_scroll_y,
             status_message: status,
-            status_saved: !dirty && self.saved_until.is_some(),
+            status_saved: !dirty
+                && (self.saved_until.is_some() || matches!(feedback, Some((_, false)))),
             status_is_error: matches!(feedback, Some((_, true)))
-                || (!dirty && self.status_is_error),
+                || (feedback.is_none() && !dirty && self.status_is_error),
         };
         self.layout = schim_render::settings_view::draw_settings_with_feedback(
             &mut self.scene,
@@ -1263,6 +1250,10 @@ impl SettingsWindow {
             self.feedback.reset();
             if let Some(editor) = self.editor() {
                 editor.focus(None)
+            }
+            if !self.status_is_error {
+                self.saved_until = None;
+                self.status_message = i18n::t().settings_status_ready.into();
             }
             self.active_category = cat;
             self.body_scroll_y = 0.0;

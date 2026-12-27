@@ -1239,9 +1239,21 @@ fn draw_footer(
         let status_max_w = (status_right - main_x - CONTENT_PAD_X - 16.0).max(120.0);
         let (_, sh) =
             text_engine.measure_styled_text(view.status_message, status_style, Some(status_max_w));
+        // The full diagnostic stays next to its action. Bound the footer at
+        // minimum window width so it cannot draw over the content above it.
+        let compact;
+        let (message, sh) = if sh > FOOTER_H - 4. {
+            compact = services::fit(text_engine, view.status_message, status_style, status_max_w);
+            let h = text_engine
+                .measure_styled_text(&compact, status_style, None)
+                .1;
+            (compact.as_str(), h)
+        } else {
+            (view.status_message, sh)
+        };
         text_engine.draw_styled_text(
             scene,
-            view.status_message,
+            message,
             PointF::new(
                 main_x + CONTENT_PAD_X + view.values.feedback.shake_x,
                 footer_y + (FOOTER_H - sh) * 0.5,
@@ -5186,7 +5198,10 @@ fn build_dropdown_options(
             [None, Some(System), Some(Direct), Some(Custom)]
                 .into_iter()
                 .map(|mode| DropdownOption {
-                    label: mode.map_or(t.form_inherit, proxy_label).into(),
+                    label: mode.map_or_else(
+                        || i18n::fill(t.form_global, &[&proxy_label(values.service.global_mode)]),
+                        |mode| proxy_label(mode).into(),
+                    ),
                     selected: mode
                         == (!values.service.inherit).then_some(values.service.proxy_mode),
                     swatch: None,
@@ -5225,16 +5240,7 @@ fn build_dropdown_options(
         DropdownId::TranslationTarget | DropdownId::ProxyProtocol => {
             let service = &values.service;
             let (labels, selected): (&[&str], usize) = match dd_id {
-                DropdownId::TranslationTarget => (
-                    &[
-                        t.tr_lang_zh,
-                        t.tr_lang_en,
-                        t.tr_lang_ja,
-                        t.tr_lang_ko,
-                        t.tr_lang_fr,
-                    ],
-                    service.target,
-                ),
+                DropdownId::TranslationTarget => (&languages(t), service.target),
                 _ => (&PROTOCOLS, service.protocol),
             };
             labels
@@ -5546,6 +5552,16 @@ fn gpu_power_label(pref: GpuPowerPreference) -> &'static str {
         GpuPowerPreference::HighPerformance => t.opt_gpu_high,
         GpuPowerPreference::LowPower => t.opt_gpu_low,
     }
+}
+
+fn languages(t: &i18n::Strings) -> [&'static str; 5] {
+    [
+        t.tr_lang_zh,
+        t.tr_lang_en,
+        t.tr_lang_ja,
+        t.tr_lang_ko,
+        t.tr_lang_fr,
+    ]
 }
 
 fn proxy_label(mode: schim_core::network::ProxyMode) -> &'static str {

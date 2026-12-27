@@ -10,6 +10,7 @@ pub struct ServiceSummary<'a> {
     pub name: &'a str,
     pub engine: usize,
     pub model: &'a str,
+    pub target: usize,
     pub proxy: Option<ProxyMode>,
     pub active: bool,
 }
@@ -245,7 +246,11 @@ pub(super) fn draw(
         heading = if v.creating {
             t.form_new.to_owned()
         } else if let Some(active) = active {
-            let active_provider = PROVIDERS[active.engine].label();
+            let active_name = if active.name.is_empty() {
+                PROVIDERS[active.engine].label()
+            } else {
+                active.name
+            };
             let policy = if active.engine == 0 {
                 String::new()
             } else {
@@ -259,7 +264,19 @@ pub(super) fn draw(
                     proxy_label(active.proxy.unwrap_or(v.global_mode))
                 )
             };
-            format!("{}  {}{}", t.form_active, active_provider, policy)
+            if active.id == v.editing_id {
+                format!("{}  {active_name}{policy}", t.form_active)
+            } else {
+                let edited = if v.name.is_empty() {
+                    provider.label()
+                } else {
+                    v.name
+                };
+                format!(
+                    "{}  {edited}  ·  {}  {active_name}{policy}",
+                    t.form_editing, t.form_active
+                )
+            }
         } else {
             t.tr_service.into()
         };
@@ -296,8 +313,10 @@ pub(super) fn draw(
                 &v.key_mask,
                 if v.saved_key {
                     t.form_secured
+                } else if v.engine == 2 {
+                    t.form_local_key
                 } else {
-                    "••••••••"
+                    t.form_key_prompt
                 },
             ));
             if provider.directory != ModelDirectory::Manual {
@@ -649,10 +668,12 @@ pub(super) fn draw(
             } else {
                 name.to_string()
             };
-            let desc = if c.model.is_empty() {
-                p.to_string()
+            let target = languages(t).get(c.target).copied().unwrap_or(t.tr_lang_zh);
+            let detail = if c.model.is_empty() { target } else { c.model };
+            let desc = if p == name {
+                detail.to_string()
             } else {
-                format!("{p}  ·  {}", c.model)
+                format!("{p}  ·  {detail}")
             };
             let w = right - x - CARD_PAD_X - 6.;
             let title = TextStyle::new(

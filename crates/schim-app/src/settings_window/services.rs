@@ -15,6 +15,37 @@ use std::sync::{
 };
 use winit::keyboard::{Key, NamedKey};
 
+/// These two pages require an explicit save even before the first test.
+pub(super) fn footer<'a>(
+    page: SettingsCategory,
+    view: &ServiceView<'a>,
+    fallback: &'a str,
+) -> &'a str {
+    let t = i18n::t();
+    if !matches!(
+        page,
+        SettingsCategory::Proxy | SettingsCategory::Translation
+    ) {
+        return fallback;
+    }
+    match view.result {
+        Some((_, true)) if view.checked && view.dirty => t.form_draft_failed,
+        Some((_, true)) if view.checked => t.form_saved_failed,
+        Some((message, true)) => message,
+        Some((_, false)) if view.checked && view.dirty => {
+            if page == SettingsCategory::Proxy {
+                t.form_draft_ok
+            } else {
+                t.form_test_passed
+            }
+        }
+        Some((_, false)) if view.checked => t.form_saved_ok,
+        _ if view.dirty => t.form_dirty,
+        _ if fallback == t.settings_status_ready => t.form_save_hint,
+        _ => fallback,
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct ProxyDraft {
     saved: NetworkProxy,
@@ -425,12 +456,8 @@ impl Editor {
         if matches!(id, Field::Url | Field::Key) {
             self.models.clear();
         }
-        if id == Field::Key && !self.secret.is_empty() {
-            self.clearing = false;
-        }
-        if matches!(id, Field::Password | Field::Username) && !self.proxy_secret.is_empty() {
-            self.clearing_proxy = false;
-        }
+        // A confirmed removal is sticky for this draft. Editing then erasing a
+        // replacement must never restore the old key or proxy login implicitly.
         self.cursor = start + text.chars().count();
         self.selected = false;
         self.modified();
@@ -596,6 +623,12 @@ impl Editor {
         let mut policy = self.proxy.policy(&self.proxy_secret)?;
         if self.clearing_proxy {
             policy.credential_id.clear();
+            if self.proxy.mode == ProxyMode::Custom
+                && policy.username.is_empty()
+                && !self.proxy_secret.is_empty()
+            {
+                return Err(i18n::t().proxy_username_invalid);
+            }
         }
         Ok(policy)
     }
@@ -633,7 +666,7 @@ impl Editor {
             c.url = c.url.trim().trim_end_matches('/').into();
             c.validate_provider(&self.secret).map_err(|e| e.text(t))?;
             if c.engine != 0 {
-                if !self.clearing {
+                if !self.clearing || !self.secret.is_empty() {
                     c.resolve_key(&self.secret).map_err(|e| e.text(t))?;
                 }
                 changes.service(&mut c, &self.secret)?;
@@ -673,6 +706,7 @@ impl Editor {
             return Ok(());
         }
         self.result = None;
+        self.checked = false;
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let secret = self.secret.clone();
@@ -954,6 +988,62 @@ impl SettingsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_distinguishes_initial_state_draft_and_saved_tests_on_both_pages() {
+        use SettingsCategory::*;
+        let t = i18n::t();
+        for page in [Proxy, Translation] {
+            let mut v = ServiceView::default();
+            let status = |v: &ServiceView<'_>| footer(page, v, t.settings_status_ready).to_owned();
+            assert_eq!(status(&v), t.form_save_hint);
+            v.dirty = true;
+            assert_eq!(status(&v), t.form_dirty);
+            v.result = Some(("connected", false));
+            v.checked = true;
+            assert_eq!(
+                status(&v),
+                if page == Proxy {
+                    t.form_draft_ok
+                } else {
+                    t.form_test_passed
+                }
+            );
+            v.result = Some(("failed", true));
+            assert_eq!(status(&v), t.form_draft_failed);
+            v.dirty = false;
+            assert_eq!(status(&v), t.form_saved_failed);
+            v.result = Some(("connected", false));
+            assert_eq!(status(&v), t.form_saved_ok);
+        }
+        assert_eq!(
+            footer(General, &ServiceView::default(), t.settings_status_ready),
+            t.settings_status_ready
+        );
+    }
+
+    #[test]
+    fn clearing_then_typing_and_erasing_never_recovers_old_auth() {
+        let mut network_proxy = NetworkProxy::custom("https://example.org:8443").unwrap();
+        network_proxy.credential_id = "a".repeat(32);
+        let config = AppConfig {
+            network_proxy,
+            ..Default::default()
+        };
+        let mut e = Editor::new(&config, true);
+        assert!(e.view().saved_proxy);
+        e.clear(true).unwrap();
+        e.clear(true).unwrap();
+        e.focus(Some(Field::Password));
+        e.insert("replacement", false, false);
+        assert_eq!(e.policy().unwrap_err(), i18n::t().proxy_username_invalid);
+        e.selected = true;
+        e.insert("", true, false);
+        assert!(e.policy().unwrap().credential_id.is_empty());
+        assert!(!e.view().saved_proxy);
+        assert!(e.dirty);
+        assert!(Editor::new(&config, true).view().saved_proxy);
+    }
 
     #[test]
     fn translation_form_tabs_pastes_and_invalidates_stale_reads() {
