@@ -520,19 +520,59 @@ impl SettingsWindow {
         let recording_dir_display = pretty_display_path(&self.config.recording_directory);
         let log_dir_display = pretty_display_path(&self.config.logging.directory);
 
-        let service = match self.active_category {
+        let mut service = match self.active_category {
             SettingsCategory::Proxy => {
                 self.proxy.poll();
                 self.proxy.view()
             }
             SettingsCategory::Translation => {
                 self.translation.poll();
+                if self.translation.show_models()
+                    && self.pending_confirmation.is_none()
+                    && self.open_dropdown.is_none()
+                {
+                    self.open_dropdown = Some(DropdownId::TranslationModel);
+                }
                 self.translation.view()
             }
             _ => Default::default(),
         };
+        service.global_mode = self.config.network_proxy.mode;
+        service.proxy_dirty = self.proxy.dirty;
+        service.translation_dirty = self.translation.dirty;
+        if self.active_category == SettingsCategory::Translation {
+            service.services = self
+                .config
+                .services()
+                .map(|c| schim_render::settings_view::ServiceSummary {
+                    id: c.id,
+                    name: &c.name,
+                    model: &c.model,
+                    engine: c.engine,
+                    active: c.id == self.config.translation.id,
+                    proxy: c.proxy.as_ref().map(|p| p.mode),
+                })
+                .collect();
+            service.services.sort_by_key(|s| s.id);
+        }
         let dirty = service.dirty;
         let feedback = service.result;
+        let proxy = self.active_category == SettingsCategory::Proxy && service.checked;
+        let t = i18n::t();
+        let status = match feedback {
+            Some((_, true)) if proxy && dirty => t.form_draft_failed,
+            Some((_, true)) if proxy => t.form_saved_failed,
+            Some((msg, true)) => msg,
+            Some((_, false)) if proxy && dirty => t.form_draft_ok,
+            Some((_, false)) if proxy => t.form_saved_ok,
+            _ if dirty => t.form_dirty,
+            _ if (proxy || self.active_category == SettingsCategory::Translation)
+                && self.status_message == t.settings_status_ready =>
+            {
+                t.form_save_hint
+            }
+            _ => &self.status_message,
+        };
         let view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
@@ -607,19 +647,7 @@ impl SettingsWindow {
             logs: &self.cached_logs,
             body_scroll_y: self.body_scroll_y,
             log_scroll_y: self.log_scroll_y,
-            status_message: if let Some((msg, true)) = feedback {
-                msg
-            } else if dirty {
-                i18n::t().form_dirty
-            } else if matches!(
-                self.active_category,
-                SettingsCategory::Translation | SettingsCategory::Proxy
-            ) && self.status_message == i18n::t().settings_status_ready
-            {
-                i18n::t().form_save_hint
-            } else {
-                &self.status_message
-            },
+            status_message: status,
             status_saved: !dirty && self.saved_until.is_some(),
             status_is_error: matches!(feedback, Some((_, true)))
                 || (!dirty && self.status_is_error),
@@ -753,8 +781,10 @@ impl SettingsWindow {
             }
         }
 
-        if !matches!(hit, Some(SettingsButtonKind::ClearCredential))
-            && let Some(editor) = self.editor()
+        if !matches!(
+            hit,
+            Some(SettingsButtonKind::ClearCredential | SettingsButtonKind::ClearProxyCredential)
+        ) && let Some(editor) = self.editor()
         {
             editor.poll();
             editor.focus(None);
@@ -771,7 +801,13 @@ impl SettingsWindow {
             | SettingsButtonKind::RevertService
             | SettingsButtonKind::SaveService
             | SettingsButtonKind::TestService
-            | SettingsButtonKind::ClearCredential => self.service_action(btn),
+            | SettingsButtonKind::ClearCredential
+            | SettingsButtonKind::ClearProxyCredential
+            | SettingsButtonKind::FetchModels => self.service_action(btn),
+            SettingsButtonKind::AddService
+            | SettingsButtonKind::EditService(_)
+            | SettingsButtonKind::DeleteService(_)
+            | SettingsButtonKind::ActivateService(_) => self.service_list_action(btn, false),
             SettingsButtonKind::SidebarCategory(cat) => {
                 self.switch_category(cat);
                 SettingsOutcome::Redraw
@@ -859,6 +895,9 @@ impl SettingsWindow {
                 };
                 self.pending_confirmation_detail = None;
                 let cleanup_plan = self.pending_auto_save_cleanup.take();
+                if matches!(btn, SettingsButtonKind::DeleteService(_)) {
+                    return self.service_list_action(btn, true);
+                }
                 if btn == SettingsButtonKind::ClearLogs {
                     return SettingsOutcome::ClearLogsRequested;
                 }
@@ -1290,13 +1329,20 @@ impl SettingsWindow {
                 }
             }
             DropdownId::NetworkProxy
+            | DropdownId::ServiceProxy
+            | DropdownId::TranslationModel
             | DropdownId::ProxyProtocol
             | DropdownId::TranslationEngine
             | DropdownId::TranslationTarget => {
                 if let Some(editor) = self.editor() {
                     editor.choose(dd_id, idx)
                 }
-                self.body_scroll_y = 0.;
+                if matches!(
+                    dd_id,
+                    DropdownId::NetworkProxy | DropdownId::TranslationEngine
+                ) {
+                    self.body_scroll_y = 0.;
+                }
                 return SettingsOutcome::Redraw;
             }
             DropdownId::AutoCheckUpdates => {

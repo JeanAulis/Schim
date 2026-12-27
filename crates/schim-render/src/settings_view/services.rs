@@ -1,11 +1,24 @@
 //! Shared settings rows for translation and proxy configuration.
 use super::*;
-use schim_core::network::ProxyMode;
+use schim_core::{
+    network::ProxyMode,
+    translation::{Directory as ModelDirectory, PROVIDERS},
+};
+pub const MODEL_PAGE: usize = 6;
+pub struct ServiceSummary<'a> {
+    pub id: u64,
+    pub name: &'a str,
+    pub engine: usize,
+    pub model: &'a str,
+    pub proxy: Option<ProxyMode>,
+    pub active: bool,
+}
 
 pub const PROTOCOLS: [&str; 4] = ["HTTP", "HTTPS", "SOCKS5", "SOCKS5H"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceField {
+    Name,
     Host,
     Port,
     Username,
@@ -25,23 +38,40 @@ pub struct ServiceView<'a> {
     pub target: usize,
     pub host: &'a str,
     pub port: &'a str,
-    pub username: &'a str,
+    pub username: String,
+    pub name: &'a str,
+    pub inherit: bool,
+    pub creating: bool,
+    pub editing_id: u64,
+    pub global_mode: ProxyMode,
+    pub models: &'a [String],
+    pub model_start: usize,
+    pub querying: bool,
+    pub confirming_proxy: bool,
+    pub saved_proxy: bool,
+    pub saved_key: bool,
+    pub proxy_dirty: bool,
+    pub translation_dirty: bool,
+    pub services: Vec<ServiceSummary<'a>>,
     pub bypass: &'a str,
     pub region: &'a str,
     pub url: &'a str,
     pub model: &'a str,
     // The renderer never receives a password or key.
-    pub secret_len: usize,
+    pub key_mask: String,
+    pub password_mask: String,
     pub focus: Option<ServiceField>,
     pub cursor: usize,
     pub select_all: bool,
     pub testing: bool,
+    pub checked: bool,
     pub confirming: bool,
     pub dirty: bool,
     pub result: Option<(&'a str, bool)>,
 }
 
 enum Row<'a> {
+    Directory,
     Choice(DropdownId, &'a str, &'a str),
     Input(ServiceField, &'a str, &'a str, &'a str),
 }
@@ -193,57 +223,159 @@ pub(super) fn draw(
     let t = i18n::t();
     let v = &view.values.service;
     let proxy = view.active_category == SettingsCategory::Proxy;
-    let mask = "•".repeat(v.secret_len);
+    let provider = &PROVIDERS[v.engine];
     let mut rows = Vec::new();
-    let note = if proxy {
+    let mut notes = Vec::new();
+    let heading;
+    let active = v.services.iter().find(|c| c.active);
+    if proxy {
+        heading = format!(
+            "{}   ·   {}  {}",
+            t.proxy_server,
+            t.form_active,
+            proxy_label(v.global_mode)
+        );
         rows.push(Choice(DropdownId::NetworkProxy, t.proxy_mode, ""));
-        match v.proxy_mode {
+        notes.push(match v.proxy_mode {
             ProxyMode::System => t.proxy_env,
             ProxyMode::Direct => t.proxy_no,
-            ProxyMode::Custom => {
-                rows.extend([
-                    Choice(DropdownId::ProxyProtocol, t.proxy_protocol, ""),
-                    Input(Host, t.proxy_host, v.host, "127.0.0.1"),
-                    Input(Port, t.proxy_port, v.port, "7890"),
-                    Input(Username, t.proxy_username, v.username, t.proxy_optional),
-                    Input(Password, t.proxy_password, &mask, t.form_keep),
-                    Input(
-                        Bypass,
-                        t.proxy_bypass,
-                        v.bypass,
-                        "localhost, 127.0.0.1, .example.org",
-                    ),
-                ]);
-                t.proxy_note
-            }
-        }
+            ProxyMode::Custom => t.proxy_note,
+        });
     } else {
+        heading = if v.creating {
+            t.form_new.to_owned()
+        } else if let Some(active) = active {
+            let active_provider = PROVIDERS[active.engine].label();
+            let policy = if active.engine == 0 {
+                String::new()
+            } else {
+                let source = if active.proxy.is_none() {
+                    t.form_inherit
+                } else {
+                    t.form_override
+                };
+                format!(
+                    "  ·  {source} ({})",
+                    proxy_label(active.proxy.unwrap_or(v.global_mode))
+                )
+            };
+            format!("{}  {}{}", t.form_active, active_provider, policy)
+        } else {
+            t.tr_service.into()
+        };
         rows.extend([
+            Input(Name, t.form_name, v.name, provider.label()),
             Choice(DropdownId::TranslationEngine, t.tr_engine, ""),
             Choice(DropdownId::TranslationTarget, t.tr_target, ""),
         ]);
         if v.engine == 1 {
             rows.push(Input(Region, t.tr_region, v.region, "eastasia"));
         }
-        if v.engine == 2 {
+        if v.engine >= 2 {
             rows.push(Input(
                 Url,
                 t.tr_base_url,
                 v.url,
-                "https://api.openai.com/v1",
+                "https://api.example.com/v1",
             ));
-            rows.push(Input(Model, t.tr_model, v.model, "gpt-4o-mini"));
+            rows.push(Input(
+                Model,
+                t.tr_model,
+                v.model,
+                if provider.directory == ModelDirectory::Manual {
+                    t.tr_model_manual
+                } else {
+                    t.tr_model_hint
+                },
+            ));
         }
         if v.engine != 0 {
-            rows.push(Input(Key, t.tr_key, &mask, t.form_keep));
-            t.tr_privacy
-        } else if cfg!(windows) {
-            t.tr_windows_hint
+            rows.push(Input(
+                Key,
+                t.tr_key,
+                &v.key_mask,
+                if v.saved_key {
+                    t.form_secured
+                } else {
+                    "••••••••"
+                },
+            ));
+            if provider.directory != ModelDirectory::Manual {
+                rows.push(Directory);
+            }
+            rows.push(Choice(DropdownId::ServiceProxy, t.tr_proxy, ""));
+            notes.extend([t.tr_privacy, t.tr_example]);
         } else {
-            t.tr_local_hint
+            notes.push(if cfg!(windows) {
+                t.tr_windows_hint
+            } else {
+                t.tr_local_hint
+            });
         }
-    };
-    let row_h = if proxy { 42. } else { ROW_H };
+    }
+    let custom = (proxy || (v.engine != 0 && !v.inherit)) && v.proxy_mode == ProxyMode::Custom;
+    if custom {
+        rows.extend([
+            Choice(DropdownId::ProxyProtocol, t.proxy_protocol, ""),
+            Input(Host, t.proxy_host, v.host, "127.0.0.1"),
+            Input(Port, t.proxy_port, v.port, "7890"),
+            Input(
+                Username,
+                t.proxy_username,
+                &v.username,
+                if v.saved_proxy {
+                    t.form_secured
+                } else {
+                    t.proxy_optional
+                },
+            ),
+            Input(
+                Password,
+                t.proxy_password,
+                &v.password_mask,
+                if v.saved_proxy {
+                    t.form_secured
+                } else {
+                    t.proxy_optional
+                },
+            ),
+            Input(
+                Bypass,
+                t.proxy_bypass,
+                v.bypass,
+                "localhost, 127.0.0.1, .example.org",
+            ),
+        ]);
+    }
+    let row_h = 42.;
+    if !proxy {
+        let bw = (te.measure_text(t.form_add, FONT_CONTROL, None).0 + 20.).max(90.);
+        draw_compact_button(
+            scene,
+            te,
+            pal,
+            layout,
+            tr,
+            RectF::new(x + w - bw, y, bw, SMALL_BTN_H),
+            AddService,
+            t.form_add,
+            false,
+            view.hovered_button,
+            Some(layout.body_rect),
+        );
+        let style = TextStyle::new(FONT_ROW_DESC, WEIGHT_MEDIUM, pal.text_section);
+        let line = fit(te, &heading, style, w - bw - 10.);
+        let h = te.measure_styled_text(&line, style, None).1;
+        te.draw_styled_text(
+            scene,
+            &line,
+            PointF::new(x + 2., y + (SMALL_BTN_H - h) * 0.5),
+            style,
+            None,
+            tr,
+        );
+        y += SMALL_BTN_H + 8. - SECTION_HEADER_H;
+    }
     y = draw_section_card(
         scene,
         te,
@@ -252,12 +384,12 @@ pub(super) fn draw(
         x,
         y,
         w,
-        if proxy { t.proxy_server } else { t.tr_service },
+        if proxy { &heading } else { "" },
         rows.len() as f32 * row_h,
     );
     for (i, item) in rows.into_iter().enumerate() {
         if i > 0 {
-            draw_row_sep(scene, pal, tr, x, y, w)
+            draw_row_sep(scene, pal, tr, x, y, w);
         }
         let row = RectF::new(x, y, w, row_h);
         match item {
@@ -288,38 +420,76 @@ pub(super) fn draw(
             Input(id, title, text, hint) => {
                 field(scene, te, pal, tr, layout, view, row, id, title, text, hint)
             }
+            Directory => {
+                let label = if v.querying {
+                    t.tr_querying
+                } else if v.models.is_empty() {
+                    t.tr_query
+                } else {
+                    t.tr_refresh_models
+                };
+                let bw = (te.measure_text(label, FONT_CONTROL, None).0 + 26.).max(74.);
+                let bw = if v.models.is_empty() {
+                    bw.max(110.)
+                } else {
+                    bw
+                };
+                draw_compact_button(
+                    scene,
+                    te,
+                    pal,
+                    layout,
+                    tr,
+                    RectF::new(
+                        row.right() - CARD_PAD_X - bw,
+                        y + (row.height - CONTROL_H) * 0.5,
+                        bw,
+                        CONTROL_H,
+                    ),
+                    FetchModels,
+                    label,
+                    false,
+                    view.hovered_button,
+                    Some(layout.body_rect),
+                );
+                let text = RowText {
+                    title: t.tr_pick,
+                    desc: "",
+                    restart_badge: false,
+                    restart_pending: false,
+                };
+                if v.models.is_empty() {
+                    draw_row_text_block(scene, te, pal, tr, row, text, w - bw - 40.);
+                } else {
+                    let label = format!("{} · {}", t.tr_pick, v.models.len());
+                    draw_dropdown_row(
+                        scene,
+                        te,
+                        view,
+                        pal,
+                        layout,
+                        triggers,
+                        tr,
+                        RectF::new(x, y, w - bw - 8., row_h),
+                        164.,
+                        text,
+                        DropdownId::TranslationModel,
+                        &label,
+                        None,
+                    );
+                }
+            }
         }
         y += row_h;
     }
-    y += 10.;
-    let note_style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, pal.text_muted);
-    for line in [
-        note,
-        if proxy || v.engine == 0 {
-            ""
-        } else {
-            t.tr_example
-        },
-    ] {
-        if line.is_empty() {
-            continue;
-        }
-        te.draw_styled_text(
-            scene,
-            line,
-            PointF::new(x + 2., y),
-            note_style,
-            Some(w - 4.),
-            tr,
-        );
-        y += te.measure_styled_text(line, note_style, Some(w - 4.)).1 + 3.;
-    }
-    y += 10.;
+    y += 12.;
     let mut left = x;
     for (action, label, visible) in [
         (
             TestService,
-            if v.testing {
+            if v.testing && v.dirty {
+                t.form_testing_draft
+            } else if v.testing {
                 t.form_testing
             } else if proxy {
                 t.proxy_test
@@ -335,46 +505,195 @@ pub(super) fn draw(
             } else {
                 t.form_clear
             },
-            if proxy {
-                v.proxy_mode == ProxyMode::Custom && !v.username.is_empty()
+            !proxy && v.engine != 0 && (v.saved_key || !v.key_mask.is_empty()),
+        ),
+        (
+            ClearProxyCredential,
+            if v.confirming_proxy {
+                t.form_confirm
             } else {
-                v.engine != 0
+                t.form_clear_proxy
             },
+            custom && (v.saved_proxy || !v.username.is_empty() || !v.password_mask.is_empty()),
         ),
     ] {
         if !visible {
             continue;
         }
         let width = (te.measure_text(label, FONT_CONTROL, None).0 + 24.).max(66.);
-        let bx = left;
-        left += width + 8.;
+        if left + width > x + w {
+            y += PRIMARY_BTN_H + 6.;
+            left = x;
+        }
         draw_compact_button(
             scene,
             te,
             pal,
             layout,
             tr,
-            RectF::new(bx, y, width, PRIMARY_BTN_H),
+            RectF::new(left, y, width, PRIMARY_BTN_H),
             action,
             label,
             false,
             view.hovered_button,
             Some(layout.body_rect),
         );
+        left += width + 8.;
     }
-    y += PRIMARY_BTN_H;
-    if let Some((message, false)) = v.result {
-        let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_primary);
-        y += 10.;
+    y += PRIMARY_BTN_H + 10.;
+    if let Some((message, error)) = v.result {
+        let style = TextStyle::new(
+            FONT_CONTROL,
+            WEIGHT_MEDIUM,
+            if error {
+                pal.text_status_err
+            } else {
+                pal.text_primary
+            },
+        );
+        let message_h = te.measure_styled_text(message, style, Some(w - 28.)).1;
+        let panel = RoundedRect::from_rect(
+            to_kurbo_rect(RectF::new(x, y, w, message_h + 18.)),
+            RADIUS_CONTROL,
+        );
+        let tint = if error {
+            Color::from_rgba8(235, 77, 69, 24)
+        } else {
+            pal.bg_card
+        };
+        scene.fill(Fill::NonZero, tr, tint, None, &panel);
+        scene.stroke(&Stroke::new(1.), tr, pal.border_card, None, &panel);
+        let marker = if error {
+            to_peniko(pal.text_status_err)
+        } else {
+            pal.accent_mark
+        };
+        scene.fill(
+            Fill::NonZero,
+            tr,
+            marker,
+            None,
+            &RoundedRect::from_rect(
+                to_kurbo_rect(RectF::new(x + 5., y + 6., 3., message_h + 6.)),
+                1.5,
+            ),
+        );
         te.draw_styled_text(
             scene,
             message,
-            PointF::new(x + 2., y),
+            PointF::new(x + 15., y + 9.),
             style,
-            Some(w - 4.),
+            Some(w - 28.),
             tr,
         );
-        y += te.measure_styled_text(message, style, Some(w - 4.)).1;
+        y += message_h + 28.;
+    }
+    let style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, pal.text_muted);
+    for line in notes {
+        te.draw_styled_text(scene, line, PointF::new(x + 2., y), style, Some(w - 4.), tr);
+        y += te.measure_styled_text(line, style, Some(w - 4.)).1 + 3.;
+    }
+    if !proxy && !v.services.is_empty() {
+        let height = 58.;
+        y = draw_section_card(
+            scene,
+            te,
+            pal,
+            tr,
+            x,
+            y + SECTION_GAP,
+            w,
+            t.tr_list,
+            height * v.services.len() as f32,
+        );
+        for (index, c) in v.services.iter().enumerate() {
+            if index > 0 {
+                draw_row_sep(scene, pal, tr, x, y, w);
+            }
+            let mut right = x + w - CARD_PAD_X;
+            for (action, label, visible) in [
+                (
+                    DeleteService(c.id),
+                    t.form_remove,
+                    c.engine != 0 || !c.active,
+                ),
+                (EditService(c.id), t.form_edit, true),
+                (ActivateService(c.id), t.form_use, !c.active),
+            ] {
+                if !visible {
+                    continue;
+                }
+                let bw = (te.measure_text(label, FONT_CONTROL, None).0 + 20.).max(48.);
+                right -= bw;
+                draw_compact_button(
+                    scene,
+                    te,
+                    pal,
+                    layout,
+                    tr,
+                    RectF::new(right, y + (height - CONTROL_H) * 0.5, bw, CONTROL_H),
+                    action,
+                    label,
+                    false,
+                    view.hovered_button,
+                    Some(layout.body_rect),
+                );
+                right -= 6.;
+            }
+            let p = PROVIDERS[c.engine].label();
+            let name = if c.name.is_empty() { p } else { c.name };
+            let label = if c.active {
+                format!("{}  ·  {name}", t.form_active)
+            } else if !v.creating && c.id == v.editing_id {
+                format!("{}  ·  {name}", t.form_editing)
+            } else {
+                name.to_string()
+            };
+            let desc = if c.model.is_empty() {
+                p.to_string()
+            } else {
+                format!("{p}  ·  {}", c.model)
+            };
+            let w = right - x - CARD_PAD_X - 6.;
+            let title = TextStyle::new(
+                FONT_ROW_TITLE,
+                WEIGHT_MEDIUM,
+                if c.active {
+                    pal.accent_recording_fg
+                } else {
+                    pal.text_primary
+                },
+            );
+            for (s, style, dy) in [(&label, title, 10.), (&desc, style, 30.)] {
+                let line = fit(te, s, style, w);
+                te.draw_styled_text(
+                    scene,
+                    &line,
+                    PointF::new(x + CARD_PAD_X, y + dy),
+                    style,
+                    None,
+                    tr,
+                );
+            }
+            y += height;
+        }
     }
     y
+}
+
+/// Keep an untrusted directory entry or a long custom name on one line.
+pub(super) fn fit(te: &mut TextEngine, s: &str, style: TextStyle, w: f32) -> String {
+    if te.measure_styled_text(s, style, None).0 <= w {
+        return s.to_owned();
+    }
+    let stops = s.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
+    let keep = stops.partition_point(|&end| {
+        te.measure_styled_text(&format!("{}…", &s[..end]), style, None)
+            .0
+            <= w
+    });
+    format!(
+        "{}…",
+        &s[..stops.get(keep.saturating_sub(1)).copied().unwrap_or(0)]
+    )
 }

@@ -265,3 +265,54 @@ fn password_only_edit_preserves_user_and_denied_cleanup_is_reported() {
     );
     assert!(current.network_proxy.credential_id.is_empty());
 }
+
+#[test]
+fn independent_profiles_preserve_active_service_and_scope_across_restart() {
+    let files = Fixture::new();
+    let vault = Memory::default();
+    let mut current = AppConfig::default();
+    let id = current.next_service_id();
+    for i in 0..2 {
+        let mut next = current.clone();
+        let mut service = Config {
+            engine: 3,
+            id: next.next_service_id(),
+            name: format!("Service {i}"),
+            model: format!("model-{i}"),
+            url: "https://api.deepseek.com".into(),
+            ..Default::default()
+        };
+        let mut changes = Changes::new(&vault);
+        changes.service(&mut service, "test-credential").unwrap();
+        if i == 0 {
+            let mut policy = NetworkProxy::custom("socks5h://service.invalid:7890").unwrap();
+            policy.username = "demo".into();
+            changes.proxy(&mut policy, "pass").unwrap();
+            service.proxy = Some(policy);
+        }
+        next.store_service(service, true).unwrap();
+        changes.commit(&mut current, next, &files.path()).unwrap();
+    }
+    assert_eq!(vault.entries.borrow().len(), 3);
+    let mut next = load_with(&files.path(), true, &vault).unwrap();
+    assert!(next.translation.proxy.is_none());
+    let mut edit = next.services().find(|s| s.id == id).unwrap().clone();
+    edit.name = "new name".into();
+    next.store_service(edit, false).unwrap();
+    assert_ne!(next.translation.id, id);
+    next.activate_service(id).unwrap();
+    assert_eq!(next.translation.name, "new name");
+    assert!(next.translation.proxy.is_some());
+    assert!(next.network_proxy.address().is_empty());
+    Changes::new(&vault)
+        .commit(&mut current, next, &files.path())
+        .unwrap();
+    let mut next = load_with(&files.path(), true, &vault).unwrap();
+    assert_eq!(next.translation.id, id);
+    next.delete_service(id).unwrap();
+    assert_eq!(next.translation.engine, 0);
+    Changes::new(&vault)
+        .commit(&mut current, next, &files.path())
+        .unwrap();
+    assert_eq!(vault.entries.borrow().len(), 1);
+}

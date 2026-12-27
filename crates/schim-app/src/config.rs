@@ -296,7 +296,7 @@ impl AppConfig {
             if service.target >= crate::translate::LANG.len() {
                 service.target = 0;
             }
-            if service.engine > 2 {
+            if service.engine >= schim_core::translation::PROVIDERS.len() {
                 service.engine = 0;
             }
         }

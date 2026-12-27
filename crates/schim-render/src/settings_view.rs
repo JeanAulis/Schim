@@ -12,7 +12,7 @@ use schim_core::{
     SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency,
     UpdateStatus, format_bytes,
 };
-pub use services::{PROTOCOLS, ServiceField, ServiceView};
+pub use services::{MODEL_PAGE, PROTOCOLS, ServiceField, ServiceSummary, ServiceView};
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -323,6 +323,8 @@ pub enum DropdownId {
     GpuPower,
     NetworkProxy,
     ProxyProtocol,
+    ServiceProxy,
+    TranslationModel,
     TranslationEngine,
     TranslationTarget,
     AutoCheckUpdates,
@@ -373,6 +375,12 @@ pub enum SettingsButtonKind {
     SaveService,
     RevertService,
     ClearCredential,
+    ClearProxyCredential,
+    FetchModels,
+    AddService,
+    EditService(u64),
+    ActivateService(u64),
+    DeleteService(u64),
     TestService,
     DropdownTrigger(DropdownId),
     DropdownOption(DropdownId, usize),
@@ -736,6 +744,7 @@ pub fn draw_settings_panel(
                 t.confirm_action,
             ),
             ResetAllDefaults => (t.settings_confirm_all, t.reset_all_detail, t.confirm_action),
+            DeleteService(_) => (t.tr_delete_title, t.tr_delete_detail, t.form_remove),
             ClearLogs => (t.btn_clear_logs, t.clear_logs_detail, t.confirm_action),
             CleanExpiredAutoSaves => (
                 t.auto_save_confirm_expired_title,
@@ -970,6 +979,22 @@ fn draw_sidebar(
             ui_to_phys,
         );
 
+        let drafts = &view.values.service;
+        if (kind == SidebarCategory(Proxy) && drafts.proxy_dirty)
+            || (kind == SidebarCategory(Translation) && drafts.translation_dirty)
+        {
+            let dot = Circle::new(
+                (f64::from(rect.right() - 11.), f64::from(rect.center().y)),
+                3.6,
+            );
+            scene.fill(
+                Fill::NonZero,
+                ui_to_phys,
+                Color::from_rgba8(244, 70, 76, 255),
+                None,
+                &dot,
+            );
+        }
         if kind == SidebarCategory(General)
             && (view.restart_needed || view.update_status.available().is_some())
         {
@@ -1155,7 +1180,9 @@ fn draw_footer(
     scene.fill(Fill::NonZero, ui_to_phys, pal.border_structural, None, &sep);
 
     let dirty = view.values.service.dirty;
-    let done_label = if dirty {
+    let done_label = if dirty && view.values.service.creating {
+        i18n::t().tr_activate_saved
+    } else if dirty {
         i18n::t().form_save
     } else {
         i18n::t().settings_btn_done
@@ -4915,10 +4942,11 @@ fn draw_open_dropdown_menu(
             },
         );
         let max_w = (item_rect.right() - text_x - 8.0).max(40.0);
-        let (_, ih) = text_engine.measure_styled_text(&opt.label, item_style, None);
+        let label = services::fit(text_engine, &opt.label, item_style, max_w);
+        let (_, ih) = text_engine.measure_styled_text(&label, item_style, None);
         text_engine.draw_styled_text(
             scene,
-            &opt.label,
+            &label,
             PointF::new(text_x, item_rect.y + (DROPDOWN_ITEM_H - ih) * 0.5),
             item_style,
             Some(max_w),
@@ -5151,14 +5179,59 @@ fn build_dropdown_options(
                 selected: values.gpu_power_preference == pref,
             })
             .collect(),
-        DropdownId::TranslationEngine
-        | DropdownId::TranslationTarget
-        | DropdownId::ProxyProtocol => {
+        DropdownId::TranslationEngine => schim_core::translation::PROVIDERS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| DropdownOption {
+                label: p.label().into(),
+                selected: i == values.service.engine,
+                swatch: None,
+            })
+            .collect(),
+        DropdownId::ServiceProxy => {
+            use schim_core::network::ProxyMode::*;
+            [None, Some(System), Some(Direct), Some(Custom)]
+                .into_iter()
+                .map(|mode| DropdownOption {
+                    label: mode.map_or(t.form_inherit, proxy_label).into(),
+                    selected: mode
+                        == (!values.service.inherit).then_some(values.service.proxy_mode),
+                    swatch: None,
+                })
+                .collect()
+        }
+        DropdownId::TranslationModel => {
+            let service = &values.service;
+            let mut options: Vec<_> = service
+                .models
+                .iter()
+                .skip(service.model_start)
+                .take(MODEL_PAGE)
+                .map(|m| DropdownOption {
+                    label: m.clone(),
+                    selected: m == service.model,
+                    swatch: None,
+                })
+                .collect();
+            if service.model_start > 0 {
+                options.push(DropdownOption {
+                    label: t.tr_previous.into(),
+                    selected: false,
+                    swatch: None,
+                });
+            }
+            if service.model_start + MODEL_PAGE < service.models.len() {
+                options.push(DropdownOption {
+                    label: t.tr_next.into(),
+                    selected: false,
+                    swatch: None,
+                });
+            }
+            options
+        }
+        DropdownId::TranslationTarget | DropdownId::ProxyProtocol => {
             let service = &values.service;
             let (labels, selected): (&[&str], usize) = match dd_id {
-                DropdownId::TranslationEngine => {
-                    (&[t.tr_apple, t.tr_azure, t.tr_openai], service.engine)
-                }
                 DropdownId::TranslationTarget => (
                     &[
                         t.tr_lang_zh,
@@ -6808,8 +6881,9 @@ mod tests {
                         engine: i,
                         host: "127.0.0.1",
                         port: "7890",
-                        username: "example",
-                        secret_len: 12,
+                        username: schim_core::privacy::mask("example"),
+                        password_mask: "•".repeat(12),
+                        key_mask: "•".repeat(12),
                         region: "eastasia",
                         url: "https://api.openai.com/v1",
                         model: "gpt-4o-mini",

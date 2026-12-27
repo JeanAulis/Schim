@@ -162,6 +162,75 @@ impl AppConfig {
         std::iter::once(&self.translation).chain(&self.translation_services)
     }
 
+    pub fn next_service_id(&self) -> u64 {
+        self.services()
+            .map(|c| c.id)
+            .max()
+            .and_then(|v| v.checked_add(1))
+            .unwrap_or_else(|| {
+                (0..)
+                    .find(|id| self.services().all(|c| c.id != *id))
+                    .unwrap()
+            })
+    }
+
+    /// New services become active. Editing an inactive one leaves the current selection intact.
+    pub fn store_service(&mut self, service: Config, creating: bool) -> Result<()> {
+        if creating {
+            if self.services().any(|c| c.id == service.id) {
+                return Err(i18n::t().tr_save_failed);
+            }
+            self.translation_services
+                .push(std::mem::replace(&mut self.translation, service));
+        } else if service.id == self.translation.id {
+            self.translation = service;
+        } else if let Some(slot) = self
+            .translation_services
+            .iter_mut()
+            .find(|c| c.id == service.id)
+        {
+            *slot = service;
+        } else {
+            return Err(i18n::t().tr_save_failed);
+        }
+        Ok(())
+    }
+
+    pub fn activate_service(&mut self, id: u64) -> Result<()> {
+        if self.translation.id == id {
+            return Ok(());
+        }
+        let service = self
+            .translation_services
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or(i18n::t().tr_save_failed)?;
+        std::mem::swap(service, &mut self.translation);
+        Ok(())
+    }
+
+    pub fn delete_service(&mut self, id: u64) -> Result<()> {
+        if self.translation.id == id {
+            // Deleting the active cloud service must never start sending user text
+            // to another cloud provider. Prefer the saved local entry.
+            self.translation =
+                if let Some(i) = self.translation_services.iter().position(|c| c.engine == 0) {
+                    self.translation_services.remove(i)
+                } else {
+                    Config {
+                        id: self.next_service_id(),
+                        target: self.translation.target,
+                        ..Default::default()
+                    }
+                };
+        } else if let Some(i) = self.translation_services.iter().position(|c| c.id == id) {
+            self.translation_services.remove(i);
+        } else {
+            return Err(i18n::t().tr_save_failed);
+        }
+        Ok(())
+    }
+
     fn references(&self) -> Vec<&str> {
         let mut ids = vec![self.network_proxy.credential_id.as_str()];
         for c in self.services() {
