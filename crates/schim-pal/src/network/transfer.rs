@@ -111,6 +111,7 @@ fn setting(config: &mut String, key: &str, value: &str) -> Result<(), Failure> {
 
 #[derive(Default)]
 struct Outcome {
+    launched: bool,
     status: u16,
     tunnel: u16,
     connected: bool,
@@ -127,6 +128,7 @@ impl Outcome {
             .unwrap_or_default()
             .split_ascii_whitespace();
         Self {
+            launched: true,
             status: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             tunnel: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             connected: parts
@@ -139,6 +141,16 @@ impl Outcome {
                 .and_then(|v| v.parse::<u8>().ok())
                 .map(|n| n == 1),
             retries: parts.next().and_then(|v| v.parse().ok()),
+        }
+    }
+
+    fn usage(&self, routed: bool) -> &'static str {
+        match self.used {
+            _ if !self.launched => "not_started",
+            Some(true) => "proxy",
+            Some(false) => "direct",
+            None if routed => "proxy_plan",
+            None => "direct_plan",
         }
     }
 
@@ -257,12 +269,7 @@ impl<'a> Request<'a> {
         let mut outcome = Outcome::default();
         let result = route.and_then(|r| self.run(&r, cancel, download, &mut outcome));
         let ms = started.elapsed().as_millis() as u64;
-        let used = match outcome.used {
-            Some(true) => "proxy",
-            Some(false) => "direct",
-            None if routed => "proxy_plan",
-            None => "direct_plan",
-        };
+        let used = outcome.usage(routed);
         let status = outcome.status;
         tracing::debug!(id,?kind,connected=outcome.connected,tunnel=outcome.tunnel,redirects=outcome.redirects,
             retries=?outcome.retries, "network connection");
@@ -530,8 +537,14 @@ mod tests {
                 stage
             );
         }
+        assert_eq!(Outcome::default().usage(false), "not_started");
+        assert_eq!(Outcome::default().usage(true), "not_started");
+        let legacy = Outcome::parse("schim 000 000 0 0");
+        assert_eq!(legacy.usage(true), "proxy_plan");
+        assert_eq!(legacy.usage(false), "direct_plan");
         let m = Outcome::parse("curl: (56) ignored\nschim 000 407 0.012 0 1 2\n");
         assert_eq!(m.classify(Some(56), true, "").unwrap().stage, ProxyAuth);
+        assert_eq!(m.usage(false), "proxy");
         assert!(m.connected && m.used == Some(true) && m.retries == Some(2));
         assert_eq!(
             Outcome::parse("schim 503 200 0.02 1")

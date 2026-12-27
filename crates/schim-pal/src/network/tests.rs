@@ -537,3 +537,54 @@ fn in_flight_cancellation_stops_the_transfer_and_removes_only_its_own_file() {
     assert_eq!(error.stage, Stage::Cancelled);
     assert!(!tmp.exists());
 }
+
+#[test]
+fn real_curl_separates_an_unresponsive_origin_from_an_http_failure() {
+    let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/models", stalled.local_addr().unwrap());
+    let policy = NetworkProxy::default();
+    let mut request = Request::new(Purpose::Models, &url, &policy);
+    request.seconds = 1;
+    let failure = request.send(&AtomicBool::new(false), None).unwrap_err();
+    assert_eq!(failure.stage, Stage::Timeout);
+    assert_eq!(failure.status, 0);
+    assert_eq!(failure.code, Some(28));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_curl_requires_tls_for_both_https_origins_and_https_proxies() {
+    use std::io::Read;
+    for proxy in [false, true] {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", server.local_addr().unwrap());
+        let endpoint = if proxy {
+            "https://example.invalid/"
+        } else {
+            &url
+        };
+        let policy = if proxy {
+            NetworkProxy::custom(&url).unwrap()
+        } else {
+            direct()
+        };
+        let task = thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut frame = [0; 5];
+            socket.read_exact(&mut frame).unwrap();
+            assert_eq!(frame[0], 22); // TLS handshake, before HTTP or proxy CONNECT
+            let size = u16::from_be_bytes([frame[3], frame[4]]);
+            socket.read_exact(&mut vec![0; size as usize]).unwrap();
+            // End the local handshake with a fatal handshake_failure alert.
+            socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).unwrap();
+        });
+        let request = Request::new(Purpose::ProxyTest, endpoint, &policy);
+        let failure = request.send(&AtomicBool::new(false), None).unwrap_err();
+        assert_eq!(failure.stage, Stage::Tls);
+        assert_eq!(failure.status, 0);
+        task.join().unwrap();
+    }
+}

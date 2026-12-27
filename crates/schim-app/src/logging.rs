@@ -519,6 +519,29 @@ mod tests {
             let entry = snapshot_entries().pop().unwrap();
             assert!(entry.message.contains("request_id=7"));
             assert!(!entry.message.contains("never-write"));
+            // Verify the real PAL log travels through the settings-page layer,
+            // including a URL rejected before launching curl.
+            use schim_pal::platform::network::{Purpose, ServiceRequest};
+            let request = ServiceRequest {
+                kind: Purpose::Models,
+                url: "https://never-write:never-write@invalid.example/?key=never-write",
+                headers: &[],
+                body: None,
+                proxy: None,
+                password: None,
+                basic: None,
+            };
+            assert!(
+                request
+                    .send(&std::sync::atomic::AtomicBool::new(false))
+                    .is_err()
+            );
+            let entry = snapshot_entries().pop().unwrap();
+            assert_eq!(entry.level, LogLevel::Warn);
+            for field in ["kind=Models", "stage=Config", "used=not_started", "id="] {
+                assert!(entry.message.contains(field));
+            }
+            assert!(!entry.message.contains("never-write"));
             cfg.level = LogLevel::Off;
             hub.apply_config(&cfg, false);
             let before = generation();

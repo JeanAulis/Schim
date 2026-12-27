@@ -466,6 +466,7 @@ catalog! {
     update_status_uptodate => { zh: "当前已是最新版本", en: "Schim is already up to date" },
     update_status_cancelled => { zh: "已取消下载更新", en: "Update download cancelled" },
     update_status_restarting => { zh: "v{} 安装完成，正在重启 Schim…", en: "Installed v{} — restarting Schim…" },
+    update_err_response => { zh: "无法解析更新列表，请稍后重试。", en: "Could not read the release list. Try again later." },
     update_err_not_app_bundle => { zh: "当前并非以 .app 包方式运行，请通过发布页下载 DMG 安装", en: "Not running from a .app bundle; download the DMG from Releases" },
     update_err_no_dmg => { zh: "该版本未找到适用的 macOS DMG 安装包", en: "No macOS DMG asset found for this release" },
     update_err_no_checksum => { zh: "未找到 SHA256SUMS.txt 校验信息，已中止自动安装", en: "Missing SHA-256 checksum; automatic install aborted" },

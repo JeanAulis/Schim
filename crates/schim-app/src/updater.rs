@@ -109,13 +109,24 @@ fn save_post_update_record_to(path: &Path, record: &PostUpdateRecord) -> Result<
     fs::write(path, serialized).map_err(|e| format!("failed to write update record: {e}"))
 }
 
+fn parse_release_response(
+    body: &str,
+    kind: Purpose,
+    locale: Locale,
+) -> Result<Vec<schim_core::ReleaseInfo>, String> {
+    parse_github_releases_json(body).map_err(|_| {
+        tracing::warn!(?kind, stage = "parse", "invalid release response");
+        locale.strings().update_err_response.into()
+    })
+}
+
 fn fetch_notes(
     previous: &AppVersion,
     updated: &AppVersion,
     locale: Locale,
     fetch: impl FnOnce() -> Result<String, String>,
 ) -> Result<Vec<VersionReleaseNote>, String> {
-    let releases = parse_github_releases_json(&fetch()?).map_err(|err| err.to_string())?;
+    let releases = parse_release_response(&fetch()?, Purpose::Notes, locale)?;
     Ok(collect_release_notes(&releases, previous, updated, locale))
 }
 
@@ -243,14 +254,10 @@ where
                 }
             };
 
-            let releases = match parse_github_releases_json(&body) {
+            let releases = match parse_release_response(&body, Purpose::Update, i18n::locale()) {
                 Ok(list) => list,
-                Err(err) => {
-                    tracing::warn!(error = %err, silent, "failed to parse releases JSON");
-                    on_event(UpdateEvent::CheckFailed {
-                        silent,
-                        message: err.to_string(),
-                    });
+                Err(message) => {
+                    on_event(UpdateEvent::CheckFailed { silent, message });
                     return;
                 }
             };
@@ -838,6 +845,25 @@ mod tests {
     fn rejects_plain_http_download_urls_by_default() {
         assert!(validate_download_url("https://github.com/JeanAulis/Schim/releases").is_ok());
         assert!(validate_download_url("http://example.com/Schim.dmg").is_err());
+    }
+
+    #[test]
+    fn untrusted_release_errors_never_reach_the_ui_or_diagnostic_message() {
+        for body in [
+            r#"{"message":"reflected-body-sentinel"}"#,
+            r#"["reflected-body-sentinel"#,
+        ] {
+            let error = parse_github_releases_json(body).unwrap_err();
+            assert!(!format!("{error:?}").contains("reflected-body-sentinel"));
+            for kind in [Purpose::Update, Purpose::Notes] {
+                for locale in Locale::ALL {
+                    assert_eq!(
+                        parse_release_response(body, kind, locale).unwrap_err(),
+                        locale.strings().update_err_response
+                    );
+                }
+            }
+        }
     }
 
     #[test]

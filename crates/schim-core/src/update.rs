@@ -599,15 +599,8 @@ pub fn parse_github_releases_json(json: &str) -> Result<Vec<ReleaseInfo>, Update
     let root = JsonParser::new(json).parse_root()?;
     let items = match root {
         JsonValue::Array(arr) => arr,
-        JsonValue::Object(map) => {
-            // GitHub API error object, e.g. `{"message": "API rate limit exceeded..."}`
-            if let Some(msg) = obj_str(&map, "message") {
-                return Err(UpdateParseError::InvalidJson(msg.to_string()));
-            }
-            return Err(UpdateParseError::InvalidJson(
-                "expected a JSON array of releases".into(),
-            ));
-        }
+        // GitHub API error objects can contain arbitrary text or reflected
+        // credentials in "message". Do not forward them to diagnostics or UI.
         _ => {
             return Err(UpdateParseError::InvalidJson(
                 "expected a JSON array of releases".into(),
