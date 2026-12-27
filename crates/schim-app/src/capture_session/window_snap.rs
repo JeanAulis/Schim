@@ -2,6 +2,26 @@
 //! hot path only searches this front-to-back list. It never queries the OS.
 use schim_core::{LogicalRect, PointF, RectF, WindowRectInfo};
 
+/// The last overlay ordered by the OS can have keyboard focus while the
+/// pointer is still on another display. Only reroute an unambiguous preview.
+pub(super) enum Focus {
+    Editing,
+    Preview,
+    Empty,
+}
+
+pub(super) fn enter_target<T>(focused: T, displays: impl IntoIterator<Item = (T, Focus)>) -> T {
+    let mut target = None;
+    for (id, state) in displays {
+        match state {
+            Focus::Empty => {}
+            Focus::Preview if target.is_none() => target = Some(id),
+            _ => return focused,
+        }
+    }
+    target.unwrap_or(focused)
+}
+
 pub(super) fn clip(windows: &[WindowRectInfo], screen: LogicalRect) -> Vec<WindowRectInfo> {
     windows
         .iter()
@@ -53,6 +73,16 @@ pub(super) fn resolve(
 mod tests {
     use super::*;
     use schim_core::PhysicalRect;
+
+    #[test]
+    fn enter_follows_a_unique_preview_but_never_steals_an_editing_shortcut() {
+        use Focus::*;
+        assert_eq!(enter_target(2, [(1, Preview), (2, Empty)]), 1);
+        assert_eq!(enter_target(2, [(2, Empty), (1, Preview)]), 1);
+        assert_eq!(enter_target(2, [(1, Preview), (2, Editing)]), 2);
+        assert_eq!(enter_target(1, [(1, Empty), (2, Empty)]), 1);
+        assert_eq!(enter_target(2, [(1, Preview), (2, Preview)]), 2);
+    }
 
     fn window(r: LogicalRect) -> WindowRectInfo {
         WindowRectInfo {

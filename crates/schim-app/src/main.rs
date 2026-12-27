@@ -377,6 +377,16 @@ impl PendingCapture {
                     return;
                 }
             }
+            WindowEvent::KeyboardInput { ref event, .. }
+                if event.state.is_pressed()
+                    && !event.repeat
+                    && event.logical_key == winit::keyboard::NamedKey::Enter
+                    && !self.input.iter().any(|(_, e)| {
+                        matches!(
+                            e,
+                            WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }
+                        )
+                    }) => {}
             WindowEvent::CursorLeft { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::ModifiersChanged(_) => {}
@@ -2999,6 +3009,13 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
 
         // 2. Capture overlay events
         if self.capture_sessions.contains_key(&window_id) {
+            let window_id = if matches!(&event, WindowEvent::KeyboardInput { event, .. }
+                if event.state.is_pressed() && !event.repeat && event.logical_key == winit::keyboard::NamedKey::Enter)
+            {
+                CaptureSession::enter_target(&self.capture_sessions, window_id)
+            } else {
+                window_id
+            };
             // All displays share one Quick OCR selection. Keep rendering and allow cancellation.
             if self.capture_sessions.values().any(|s| s.quick_ocr_busy())
                 && matches!(

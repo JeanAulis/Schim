@@ -211,6 +211,15 @@ impl CaptureSession {
         let windows_local = window_snap::clip(all_windows, monitor.logical_rect);
         let hovered_window = initial_cursor.and_then(|pt| window_snap::hit(&windows_local, pt));
 
+        if initial_cursor.is_some() {
+            tracing::debug!(
+                capture = trace.id,
+                display = monitor.id.0,
+                candidates = windows_local.len(),
+                hit = hovered_window.is_some(),
+                "initial window preview"
+            );
+        }
         let mut session = Self {
             monitor,
             window,
@@ -467,6 +476,33 @@ impl CaptureSession {
     /// Identity of this overlay's GPU base layer, for releasing its filter passes on close.
     pub fn base_layer_id(&self) -> u64 {
         self.base_layer.id()
+    }
+
+    /// Resolve before dispatch so redraw, OCR and recording use the same display.
+    pub fn enter_target(
+        sessions: &std::collections::HashMap<winit::window::WindowId, Self>,
+        focused: winit::window::WindowId,
+    ) -> winit::window::WindowId {
+        use window_snap::Focus;
+        if sessions
+            .get(&focused)
+            .is_some_and(|s| !s.modifiers.is_empty())
+        {
+            return focused;
+        }
+        window_snap::enter_target(
+            focused,
+            sessions.iter().map(|(&id, s)| {
+                let state = if s.selection_confirmed || !matches!(s.drag_mode, DragMode::None) {
+                    Focus::Editing
+                } else if s.hovered_window.is_some() {
+                    Focus::Preview
+                } else {
+                    Focus::Empty
+                };
+                (id, state)
+            }),
+        )
     }
 
     pub fn set_modifiers(&mut self, mods: ModifiersState) {
