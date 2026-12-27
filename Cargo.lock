@@ -2264,6 +2264,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "lz4_flex",
  "qoi",
+ "regex",
  "serde",
  "thiserror 2.0.21",
  "toml",

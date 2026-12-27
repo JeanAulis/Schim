@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use schim_core::{LogEntry, LogLevel};
+use schim_core::{LogEntry, LogLevel, privacy};
 use schim_pal::platform::local_timestamp_now;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Metadata, Subscriber};
@@ -100,6 +100,12 @@ impl LogHub {
     }
 
     fn record(&self, level: LogLevel, target: &str, message: String) {
+        // Sanitize before truncation, stderr, the UI ring, and disk rotation.
+        let message = match privacy::scrub(&message) {
+            std::borrow::Cow::Borrowed(_) => message,
+            std::borrow::Cow::Owned(clean) => clean,
+        };
+        let target = privacy::scrub(target);
         let message = truncate_utf8(message, MAX_MSG_BYTES);
         let timestamp = local_timestamp_now();
         let line = format!(
@@ -290,6 +296,17 @@ impl MessageVisitor {
         }
     }
 
+    fn skip_private(&mut self, field: &Field) -> bool {
+        if !privacy::private_field(field.name()) {
+            return false;
+        }
+        if !self.fields.is_empty() {
+            self.fields.push_str(", ");
+        }
+        let _ = write!(self.fields, "{}=[redacted]", field.name());
+        true
+    }
+
     fn into_formatted(mut self) -> String {
         if self.message.is_empty() {
             self.fields
@@ -306,6 +323,9 @@ impl MessageVisitor {
 
 impl Visit for MessageVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if self.skip_private(field) {
+            return;
+        }
         if field.name() == "message" {
             let _ = write!(self.message, "{value:?}");
         } else {
@@ -317,6 +337,9 @@ impl Visit for MessageVisitor {
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
+        if self.skip_private(field) {
+            return;
+        }
         if field.name() == "message" {
             self.message.push_str(value);
         } else {
@@ -445,8 +468,8 @@ pub fn format_entries_plain(entries: &[LogEntry]) -> String {
             "{} [{}] {}: {}",
             e.timestamp,
             e.level.short_badge(),
-            e.target,
-            e.message
+            privacy::scrub(&e.target),
+            privacy::scrub(&e.message)
         );
     }
     out
@@ -485,7 +508,58 @@ mod tests {
             hub.apply_config(&cfg, false);
             emit();
             assert_eq!(generation(), before + 1);
+            // An untrusted Debug implementation must never run for secret fields.
+            struct Private;
+            impl fmt::Debug for Private {
+                fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    panic!("private field was formatted")
+                }
+            }
+            tracing::warn!(request_id = 7, password = ?Private, username = "never-write", "diagnostic");
+            let entry = snapshot_entries().pop().unwrap();
+            assert!(entry.message.contains("request_id=7"));
+            assert!(!entry.message.contains("never-write"));
+            cfg.level = LogLevel::Off;
+            hub.apply_config(&cfg, false);
+            let before = generation();
+            tracing::error!("disabled");
+            assert_eq!(generation(), before);
         });
+    }
+
+    #[test]
+    fn diagnostics_filter_before_disk_ring_truncation_and_export() {
+        let dir = std::env::temp_dir().join(format!("schim-log-privacy-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = LogConfig {
+            level: LogLevel::Info,
+            file_enabled: true,
+            directory: dir.clone(),
+            ..Default::default()
+        };
+        let hub = LogHub::new(&cfg);
+        assert!(!hub.allows("schim_pal::network", LogLevel::Debug));
+        assert!(hub.allows("schim_pal::network", LogLevel::Info));
+        assert!(!hub.allows("external", LogLevel::Info));
+        hub.record(
+            LogLevel::Warn,
+            "schim_pal::network",
+            format!(
+                "request_id=91 http=407 X-Api-Key: {}-private",
+                "secret".repeat(60)
+            ),
+        );
+        let entries: Vec<_> = hub.inner.lock().unwrap().ring.iter().cloned().collect();
+        drop(hub);
+        for output in [
+            fs::read_to_string(dir.join(ACTIVE)).unwrap(),
+            format_entries_plain(&entries),
+            entries[0].message.clone(),
+        ] {
+            assert!(output.contains("request_id=91 http=407"));
+            assert!(!output.contains("secret"));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
