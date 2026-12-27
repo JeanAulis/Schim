@@ -2284,6 +2284,7 @@ name = "schim-pal"
 version = "1.0.0-alpha.1"
 dependencies = [
  "block2 0.6.2",
+ "getrandom",
  "keyring",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

@@ -9,6 +9,7 @@ use crate::{
     ClipboardProvider, MediaRecorder, OcrProvider, PalError, RegionCapturer, ScreenCapturer,
 };
 
+pub use crate::credentials;
 pub use crate::network;
 pub use crate::network::{download_file_with_progress, fetch_text_url};
 
