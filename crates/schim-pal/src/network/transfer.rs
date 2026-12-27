@@ -171,7 +171,7 @@ impl Outcome {
             .find_map(|line| line.strip_prefix("schim-rate "))
             .map(Limits::parse)
             .unwrap_or_default();
-        Self {
+        let mut outcome = Self {
             limits,
             launched: true,
             status: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -186,7 +186,19 @@ impl Outcome {
                 .and_then(|v| v.parse::<u8>().ok())
                 .map(|n| n == 1),
             retries: parts.next().and_then(|v| v.parse().ok()),
+        };
+        // A refused first hop can leave curl's proxy_used at its initial zero.
+        // Without a connection or a response this cannot establish a direct
+        // transfer. Keep the selected route for both diagnostics and errors.
+        if outcome.used == Some(false)
+            && !outcome.connected
+            && outcome.status == 0
+            && outcome.tunnel == 0
+            && outcome.redirects == 0
+        {
+            outcome.used = None;
         }
+        outcome
     }
 
     fn usage(&self, routed: bool) -> &'static str {
@@ -616,6 +628,27 @@ mod tests {
             503
         );
     }
+    #[test]
+    fn refused_first_hop_keeps_the_planned_route_until_curl_has_evidence() {
+        let refused = Outcome::parse("schim 000 000 0.000000 0 0 0");
+        for (routed, usage, stage) in [
+            (true, "proxy_plan", Stage::ProxyConnect),
+            (false, "direct_plan", Stage::Connect),
+        ] {
+            assert_eq!(refused.usage(routed), usage);
+            assert_eq!(refused.classify(Some(7), routed, "").unwrap().stage, stage);
+        }
+        for recorded in [
+            "schim 000 000 0.001 0 0",
+            "schim 403 000 0 0 0",
+            "schim 000 000 0 1 0",
+        ] {
+            let direct = Outcome::parse(recorded);
+            assert_eq!(direct.usage(true), "direct");
+        }
+        assert_eq!(Outcome::parse("schim 000 000 0 0 1").usage(false), "proxy");
+    }
+
     #[test]
     fn only_numeric_limit_evidence_can_reclassify_forbidden() {
         for (raw, stage, wait) in [
