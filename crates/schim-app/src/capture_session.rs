@@ -1222,13 +1222,8 @@ impl CaptureSession {
                 tracing::info!(color = %formatted, "copied picked pixel color");
             }
             return SessionAction::CloseAll;
-        } else if !event.repeat
-            && self.modifiers.is_empty()
-            && matches!(self.drag_mode, DragMode::None)
-            && matches!(logical_key, Key::Named(NamedKey::Enter))
-            && let Some(i) = self.hovered_window
-        {
-            return self.confirm_selection(window_snap::bounds(&self.windows_local[i]), true);
+        } else if !event.repeat && matches!(logical_key, Key::Named(NamedKey::Enter)) {
+            return self.confirm_hovered();
         }
 
         let cmd = crate::settings_window::primary_modifier(self.modifiers);
@@ -1611,6 +1606,19 @@ impl CaptureSession {
             style,
             font_size,
         );
+    }
+
+    /// Shared by focused Return and an early confirmation queued before focus.
+    pub(crate) fn confirm_hovered(&mut self) -> SessionAction {
+        if !self.selection_confirmed
+            && self.modifiers.is_empty()
+            && matches!(self.drag_mode, DragMode::None)
+            && let Some(i) = self.hovered_window
+        {
+            self.confirm_selection(window_snap::bounds(&self.windows_local[i]), true)
+        } else {
+            SessionAction::None
+        }
     }
 
     fn confirm_selection(&mut self, sel: RectF, snapped: bool) -> SessionAction {

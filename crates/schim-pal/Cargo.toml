@@ -35,6 +35,7 @@ objc2-foundation = { workspace = true, features = [
     "NSLocale",
     "NSNotification",
     "NSObject",
+    "NSOperation",
     "NSProcessInfo",
     "NSRunLoop",
     "NSString",
@@ -135,7 +136,7 @@ objc2-vision = { workspace = true, features = [
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImageRep", "NSTextField"] }
-objc2-foundation = { workspace = true, features = ["NSDate", "NSOperation"] }
+objc2-foundation = { workspace = true, features = ["NSDate"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 schim-gif.workspace = true

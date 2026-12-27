@@ -124,14 +124,17 @@ impl CaptureFocus {
         Self { previous, trace }
     }
 
+    pub fn source_is_frontmost(&self) -> bool {
+        self.previous == NSWorkspace::sharedWorkspace().frontmostApplication()
+    }
+
     /// Call only after the worker has finished the entire snapshot, including
     /// any retries. A preview from one display is not a safe handoff point.
     pub fn take_keyboard(&self, window: &impl HasWindowHandle) -> Result<bool, PalError> {
         let (_, overlay) = appkit_view_and_window(window)?;
         let already_key =
             overlay.isKeyWindow() && NSRunningApplication::currentApplication().isActive();
-        let can_focus =
-            already_key || self.previous == NSWorkspace::sharedWorkspace().frontmostApplication();
+        let can_focus = already_key || self.source_is_frontmost();
         if can_focus && !already_key {
             focus_overlay(&overlay);
         }

@@ -352,6 +352,13 @@ struct CaptureSnapshot {
     windows: Vec<schim_core::WindowRectInfo>,
 }
 
+#[derive(Debug, PartialEq)]
+enum BufferedInput {
+    Window(WindowId, WindowEvent),
+    #[cfg(target_os = "macos")]
+    Confirm,
+}
+
 struct PendingCapture {
     id: u64,
     started: Instant,
@@ -360,16 +367,25 @@ struct PendingCapture {
     priority: Option<schim_core::DisplayId>,
     pointer: Option<schim_core::PointF>,
     overlays: Vec<(schim_core::MonitorInfo, Arc<Window>)>,
-    input: Vec<(WindowId, WindowEvent)>,
+    input: Vec<BufferedInput>,
+    #[cfg(target_os = "macos")]
+    startup_keys: Option<schim_pal::platform::CaptureStartupKeys>,
 }
 
 impl PendingCapture {
+    fn can_confirm(&self) -> bool {
+        self.input.iter().all(|input| {
+            matches!(input, BufferedInput::Window(_, event)
+            if !matches!(event, WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }))
+        })
+    }
+
     fn buffer(&mut self, id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CursorMoved { .. } => {
                 // winit emits a position before each click. Never coalesce across
                 // a button transition, modifier change or display boundary.
-                if let Some((last_id, last @ WindowEvent::CursorMoved { .. })) =
+                if let Some(BufferedInput::Window(last_id, last @ WindowEvent::CursorMoved { .. })) =
                     self.input.last_mut()
                     && *last_id == id
                 {
@@ -381,18 +397,13 @@ impl PendingCapture {
                 if event.state.is_pressed()
                     && !event.repeat
                     && event.logical_key == winit::keyboard::NamedKey::Enter
-                    && !self.input.iter().any(|(_, e)| {
-                        matches!(
-                            e,
-                            WindowEvent::MouseInput { .. } | WindowEvent::KeyboardInput { .. }
-                        )
-                    }) => {}
+                    && self.can_confirm() => {}
             WindowEvent::CursorLeft { .. }
             | WindowEvent::MouseInput { .. }
             | WindowEvent::ModifiersChanged(_) => {}
             _ => return,
         }
-        self.input.push((id, event));
+        self.input.push(BufferedInput::Window(id, event));
     }
 }
 
@@ -982,6 +993,8 @@ impl SchimApp {
             return;
         }
         let ordered = trace.elapsed_us();
+        #[cfg(target_os = "macos")]
+        let startup_keys = self.hotkeys.as_ref().map(|h| h.capture_startup_keys(trace));
         tracing::info!(
             capture = id,
             us = ordered,
@@ -1101,7 +1114,18 @@ impl SchimApp {
             pointer: location.map(|(_, pt)| pt),
             previews: HashMap::new(),
             input: Vec::new(),
+            #[cfg(target_os = "macos")]
+            startup_keys,
         });
+    }
+
+    fn cancel_pending_capture(&mut self) {
+        if let Some(pending) = &self.pending_capture {
+            tracing::debug!(capture = pending.id, "capture cancelled before snapshot");
+            self.close_all_capture_sessions();
+            self.capturer = default_capturer().into();
+            self.release_gpu_memory_if_idle();
+        }
     }
 
     fn finish_capture(
@@ -1130,7 +1154,14 @@ impl SchimApp {
                 return;
             }
         };
-        let Some(gpu) = self.gpu.clone() else { return };
+        let Some(gpu) = self.gpu.clone() else {
+            #[cfg(target_os = "macos")]
+            if let Some(focus) = self.capture_focus.take() {
+                focus.restore(pending.overlays.iter().any(|(_, w)| w.has_focus()));
+            }
+            tracing::warn!(capture = id, "missing GPU for pending snapshot");
+            return;
+        };
         let PendingCapture {
             started,
             intent,
@@ -1139,6 +1170,8 @@ impl SchimApp {
             input,
             priority,
             pointer,
+            #[cfg(target_os = "macos")]
+            startup_keys,
             ..
         } = pending;
         let trace = schim_pal::CaptureTrace { id, started };
@@ -1196,6 +1229,8 @@ impl SchimApp {
         // Only the final successful snapshot can transfer keyboard focus. A
         // preview can belong to a partial batch which ScreenCaptureKit retries.
         #[cfg(target_os = "macos")]
+        drop(startup_keys);
+        #[cfg(target_os = "macos")]
         if let Some(focus) = &self.capture_focus {
             let target = self
                 .capture_sessions
@@ -1217,9 +1252,15 @@ impl SchimApp {
         // Replay only after every display has a session. A release can close all windows.
         let replay = trace.elapsed_us();
         let buffered = input.len();
-        for (wid, event) in input {
-            if self.capture_sessions.contains_key(&wid) {
-                self.window_event(event_loop, wid, event);
+        for event in input {
+            match event {
+                BufferedInput::Window(wid, event) => {
+                    if self.capture_sessions.contains_key(&wid) {
+                        self.window_event(event_loop, wid, event);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                BufferedInput::Confirm => self.confirm_capture_preview(event_loop),
             }
         }
         tracing::debug!(
@@ -1231,6 +1272,125 @@ impl SchimApp {
             replay_us = trace.elapsed_us() - replay,
             "capture main thread"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn confirm_capture_preview(&mut self, event_loop: &ActiveEventLoop) {
+        // Activation may still be in flight when the buffered command runs.
+        // The hovered preview wins across displays as for a focused Return.
+        let Some((&focused, _)) = self
+            .capture_sessions
+            .iter()
+            .max_by_key(|(_, s)| s.window.has_focus())
+        else {
+            return;
+        };
+        let window_id = CaptureSession::enter_target(&self.capture_sessions, focused);
+        if let Some(session) = self.capture_sessions.get_mut(&window_id) {
+            let action = session.confirm_hovered();
+            self.apply_capture_action(event_loop, window_id, action);
+        }
+    }
+
+    fn apply_capture_action(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        action: SessionAction,
+    ) {
+        let mut pending_auto_save = None;
+        if let Some(session) = self.capture_sessions.get_mut(&window_id) {
+            pending_auto_save = session.take_auto_save_job();
+            if let Some(request) = session.take_ocr_request() {
+                self.spawn_ocr(request);
+            }
+        }
+        if let Some(job) = pending_auto_save {
+            self.dispatch_auto_save_job(job);
+        }
+
+        match action {
+            SessionAction::None => {}
+            SessionAction::Redraw => {
+                if let Some(s) = self.capture_sessions.get(&window_id) {
+                    s.window.request_redraw();
+                }
+            }
+            SessionAction::CloseAll => {
+                self.close_all_capture_sessions();
+                self.release_gpu_memory_if_idle();
+            }
+            SessionAction::PinDocument { monitor, doc } => {
+                self.close_all_capture_sessions();
+                self.spawn_pin_window(event_loop, monitor, *doc);
+            }
+            SessionAction::BeginRecording {
+                monitor,
+                region_local,
+                format,
+            } => {
+                self.close_all_capture_sessions();
+                self.schedule_capture(
+                    event_loop,
+                    countdown::Task::Recording(monitor, region_local, format),
+                    self.config.record_delay,
+                    Instant::now(),
+                );
+            }
+            SessionAction::BeginScrollCapture {
+                monitor,
+                region_local,
+            } => {
+                self.close_all_capture_sessions();
+                self.start_scroll_capture_session(event_loop, &monitor, region_local);
+            }
+            SessionAction::SaveAs {
+                bytes,
+                default_name,
+                export,
+            } => {
+                // Temporarily hide capture overlays while NSSavePanel runs; restore them if
+                // the user cancels or writing fails so annotations are never lost.
+                self.set_capture_overlays_visible(false);
+                if let Some(chosen) = choose_save_file_dialog(
+                    Some(&self.config.save_directory),
+                    &default_name,
+                    export.format.allowed_extensions(),
+                ) {
+                    let final_path = ensure_screenshot_extension(&chosen, export.format);
+                    match write_screenshot_bytes(&final_path, &bytes) {
+                        Ok(()) => {
+                            self.close_all_capture_sessions();
+                            self.release_gpu_memory_if_idle();
+                            if self.config.auto_save.enabled {
+                                self.dispatch_auto_save_job(auto_save::AutoSaveJob {
+                                    kind: schim_core::AutoSaveCaptureKind::Capture,
+                                    payload: auto_save::AutoSavePayload::EncodedBytes(bytes),
+                                    manual_save_dir: final_path.parent().map(|p| p.to_path_buf()),
+                                    export,
+                                });
+                            }
+                            let msg = i18n::fill(
+                                i18n::t().capture_status_saved,
+                                &[&pretty_display_path(&final_path)],
+                            );
+                            self.show_save_status(msg, false);
+                        }
+                        Err(e) => {
+                            self.set_capture_overlays_visible(true);
+                            let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&e]);
+                            self.show_save_status(msg, true);
+                        }
+                    }
+                } else {
+                    self.set_capture_overlays_visible(true);
+                }
+            }
+            SessionAction::SaveAsFailed(err) => {
+                let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&err]);
+                self.show_save_status(msg, true);
+            }
+        }
     }
 
     fn close_all_capture_sessions(&mut self) {
@@ -2319,7 +2479,17 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
         if self.hotkeys.is_none() {
             let p = self.proxy.clone();
             match PlatformGlobalHotkeys::register_with_config(&self.config.shortcuts, move |act| {
-                let _ = p.send_event(AppUserEvent::Action(act, Instant::now()));
+                let started = Instant::now();
+                if matches!(
+                    act,
+                    SystemAction::StartCapture
+                        | SystemAction::StartOcrCapture
+                        | SystemAction::StartTranslation
+                        | SystemAction::StartRecording
+                ) {
+                    tracing::debug!(action = ?act, "capture hotkey received");
+                }
+                let _ = p.send_event(AppUserEvent::Action(act, started));
             }) {
                 Ok((hk, conflicts)) => {
                     self.hotkey_conflicts = conflicts;
@@ -2588,6 +2758,50 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     sc.window.request_redraw();
                 }
             }
+            #[cfg(target_os = "macos")]
+            AppUserEvent::Action(SystemAction::CaptureStartup(id, action), _) => {
+                use schim_pal::CaptureStartup;
+                if self.capture_generation as u32 != id {
+                    return;
+                }
+                tracing::debug!(
+                    capture = id,
+                    ?action,
+                    pending = self.pending_capture.is_some(),
+                    "capture startup command"
+                );
+                if let Some(pending) = &mut self.pending_capture {
+                    match action {
+                        CaptureStartup::Cancel => self.cancel_pending_capture(),
+                        CaptureStartup::Confirm if pending.can_confirm() => {
+                            pending.input.push(BufferedInput::Confirm)
+                        }
+                        CaptureStartup::Confirm => {}
+                        CaptureStartup::ForegroundChanged => {
+                            if pending.overlays.iter().any(|(_, w)| w.has_focus()) {
+                                pending.startup_keys = None;
+                            } else if self
+                                .capture_focus
+                                .as_ref()
+                                .is_some_and(|f| !f.source_is_frontmost())
+                            {
+                                self.cancel_pending_capture();
+                            }
+                        }
+                    }
+                } else if self.capture_sessions.values().any(|s| s.window.has_focus()) {
+                    // The worker can finish while the main thread is draining
+                    // a Carbon command. It still belongs to this same snapshot.
+                    match action {
+                        CaptureStartup::Cancel => {
+                            self.close_all_capture_sessions();
+                            self.release_gpu_memory_if_idle();
+                        }
+                        CaptureStartup::Confirm => self.confirm_capture_preview(event_loop),
+                        CaptureStartup::ForegroundChanged => {}
+                    }
+                }
+            }
             AppUserEvent::Action(SystemAction::StartCapture, started) => {
                 tracing::info!("starting area capture");
                 if self.pending_capture.is_none() && self.capture_sessions.is_empty() {
@@ -2715,10 +2929,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 || matches!(&event, WindowEvent::KeyboardInput { event, .. }
                     if event.state.is_pressed() && event.logical_key == winit::keyboard::NamedKey::Escape)
             {
-                tracing::debug!(capture = pending.id, "capture cancelled before snapshot");
-                self.close_all_capture_sessions();
-                self.capturer = default_capturer().into();
-                self.release_gpu_memory_if_idle();
+                self.cancel_pending_capture();
             } else {
                 if let WindowEvent::MouseInput { state, .. } = &event {
                     tracing::debug!(
@@ -3090,7 +3301,6 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 return;
             }
             let mut action = SessionAction::None;
-            let mut pending_auto_save = None;
             if let Some(session) = self.capture_sessions.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
@@ -3123,99 +3333,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     _ => {}
                 }
-                pending_auto_save = session.take_auto_save_job();
-                if let Some(request) = session.take_ocr_request() {
-                    self.spawn_ocr(request);
-                }
             }
-            if let Some(job) = pending_auto_save {
-                self.dispatch_auto_save_job(job);
-            }
-
-            match action {
-                SessionAction::None => {}
-                SessionAction::Redraw => {
-                    if let Some(s) = self.capture_sessions.get(&window_id) {
-                        s.window.request_redraw();
-                    }
-                }
-                SessionAction::CloseAll => {
-                    self.close_all_capture_sessions();
-                    self.release_gpu_memory_if_idle();
-                }
-                SessionAction::PinDocument { monitor, doc } => {
-                    self.close_all_capture_sessions();
-                    self.spawn_pin_window(event_loop, monitor, *doc);
-                }
-                SessionAction::BeginRecording {
-                    monitor,
-                    region_local,
-                    format,
-                } => {
-                    self.close_all_capture_sessions();
-                    self.schedule_capture(
-                        event_loop,
-                        countdown::Task::Recording(monitor, region_local, format),
-                        self.config.record_delay,
-                        Instant::now(),
-                    );
-                }
-                SessionAction::BeginScrollCapture {
-                    monitor,
-                    region_local,
-                } => {
-                    self.close_all_capture_sessions();
-                    self.start_scroll_capture_session(event_loop, &monitor, region_local);
-                }
-                SessionAction::SaveAs {
-                    bytes,
-                    default_name,
-                    export,
-                } => {
-                    // Temporarily hide capture overlays while NSSavePanel runs; restore them if
-                    // the user cancels or writing fails so annotations are never lost.
-                    self.set_capture_overlays_visible(false);
-                    if let Some(chosen) = choose_save_file_dialog(
-                        Some(&self.config.save_directory),
-                        &default_name,
-                        export.format.allowed_extensions(),
-                    ) {
-                        let final_path = ensure_screenshot_extension(&chosen, export.format);
-                        match write_screenshot_bytes(&final_path, &bytes) {
-                            Ok(()) => {
-                                self.close_all_capture_sessions();
-                                self.release_gpu_memory_if_idle();
-                                if self.config.auto_save.enabled {
-                                    self.dispatch_auto_save_job(auto_save::AutoSaveJob {
-                                        kind: schim_core::AutoSaveCaptureKind::Capture,
-                                        payload: auto_save::AutoSavePayload::EncodedBytes(bytes),
-                                        manual_save_dir: final_path
-                                            .parent()
-                                            .map(|p| p.to_path_buf()),
-                                        export,
-                                    });
-                                }
-                                let msg = i18n::fill(
-                                    i18n::t().capture_status_saved,
-                                    &[&pretty_display_path(&final_path)],
-                                );
-                                self.show_save_status(msg, false);
-                            }
-                            Err(e) => {
-                                self.set_capture_overlays_visible(true);
-                                let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&e]);
-                                self.show_save_status(msg, true);
-                            }
-                        }
-                    } else {
-                        self.set_capture_overlays_visible(true);
-                    }
-                }
-                SessionAction::SaveAsFailed(err) => {
-                    let msg = i18n::fill(i18n::t().capture_status_save_failed, &[&err]);
-                    self.show_save_status(msg, true);
-                }
-            }
+            self.apply_capture_action(event_loop, window_id, action);
             return;
         }
 
@@ -3492,6 +3611,8 @@ mod capture_start_tests {
             previews: HashMap::new(),
             overlays: Vec::new(),
             input: Vec::new(),
+            #[cfg(target_os = "macos")]
+            startup_keys: None,
         }
     }
 
@@ -3518,10 +3639,10 @@ mod capture_start_tests {
         assert_eq!(
             capture.input,
             vec![
-                (id, position(10.0)),
-                (id, button(ElementState::Pressed)),
-                (id, position(90.0)),
-                (id, button(ElementState::Released)),
+                BufferedInput::Window(id, position(10.0)),
+                BufferedInput::Window(id, button(ElementState::Pressed)),
+                BufferedInput::Window(id, position(90.0)),
+                BufferedInput::Window(id, button(ElementState::Released)),
             ]
         );
     }
@@ -3539,6 +3660,44 @@ mod capture_start_tests {
             );
         }
         assert_eq!(capture.input.len(), 2);
+    }
+
+    #[test]
+    fn early_manual_press_blocks_window_confirmation() {
+        let mut capture = pending();
+        capture.buffer(
+            WindowId::dummy(),
+            WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+            },
+        );
+        assert!(!capture.can_confirm());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn early_return_preserves_cursor_order_and_only_confirms_once() {
+        let mut capture = pending();
+        let position = |x| WindowEvent::CursorMoved {
+            device_id: DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(x, 50.0),
+        };
+        let id = WindowId::dummy();
+        capture.buffer(id, position(1.0));
+        assert!(capture.can_confirm());
+        capture.input.push(BufferedInput::Confirm);
+        capture.buffer(id, position(2.0));
+        assert!(!capture.can_confirm());
+        assert_eq!(
+            capture.input,
+            vec![
+                BufferedInput::Window(id, position(1.0)),
+                BufferedInput::Confirm,
+                BufferedInput::Window(id, position(2.0)),
+            ]
+        );
     }
 }
 

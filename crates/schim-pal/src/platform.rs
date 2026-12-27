@@ -92,6 +92,8 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
+pub use crate::macos::hotkey::CaptureStartupKeys;
+#[cfg(target_os = "macos")]
 pub use crate::macos::window::reduce_motion;
 #[cfg(windows)]
 pub use crate::windows::reduce_motion;

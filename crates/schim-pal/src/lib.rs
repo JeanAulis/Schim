@@ -206,9 +206,20 @@ pub trait MediaRecorder: Send {
     fn stop(self: Box<Self>) -> Result<RecordingSummary, PalError>;
 }
 
+/// Short-lived input while a macOS snapshot is still owned by the source app.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureStartup {
+    Cancel,
+    Confirm,
+    ForegroundChanged,
+}
+
 /// Global user intent triggered from OS hotkeys or menubar tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemAction {
+    #[cfg(target_os = "macos")]
+    CaptureStartup(u32, CaptureStartup),
     StartCapture,
     StartOcrCapture,
     StartTranslation,

@@ -2,11 +2,12 @@
 //! post input, or access another application's windows. Local use is opt-in.
 fn main() {
     #[cfg(target_os = "macos")]
-    if (std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
-        && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"))
-        || std::env::var("SCHIM_TEST_CAPTURE_FOCUS").as_deref() == Ok("1")
     {
-        mac::check();
+        let hosted = std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
+            && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+        if hosted || std::env::var("SCHIM_TEST_CAPTURE_FOCUS").as_deref() == Ok("1") {
+            mac::check(hosted);
+        }
     }
 }
 
@@ -94,11 +95,14 @@ mod mac {
         pixel.b.saturating_sub(pixel.r) > 128
     }
 
-    pub fn check() {
+    pub fn check(hosted: bool) {
         let mtm = MainThreadMarker::new().unwrap();
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         app.finishLaunching();
+        // Only the isolated CI desktop exercises Carbon registration. Never
+        // register shortcuts over a developer's running copy of Schim.
+        let hotkeys = hosted.then(|| platform::PlatformGlobalHotkeys::register(|_| {}).unwrap());
         let source = window(mtm);
         let surface = source.contentView().unwrap();
         let card = NSTextField::initWithFrame(NSTextField::alloc(mtm), surface.bounds());
@@ -132,7 +136,8 @@ mod mac {
                 let overlay = window(mtm);
                 let view = Surface(overlay.contentView().unwrap());
                 let started = Instant::now();
-                let focus = platform::CaptureFocus::begin(schim_pal::CaptureTrace { id, started });
+                let trace = schim_pal::CaptureTrace { id, started };
+                let focus = platform::CaptureFocus::begin(trace);
                 let area = schim_core::LogicalRect::new(100., 100., 160., 96.);
                 if delayed {
                     platform::show_capture_input_window(&view, area).unwrap();
@@ -140,11 +145,23 @@ mod mac {
                 } else {
                     platform::configure_capture_overlay_window(&view, Some(area)).unwrap();
                 }
+                let keys = hotkeys
+                    .as_ref()
+                    .filter(|_| delayed)
+                    .map(|h| h.capture_startup_keys(trace));
+                if let Some(keys) = &keys {
+                    assert_eq!(
+                        keys.registered(),
+                        2,
+                        "temporary capture shortcuts, pair {id}"
+                    );
+                }
                 let preview = snapshot(&surface);
                 let layer = platform::FreezeLayer::show(&view, &preview).unwrap();
                 let freeze_us = started.elapsed().as_micros();
                 let visible = has_card(&preview, scale);
                 present[usize::from(delayed)] += usize::from(visible);
+                drop(keys);
                 if delayed {
                     assert!(focus.take_keyboard(&view).unwrap());
                 }
@@ -164,6 +181,9 @@ mod mac {
         }
         unsafe { center.removeObserver(token.as_ref()) };
         source.orderOut(None);
+        if hotkeys.is_some() {
+            println!("Carbon startup registration and release: {ROUNDS} pairs");
+        }
         println!(
             "AppKit card pixel: immediate={}/{ROUNDS} deferred={}/{ROUNDS}",
             present[0], present[1]
