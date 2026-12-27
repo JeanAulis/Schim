@@ -316,3 +316,61 @@ fn independent_profiles_preserve_active_service_and_scope_across_restart() {
         .unwrap();
     assert_eq!(vault.entries.borrow().len(), 1);
 }
+
+#[test]
+fn mixed_legacy_sources_secure_both_files_without_shadowing_explicit_settings() {
+    for saved_global in [false, true] {
+        let files = Fixture::new();
+        let path = files.path();
+        let separate = files.0.join("translation.toml");
+        let vault = Memory::default();
+        let global = if saved_global {
+            "[network_proxy]\nmode='system'\n"
+        } else {
+            ""
+        };
+        fs::write(
+            &path,
+            format!("{global}[translation]\nengine=0\nname='Active'\n"),
+        )
+        .unwrap();
+        fs::write(&separate, "engine=2\nmodel='retained'\nurl='https://example.org/v1'\napi_key='old-private'\nproxy='https://old-user:old-pass@host:7890'").unwrap();
+        let config = load_with(&path, true, &vault).unwrap();
+        assert_eq!(config.translation.name, "Active");
+        assert_eq!(config.network_proxy.address().is_empty(), saved_global);
+        let protected = fs::read_to_string(&separate).unwrap();
+        assert!(!protected.contains("old-"));
+        assert!(!fs::read_to_string(&path).unwrap().contains("old-"));
+        let old: Config = toml::from_str(&protected).unwrap();
+        assert_eq!(old.model, "retained");
+        assert!(
+            credentials::read(&vault, &old.credential_id, &old.scope())
+                .unwrap()
+                .value
+                == "old-private"
+        );
+        // Simulate interruption after the sidecar replacement, before the
+        // primary replacement. Do not allocate another pair of vault items.
+        fs::write(&path, "theme='light'").unwrap();
+        let resumed = load_with(&path, true, &vault).unwrap();
+        assert_eq!(resumed.translation.model, "retained");
+        assert!(resumed.translation.proxy.is_none());
+        assert_eq!(resumed.network_proxy.address(), "https://host:7890");
+        assert_eq!(vault.entries.borrow().len(), 2);
+    }
+}
+
+#[test]
+fn separate_import_rolls_back_when_credentials_cannot_be_saved() {
+    let files = Fixture::new();
+    let path = files.path();
+    let separate = files.0.join("translation.toml");
+    let vault = Memory::default();
+    vault.deny.set(true);
+    let old = "engine=1\nregion='test'\nkey='fixture-secret'";
+    fs::write(&separate, old).unwrap();
+    assert!(load_with(&path, false, &vault).is_err());
+    assert!(!path.exists());
+    assert!(fs::read_to_string(separate).unwrap() == old);
+    assert!(vault.entries.borrow().is_empty());
+}

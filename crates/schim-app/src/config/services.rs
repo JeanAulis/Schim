@@ -246,22 +246,27 @@ impl AppConfig {
     }
 
     fn safe_proxy(p: &NetworkProxy) -> bool {
-        p.username.is_empty() && p.valid_options()
+        p.username.is_empty()
+            && p.valid_options()
+            && (p.credential_id.is_empty() || credentials::valid_id(&p.credential_id))
+    }
+
+    fn safe_service(c: &Config) -> bool {
+        c.proxy.as_ref().is_none_or(Self::safe_proxy)
+            && (c.credential_id.is_empty() || credentials::valid_id(&c.credential_id))
+            && (c.url.is_empty() || crate::translate::valid_endpoint(&c.url))
+            && [&c.name, &c.model, &c.region]
+                .iter()
+                .all(|s| schim_core::privacy::scrub(s) == s.as_str())
     }
 
     pub(super) fn safe_to_persist(&self) -> bool {
         let mut seen = std::collections::HashSet::new();
         self.service_config_version == 1
             && Self::safe_proxy(&self.network_proxy)
-            && self.references().iter().all(|id| credentials::valid_id(id))
-            && self.services().all(|c| {
-                seen.insert(c.id)
-                    && c.proxy.as_ref().is_none_or(Self::safe_proxy)
-                    && (c.url.is_empty() || crate::translate::valid_endpoint(&c.url))
-                    && [&c.name, &c.model, &c.region]
-                        .iter()
-                        .all(|s| schim_core::privacy::scrub(s) == s.as_str())
-            })
+            && self
+                .services()
+                .all(|c| seen.insert(c.id) && Self::safe_service(c))
     }
 }
 
@@ -422,6 +427,69 @@ fn import_service(
     Ok(service)
 }
 
+/// Older builds could save a global setting in config.toml while leaving
+/// translation.toml in place. Secure the old file independently, even when
+/// only its proxy is used. It remains readable on retry if the primary write
+/// fails, and an explicit global policy (including System) always wins.
+fn merge_separate(
+    cfg: &mut AppConfig,
+    path: &Path,
+    has_service: bool,
+    has_global: bool,
+    changes: &mut Changes<'_, impl Vault>,
+) -> Result<bool> {
+    let bad = i18n::t().storage_blocked;
+    let old = fs::read_to_string(path)
+        .map_err(|_| bad)
+        .and_then(|text| toml::from_str::<toml::Table>(&text).map_err(|_| bad));
+    // A stale unreadable file must not break an already complete configuration.
+    if has_service && has_global && old.is_err() {
+        tracing::warn!("unused legacy translation file unreadable");
+        return Ok(false);
+    }
+    let mut old = old?;
+    if has_service
+        && has_global
+        && !old.iter().any(|(name, value)| match name.as_str() {
+            "proxy" | "url" => value.as_str().is_some_and(|url| url.contains(['@', '?'])),
+            "credential_id" => false,
+            _ => schim_core::privacy::private_field(name),
+        })
+    {
+        return Ok(false);
+    }
+    if old.get("proxy").is_some_and(toml::Value::is_str) {
+        let value = old.remove("proxy").unwrap();
+        if value.as_str().is_some_and(|v| !v.is_empty()) {
+            let mut proxy = toml::Table::new();
+            proxy.insert("mode".into(), "custom".into());
+            proxy.insert("address".into(), value);
+            old.insert("proxy".into(), proxy.into());
+        }
+    }
+    let mut staged = Changes::new(changes.vault);
+    let mut legacy = import_service(&mut old, &mut staged, !has_service)?;
+    if !AppConfig::safe_service(&legacy) {
+        return Err(bad);
+    }
+    if !staged.added.is_empty() {
+        let clean = toml::to_string_pretty(&legacy).map_err(|_| bad)?;
+        atomic_write(path, &clean).map_err(|_| bad)?;
+        // The sidecar now owns its new references. Keep the old keyring
+        // locations until the primary configuration also reaches disk.
+        staged.added.clear();
+        changes.legacy.append(&mut staged.legacy);
+    }
+    let proxy = legacy.proxy.take();
+    if !has_global && let Some(p) = proxy {
+        cfg.network_proxy = p;
+    }
+    if !has_service {
+        cfg.translation = legacy;
+    }
+    Ok(!has_service || !has_global)
+}
+
 pub(super) fn load(path: &Path, strict: bool) -> Result<AppConfig> {
     let result = load_with(path, strict, &System);
     match &result {
@@ -441,33 +509,14 @@ fn load_with(path: &Path, strict: bool, vault: &impl Vault) -> Result<AppConfig>
         Err(_) => return Err(bad),
     };
     let legacy = !root.contains_key("service_config_version");
-    let separate = path.with_file_name("translation.toml");
-    let mut imported = false;
-    if legacy
-        && (!root.contains_key("translation") || !root.contains_key("network_proxy"))
-        && separate.try_exists().map_err(|_| bad)?
-    {
-        let mut old: toml::Table =
-            toml::from_str(&fs::read_to_string(&separate).map_err(|_| bad)?).map_err(|_| bad)?;
-        if let Some(proxy) = old.remove("proxy")
-            && !root.contains_key("network_proxy")
-        {
-            old.insert("proxy".into(), proxy);
-        }
-        if !root.contains_key("translation") {
-            root.insert("translation".into(), old.into());
-            imported = true;
-        } else if let Some(proxy) = old.remove("proxy") {
-            root.insert("legacy_proxy".into(), proxy);
-        }
-    }
+    let has_service = root.contains_key("translation");
     // A global policy explicitly saved by the user always wins, even System.
     let mut changes = Changes::new(vault);
     let mut primary = root
         .remove("translation")
         .unwrap_or_else(|| toml::Table::new().into());
     let raw = primary.as_table_mut().ok_or(bad)?;
-    let mut legacy_proxy = root.remove("legacy_proxy");
+    let mut legacy_proxy = None;
     if raw.get("proxy").is_some_and(toml::Value::is_str) {
         legacy_proxy = raw.remove("proxy");
     }
@@ -491,6 +540,7 @@ fn load_with(path: &Path, strict: bool, vault: &impl Vault) -> Result<AppConfig>
             )?);
         }
     }
+    let has_global = root.contains_key("network_proxy");
     let proxy = if let Some(mut proxy) = root.remove("network_proxy") {
         import_proxy(proxy.as_table_mut().ok_or(bad)?, &mut changes)?
     } else {
@@ -501,6 +551,10 @@ fn load_with(path: &Path, strict: bool, vault: &impl Vault) -> Result<AppConfig>
     cfg.network_proxy = proxy;
     cfg.translation = service;
     cfg.translation_services = inactive;
+    let separate = path.with_file_name("translation.toml");
+    let imported = legacy
+        && separate.try_exists().map_err(|_| bad)?
+        && merge_separate(&mut cfg, &separate, has_service, has_global, &mut changes)?;
     cfg.sanitize();
     if !cfg.safe_to_persist() {
         return Err(bad);
@@ -508,10 +562,6 @@ fn load_with(path: &Path, strict: bool, vault: &impl Vault) -> Result<AppConfig>
     if (legacy && !empty) || !changes.added.is_empty() || imported {
         cfg.save_to(path).map_err(|_| bad)?;
         let clean = changes.finish(&[]);
-        if imported {
-            let sanitized = toml::to_string_pretty(&cfg.translation).map_err(|_| bad)?;
-            atomic_write(&separate, &sanitized).map_err(|_| bad)?;
-        }
         tracing::info!(clean, imported, "legacy service settings secured");
     }
     Ok(cfg)
