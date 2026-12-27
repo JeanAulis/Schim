@@ -554,6 +554,7 @@ impl SettingsWindow {
                 jpeg_quality: self.config.jpeg_quality,
                 capture_delay: self.config.capture_delay,
                 record_delay: self.config.record_delay,
+                window_snap: self.config.window_snap,
                 show_capture_cursor: self.config.show_capture_cursor,
                 auto_save_enabled: self.config.auto_save.enabled,
                 auto_save_dir_display: &auto_save_dir_display,
@@ -1380,6 +1381,13 @@ impl SettingsWindow {
                     } else {
                         self.config.record_delay = value;
                     }
+                } else {
+                    changed = false;
+                }
+            }
+            DropdownId::WindowSnap => {
+                if let Some(&val) = [true, false].get(idx) {
+                    self.config.window_snap = val;
                 } else {
                     changed = false;
                 }

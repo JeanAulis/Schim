@@ -119,6 +119,8 @@ pub struct AppConfig {
     /// Whether standard screenshots include the OS mouse cursor (scrolling capture always hides it).
     #[serde(default)]
     pub show_capture_cursor: bool,
+    /// Preserve the single-click window selection of earlier versions.
+    pub window_snap: bool,
     #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
@@ -165,6 +167,7 @@ impl Default for AppConfig {
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             show_capture_cursor: false,
+            window_snap: true,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             capture_delay: 0,
@@ -223,6 +226,7 @@ impl AppConfig {
                 self.jpeg_quality = source.jpeg_quality;
                 self.capture_delay = source.capture_delay;
                 self.show_capture_cursor = source.show_capture_cursor;
+                self.window_snap = source.window_snap;
                 self.auto_save = source.auto_save;
             }
             SettingsCategory::Recording => {
@@ -627,6 +631,19 @@ mod tests {
         assert!(parsed.capture_microphone);
         assert!(!parsed.copy_recording_to_clipboard);
         assert_eq!(parsed.logging, cfg.logging);
+    }
+
+    #[test]
+    fn window_snap_migrates_and_resets_only_with_capture() {
+        let mut cfg: AppConfig = toml::from_str("jpeg_quality = 72").unwrap();
+        assert!(cfg.window_snap);
+        cfg.window_snap = false;
+        let mut cfg: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(!cfg.window_snap);
+        cfg.restore_page(SettingsCategory::General, AppConfig::default());
+        assert!(!cfg.window_snap);
+        cfg.restore_page(SettingsCategory::Capture, AppConfig::default());
+        assert!(cfg.window_snap);
     }
 
     #[test]

@@ -350,6 +350,7 @@ struct PendingCapture {
     intent: CaptureIntent,
     previews: HashMap<WindowId, schim_pal::platform::FreezeLayer>,
     priority: Option<schim_core::DisplayId>,
+    pointer: Option<schim_core::PointF>,
     overlays: Vec<(schim_core::MonitorInfo, Arc<Window>)>,
     input: Vec<(WindowId, WindowEvent)>,
 }
@@ -368,7 +369,9 @@ impl PendingCapture {
                     return;
                 }
             }
-            WindowEvent::MouseInput { .. } | WindowEvent::ModifiersChanged(_) => {}
+            WindowEvent::CursorLeft { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::ModifiersChanged(_) => {}
             _ => return,
         }
         self.input.push((id, event));
@@ -879,7 +882,9 @@ impl SchimApp {
                 return;
             }
         };
-        let priority = schim_pal::platform::pointer_display(&topology);
+        let location = schim_pal::platform::pointer_location(&topology);
+        let priority = location.map(|(id, _)| id);
+        let window_snap = self.config.window_snap;
         let capture_options = CaptureOptions {
             show_cursor: matches!(intent, CaptureIntent::Standard)
                 && self.config.show_capture_cursor,
@@ -979,7 +984,17 @@ impl SchimApp {
             .name("schim-capture".into())
             .spawn(move || {
                 let worker_start = trace.elapsed_us();
-                let windows = capturer.window_hierarchy().unwrap_or_default();
+                let windows = if window_snap {
+                    capturer.window_hierarchy().unwrap_or_else(|_| {
+                        tracing::warn!(
+                            capture = id,
+                            "window enumeration failed; manual selection available"
+                        );
+                        Vec::new()
+                    })
+                } else {
+                    Vec::new()
+                };
                 let hierarchy = trace.elapsed_us();
                 let preview = |frame| {
                     let _ = proxy.send_event(AppUserEvent::Preview(id, Instant::now(), frame));
@@ -1003,6 +1018,8 @@ impl SchimApp {
                     us = trace.elapsed_us(),
                     start_us = worker_start,
                     hierarchy_us = hierarchy - worker_start,
+                    window_snap,
+                    candidates = result.as_ref().map_or(0, |s| s.windows.len()),
                     success = result.is_ok(),
                     "capture worker finished"
                 );
@@ -1044,6 +1061,7 @@ impl SchimApp {
             intent,
             overlays,
             priority,
+            pointer: location.map(|(_, pt)| pt),
             previews: HashMap::new(),
             input: Vec::new(),
         });
@@ -1077,6 +1095,8 @@ impl SchimApp {
             overlays,
             mut previews,
             input,
+            priority,
+            pointer,
             ..
         } = pending;
         let trace = schim_pal::CaptureTrace { id, started };
@@ -1090,6 +1110,7 @@ impl SchimApp {
             let doc_id = self.next_doc_id;
             self.next_doc_id += 1;
 
+            let initial_cursor = pointer.filter(|_| Some(monitor.id) == priority);
             match CaptureSession::new(
                 &gpu,
                 doc_id,
@@ -1099,6 +1120,7 @@ impl SchimApp {
                 Arc::clone(&window),
                 Arc::clone(&item.frame),
                 &windows,
+                initial_cursor,
                 self.config.default_color,
                 self.config.stroke_width,
                 self.config.color_format,
@@ -1705,6 +1727,12 @@ impl SchimApp {
         }
         if let Some(tray) = &self.tray {
             tray.set_capture_cursor(new_cfg.show_capture_cursor);
+        }
+        if self.config.window_snap != new_cfg.window_snap {
+            tracing::info!(
+                window_snap = new_cfg.window_snap,
+                "capture preferences changed"
+            );
         }
         self.config = new_cfg;
         schim_pal::platform::network::set_proxy(&self.config.network_proxy);
@@ -2972,6 +3000,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     WindowEvent::CursorMoved { position, .. } => {
                         action = session.on_cursor_moved(position.x, position.y);
                     }
+                    WindowEvent::CursorLeft { .. } => action = session.on_cursor_left(),
                     WindowEvent::MouseWheel { delta, phase, .. } => {
                         action = session.on_mouse_wheel(delta, phase);
                     }
@@ -3353,6 +3382,7 @@ mod capture_start_tests {
             started: Instant::now(),
             intent: CaptureIntent::Standard,
             priority: None,
+            pointer: None,
             previews: HashMap::new(),
             overlays: Vec::new(),
             input: Vec::new(),

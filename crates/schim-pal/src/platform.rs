@@ -92,13 +92,15 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use crate::macos::window::{FreezeLayer, pointer_display, show_capture_input_window};
+pub use crate::macos::window::{FreezeLayer, pointer_location, show_capture_input_window};
 
 #[cfg(windows)]
-pub use crate::windows::{FreezeLayer, pointer_display};
+pub use crate::windows::{FreezeLayer, pointer_location};
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn pointer_display(_: &schim_core::MonitorTopology) -> Option<DisplayId> {
+pub fn pointer_location(
+    _: &schim_core::MonitorTopology,
+) -> Option<(DisplayId, schim_core::PointF)> {
     None
 }
 

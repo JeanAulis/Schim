@@ -124,6 +124,7 @@ Every shortcut can be re-recorded from the menu bar / tray menu under Keyboard S
 
 ### Capture, pins and timers
 
+- **Snap to windows**. In Settings → Capture & OCR, toggle Snap to windows (on by default). Hover to preview, click or press Enter to select, or drag for a custom area. Only visible pixels on the current frozen display are included.
 - **Multiple pins**. Press `T` after each selection to add a pin. Use `E` to edit a regular pin and `X` to close it. Close All Pins or `Option/Alt+Shift+X` dismisses all regular and scrolling pins, including click-through windows.
 - **Capture shortcuts**. Press `B` to switch between pen and select. In Settings → Shortcuts, rebind quick edit or cancel capture. The default `Esc` backs out one step at a time. A custom cancel binding closes the selection directly. Record a key, middle click or double-click with any of the three buttons. Single and double middle clicks with the same modifiers are mutually exclusive.
 - **Pin shortcuts**. Find the action in Settings → Shortcuts → Pins. To edit with a double middle-click, remove Middle Click using × on Close current pin. Click the mouse shortcut beside Edit pin and double-click the middle button. A single click no longer closes the pin. `E` still works. Press `Esc` to cancel recording.
@@ -164,6 +165,7 @@ After saving, click Reload Config File in the menu bar / tray menu to apply it. 
 # UI language: "auto" (follow the system), "zh-Hans" or "en"
 language = "auto"
 
+window_snap = true
 capture_delay = 0
 record_delay = 0
 

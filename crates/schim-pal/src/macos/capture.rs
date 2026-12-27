@@ -17,7 +17,7 @@ use objc2_core_graphics::{
     CGDisplayPixelsWide, CGGetActiveDisplayList, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
     CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
     CGWindowListOption, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer,
-    kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+    kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, kCGWindowSharingState,
 };
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::{
@@ -807,7 +807,7 @@ pub fn enumerate_onscreen_windows() -> Result<Vec<WindowRectInfo>, PalError> {
             continue;
         }
         let on_screen = dict_bool(dict, unsafe { kCGWindowIsOnscreen }).unwrap_or(true);
-        if !on_screen {
+        if !on_screen || dict_i32(dict, unsafe { kCGWindowSharingState }) == Some(0) {
             continue;
         }
         let alpha = dict_f64(dict, unsafe { kCGWindowAlpha }).unwrap_or(1.0);
@@ -828,12 +828,12 @@ pub fn enumerate_onscreen_windows() -> Result<Vec<WindowRectInfo>, PalError> {
 
         let window_id = dict_i32(dict, unsafe { kCGWindowNumber }).unwrap_or(0) as u32;
         let owner_name = dict_string(dict, unsafe { kCGWindowOwnerName }).unwrap_or_default();
-        let title = dict_string(dict, unsafe { kCGWindowName }).unwrap_or_default();
+        // The preselection label uses the application name only. Never read document titles.
 
         result.push(WindowRectInfo {
             window_id,
             owner_pid: pid,
-            title,
+            title: String::new(),
             owner_name,
             logical_rect: LogicalRect::new(
                 bounds.origin.x,

@@ -338,6 +338,7 @@ pub enum DropdownId {
     JpegQuality,
     CaptureDelay,
     RecordDelay,
+    WindowSnap,
     ShowCaptureCursor,
     AutoSaveEnabled,
     AutoSaveRetention,
@@ -459,6 +460,7 @@ pub struct SettingsValuesView<'a> {
     pub jpeg_quality: u8,
     pub capture_delay: u8,
     pub record_delay: u8,
+    pub window_snap: bool,
     pub show_capture_cursor: bool,
     pub auto_save_enabled: bool,
     pub auto_save_dir_display: &'a str,
@@ -2429,12 +2431,15 @@ fn draw_capture_tab(
         x,
         y,
         width,
-        t.delay_title,
-        &[(
-            DropdownId::CaptureDelay,
-            t.capture_delay,
-            t.capture_delay_desc,
-        )],
+        t.capture_selection,
+        &[
+            (
+                DropdownId::CaptureDelay,
+                t.capture_delay,
+                t.capture_delay_desc,
+            ),
+            (DropdownId::WindowSnap, t.window_snap, t.window_snap_desc),
+        ],
     ) + SECTION_GAP;
 
     let def_color = color_name(view.values.default_color);
@@ -4147,6 +4152,7 @@ fn draw_dropdown_row_with_enabled(
     let toggle = match dd_id {
         DockVisibility => Some((v.show_in_dock, 1)),
         UpdateChannel => Some((v.include_prereleases, 0)),
+        WindowSnap => Some((v.window_snap, 0)),
         ShowCaptureCursor => Some((v.show_capture_cursor, 0)),
         SystemAudio => Some((v.capture_system_audio, 0)),
         Microphone => Some((v.capture_microphone, 0)),
@@ -5293,12 +5299,16 @@ fn build_dropdown_options(
                 })
                 .collect()
         }
-        DropdownId::ShowCaptureCursor => [true, false]
+        DropdownId::WindowSnap | DropdownId::ShowCaptureCursor => [true, false]
             .into_iter()
             .map(|enabled| DropdownOption {
                 label: bool_enabled_label(enabled).to_string(),
                 swatch: None,
-                selected: values.show_capture_cursor == enabled,
+                selected: (if dd_id == DropdownId::WindowSnap {
+                    values.window_snap
+                } else {
+                    values.show_capture_cursor
+                }) == enabled,
             })
             .collect(),
         DropdownId::AutoSaveEnabled => [true, false]
@@ -5691,6 +5701,7 @@ mod tests {
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             capture_delay: 0,
             record_delay: 0,
+            window_snap: true,
             show_capture_cursor: false,
             auto_save_enabled: false,
             auto_save_dir_display: "~/Pictures/Schim/AutoSave",
@@ -6467,6 +6478,7 @@ mod tests {
         for (enabled, expected_next_idx) in [(false, 0usize), (true, 1usize)] {
             let mut values = sample_values(&shortcuts);
             values.show_capture_cursor = enabled;
+            values.window_snap = enabled;
             let view = SettingsPanelView {
                 viewport_logical: (SETTINGS_WINDOW_WIDTH, 1100.0),
                 scale_factor: 2.0,
@@ -6492,16 +6504,15 @@ mod tests {
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
-            let expected = SettingsButtonKind::DropdownOption(
-                DropdownId::ShowCaptureCursor,
-                expected_next_idx,
-            );
-            let (_, rect) = layout
-                .buttons
-                .iter()
-                .find(|(k, _)| *k == expected)
-                .expect("missing ShowCaptureCursor toggle");
-            assert_eq!(layout.hit_test(rect.center()), Some(expected));
+            for id in [DropdownId::WindowSnap, DropdownId::ShowCaptureCursor] {
+                let expected = SettingsButtonKind::DropdownOption(id, expected_next_idx);
+                let (_, rect) = layout
+                    .buttons
+                    .iter()
+                    .find(|(k, _)| *k == expected)
+                    .expect("missing capture toggle");
+                assert_eq!(layout.hit_test(rect.center()), Some(expected));
+            }
         }
     }
 

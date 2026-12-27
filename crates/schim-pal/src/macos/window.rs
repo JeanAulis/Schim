@@ -666,15 +666,20 @@ impl RecordingFrame {
 }
 
 /// Translate AppKit's bottom-left coordinates to the CG desktop coordinate space.
-pub fn pointer_display(topology: &schim_core::MonitorTopology) -> Option<schim_core::DisplayId> {
+pub fn pointer_location(
+    topology: &schim_core::MonitorTopology,
+) -> Option<(schim_core::DisplayId, schim_core::PointF)> {
     let point = objc2_app_kit::NSEvent::mouseLocation();
-    let primary = topology.primary_monitor()?;
-    topology
-        .monitor_at_logical_point(schim_core::LogicalPoint::new(
-            point.x,
-            primary.logical_rect.height - point.y,
-        ))
-        .map(|m| m.id)
+    let y = topology.primary_monitor()?.logical_rect.height - point.y;
+    let monitor = topology.monitors.iter().find(|m| {
+        let r = m.logical_rect;
+        point.x >= r.x && point.x < r.right() && y >= r.y && y < r.bottom()
+    })?;
+    let rect = monitor.logical_rect;
+    Some((
+        monitor.id,
+        schim_core::PointF::new((point.x - rect.x) as f32, (y - rect.y) as f32),
+    ))
 }
 
 /// Main-thread only. The original tagged CGImage is retained by Core Animation
