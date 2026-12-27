@@ -36,9 +36,9 @@
 | 录屏与 GIF | `SCRecordingOutput` + `VideoToolbox` 硬编 MP4，GIF 导出 | GDI 采集 + Media Foundation MP4 + WASAPI 音频 + GIF 导出 |
 | 中文输入法 | 原生透明 `NSTextView` 挂件 | 原生 Unicode EDIT 子窗口 |
 | 剪贴板/托盘/热键 | AppKit + `NSPasteboard` + 菜单栏 | Win32 剪贴板/托盘/热键 |
-| 翻译 | Apple 离线（Swift `Translation` 桥，需 macOS 26+ 与语言包）或 Azure / OpenAI | Azure / OpenAI 云端翻译（Windows 系统离线翻译不可用） |
+| 翻译 | Apple 离线（Swift `Translation` 桥，需 macOS 26+ 与语言包）或多厂商云服务 | 云端翻译和兼容服务（Windows 系统离线翻译不可用） |
 
-> macOS 打包最低版本为 **15**（`LSMinimumSystemVersion` 与 `MACOSX_DEPLOYMENT_TARGET=15.0`）；录屏用到的 `SCRecordingOutput` 需要 macOS 15 及以上。Apple 离线翻译需要 macOS 26+ SDK 构建、macOS 26+ 系统以及已下载的源语言/目标语言包，否则请使用 Azure / OpenAI 云端引擎。
+> macOS 打包最低版本为 **15**（`LSMinimumSystemVersion` 与 `MACOSX_DEPLOYMENT_TARGET=15.0`）；录屏用到的 `SCRecordingOutput` 需要 macOS 15 及以上。Apple 离线翻译需要 macOS 26+ SDK 构建、macOS 26+ 系统以及已下载的源语言/目标语言包，否则请使用云端服务。
 
 ## 特性
 
@@ -50,7 +50,7 @@
 | **长截屏贴图** | 在长截屏面板点击「钉住」打开只读贴图。滚轮或 `+` / `-` 缩放，`0` 恢复原始像素。拖动浏览，按住 `Shift` 拖动窗口，右键或 `Esc` 关闭。 |
 | **离线 OCR** | macOS 调用系统 `Vision.framework`，Windows 调用 WinRT OCR；零额外体积，一键提取全文，或像 Live Text 一样在贴图上框选局部文字复制 |
 | **硬件录屏** | macOS 使用 `SCRecordingOutput` + `VideoToolbox`（含系统声音）；Windows 使用 Media Foundation + WASAPI；或流式导出 GIF；悬浮控制条对录屏隐身 |
-| **原地翻译与截图翻译** | Apple 离线（macOS 26+ 与语言包）或 Azure / OpenAI，支持原文对照与中英双语界面 |
+| **原地翻译与截图翻译** | Apple 离线（macOS 26+ 与语言包）或多厂商云服务，支持原文对照与中英双语界面 |
 | **双语界面** | 简体中文 / English，默认跟随系统，可在 `config.toml` 中指定 |
 
 ## 快速开始
@@ -136,21 +136,27 @@ Get-ChildItem .\Schim-*-windows-x64-setup.exe | Get-FileHash -Algorithm SHA256
 
 按 `Option + Shift + T`（Windows 为 `Alt + Shift + T`）框选，松手翻译一次。也可以先截图，再点工具栏中的翻译图标。默认翻成简体中文，点击语言控件可选择目标语言。点「显示原文」可切回原图，打开「双语对照」后将指针移到文字块可查看对应原文和译文。复制文字用浮栏按钮，复制图片、保存或钉住则保留当前可见图层。翻译失败时可直接重试。Esc 先收起语言选择或双语对照，再退出独立翻译。
 
-打开「设置 → 翻译」，选择引擎和默认目标语言。用 Tab 或 Shift+Tab 切换字段，按 Cmd/Ctrl+A 全选后可以粘贴替换。「测试翻译」用当前草稿翻译一句示例文字。确认后点底栏「保存」或按 Cmd/Ctrl+S。
+在「设置 → 翻译」中添加服务，填写名称、目标语言、接口和模型。点「获取模型」查看当前账号可访问的模型，或手动输入模型 ID。按 Tab、Shift+Tab 切换字段，按 Cmd/Ctrl+A 全选后可粘贴替换。「测试翻译」只发送示例短句。点「保存并启用」使用新服务，后续可在下方列表启用、编辑或删除。单独编辑非当前服务会保留当前选择。
 
-- **Apple 离线（macOS）**：默认选项，使用 macOS 26 SDK 或更新版本构建，需要 macOS 26 及以上系统，并已下载源语言和目标语言包；整组选区自动判断一种源语言。**Windows 和较旧系统请切换到云端服务**。
-- **Azure Translator**：需要 Region 和 Subscription Key。
-- **OpenAI 兼容服务**：需要 Base URL、Model 和 API Key。地址包含服务版本路径，如 `https://api.openai.com/v1` 或 `http://127.0.0.1:11434/v1`。服务须支持 Chat Completions 的 JSON 对象响应模式。本地免鉴权服务可以留空密钥。
+- **Apple 离线**是 macOS 默认选项。需要 macOS 26+ SDK 构建、macOS 26 及以上系统，以及源语言和目标语言包。Windows 和较旧的 macOS 可选择云端服务。
+- **云服务**包括 DeepSeek、Kimi / Moonshot、OpenAI、Gemini、千问、智谱 GLM 和 Azure Translator。Azure 需要 Region 和订阅密钥。智谱请手填模型，千问支持业务空间专属地址。查询失败或账号权限受限时仍可手填，需使用支持聊天的模型。
+- **OpenAI 兼容**支持自定义 HTTPS 地址，需包含版本路径，服务应支持 Chat Completions 的 JSON 对象响应模式。本机免鉴权服务可用 `http://127.0.0.1:11434/v1`，密钥留空。
 
-OCR 在本机执行。云端模式会向所选服务发送识别出的文字，可能产生费用。密钥存放在 macOS 钥匙串或 Windows 凭据管理器，留空保留现有密钥。非密钥设置保存在 `config.toml` 的 `[translation]` 中。若该区段不存在，启动时会读取旧版 `translation.toml`。翻译结果仅在内存中缓存，截图保存和自动保存仍遵循现有设置。
+OCR 在本机执行。云服务接收识别文字，测试与翻译可能产生费用。译文仅在内存中缓存。每个服务的代理默认继承**已保存**的全局策略，可独立选择直连、跟随系统或自定义，仅影响本服务的翻译、测试和模型查询。删除当前云服务后回到本地选项，不会自动把内容发给另一家厂商。
 
 ## 网络代理
 
-「设置 → 网络代理」同时控制云端翻译、软件更新和组件下载。跟随系统时优先使用环境变量，再使用系统静态代理。直连模式会忽略系统代理。自定义模式支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H，后者由代理解析域名。
+打开「设置 → 网络代理」配置 Schim 自身请求，包括检查更新、本次更新内容、应用内安装包与校验文件、组件下载和继承全局的云端翻译。手动下载和反馈页面由浏览器打开，沿用浏览器的网络设置。Schim 不改系统代理。
 
-- 分别填写服务器和端口，可选填用户名、密码及以逗号分隔的绕过域名或 IP。翻译服务的 localhost、127.0.0.1 和 [::1] 地址始终直连。
-- 「测试连接」使用当前草稿连接 `api.github.com`。自定义模式测试时忽略绕过列表。点「保存」后应用到新请求。
-- 密码按代理地址和用户名存入系统凭据库。留空沿用已保存的密码。要删除密码，请点击「清除凭据」再确认。若代理不再需要认证，请同时清空用户名并保存。
+- **直连**忽略系统静态代理和代理环境变量。
+- **跟随系统**优先使用对应协议的代理环境变量，再读 macOS 或 Windows 的静态代理。支持 `NO_PROXY` 等绕过规则。未启用静态代理且没有适用变量时直连。暂不执行 PAC 或自动发现。
+- **自定义**支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。填写服务器和端口，可选填账号、密码及以逗号分隔的绕过域名或 IP。SOCKS5H 由代理解析域名。翻译服务的回环地址始终直连。
+
+点「测试连接」用当前输入访问 `api.github.com`。自定义测试会忽略自定义绕过列表。即使测试成功，仍需点「保存」或按 Cmd/Ctrl+S，新请求才会采用更改。导航红点标记有草稿的页面。切页保留草稿，关闭、重新加载或切换服务前可以保存、撤销或取消。
+
+密钥和代理账号密码存入 macOS 钥匙串或 Windows 凭据管理器。留空沿用同一身份的已保存凭据。更换端点后重新输入。点「清除凭据」或「移除代理认证」并确认，再保存才能移除。`config.toml` 以 `[network_proxy]` 保存全局策略，`[translation]` 保存当前服务，`[[translation_services]]` 保存其他服务。凭据字段只有安全存储引用。旧版 `translation.toml` 在迁移时处理。若权限不足，检查凭据库权限后重新加载配置。
+
+若更新说明显示请求受限，请等到建议的时间再试。HTTP 407 时检查代理账号和密码。在「日志」页把级别调至 Debug，按请求编号查看路由、HTTP 状态、失败阶段与耗时。详见[功能流程图和排查示例](docs/design/services-and-capture.md)。
 
 ## 配置
 

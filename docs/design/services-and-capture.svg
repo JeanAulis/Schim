@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 1676" width="1120" height="1676" role="img" aria-labelledby="title desc">
+  <title id="title">Schim · 设置如何生效，截图如何选取</title>
+  <desc id="desc">五张流程图说明网络请求的选路、翻译服务保存的时序、窗口吸附的操作分支、设置反馈的升级与可追踪的脱敏诊断。</desc>
+  <defs>
+    <style>
+      text{font:16px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#21364e;text-anchor:middle}
+      .head{font-size:29px;font-weight:650;text-anchor:start}
+      .section{font-size:22px;font-weight:600;text-anchor:start}
+      .num{font:bold 16px "SF Mono",monospace;fill:#fff}
+      .lead{font-weight:600}
+      .small,.hint{font-size:14px;fill:#506780}
+      .hint{text-anchor:start}
+      .card{fill:#fff;stroke:#dde6ef}
+      .blue{fill:#eaf2ff;stroke:#a6c1f3}
+      .green{fill:#e1f7ef;stroke:#8ad1ba}
+      .amber{fill:#fff3df;stroke:#ecc687}
+      .gray{fill:#f1f5f9;stroke:#cbd8e6}
+      .wire,.path{fill:none;stroke:#65809d;stroke-width:1.8;stroke-linejoin:round}
+      .path{marker-end:url(#arrow)}
+      .lane{fill:none;stroke:#acc1d6;stroke-width:1.5;stroke-dasharray:5 5}
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#65809d"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="1676" rx="22" fill="#f3f6fa"/>
+  <text class="head" x="50" y="56">Schim　设置如何生效，截图如何选取</text>
+  <text class="hint" x="52" y="86">新请求使用已保存设置。截图沿用原始像素和现有编辑流程。</text>
+  <g transform="translate(736 57)">
+    <rect class="blue" width="16" height="16" rx="4"/><text class="hint" x="24" y="14">操作</text>
+    <rect class="green" x="91" width="16" height="16" rx="4"/><text class="hint" x="115" y="14">结果</text>
+    <rect class="amber" x="182" width="16" height="16" rx="4"/><text class="hint" x="206" y="14">需要注意</text>
+  </g>
+
+  <!-- Global routes and translation overrides -->
+  <g transform="translate(24 113)">
+    <rect class="card" width="1072" height="375" rx="18"/>
+    <rect fill="#2b5db7" x="28" y="24" width="40" height="30" rx="9"/>
+    <text class="num" x="48" y="45">01</text><text class="section" x="84" y="47">由谁决定这次请求的代理？</text>
+    <text class="hint" x="30" y="80">浏览器接管手动下载和反馈链接。Schim 自己发起的请求都通过同一个网络入口。</text>
+    <rect class="blue" x="30" y="104" width="284" height="62" rx="10"/>
+    <text class="lead" x="172" y="130">检查更新、更新说明与下载</text>
+    <text class="small" x="172" y="152">含应用内安装包、校验文件和组件</text>
+    <rect class="blue" x="30" y="188" width="284" height="62" rx="10"/>
+    <text class="lead" x="172" y="214">翻译、模型查询和样例测试</text>
+    <text class="small" x="172" y="236">测试和查询可以读取服务草稿</text>
+    <rect class="amber" x="30" y="272" width="284" height="64" rx="10"/>
+    <text class="lead" x="172" y="299">测试网络代理</text><text class="small" x="172" y="321">读取草稿，保存后才会生效</text>
+    <path class="path" d="M314 135H397"/><path class="path" d="M314 219H397"/>
+    <path class="path" d="M314 304H397"/>
+    <rect class="green" x="399" y="104" width="260" height="62" rx="10"/>
+    <text class="lead" x="529" y="141">已保存的全局策略</text>
+    <rect class="gray" x="399" y="188" width="260" height="62" rx="10"/>
+    <text class="lead" x="529" y="214">继承全局或仅覆盖本服务</text>
+    <text class="small" x="529" y="236">回环地址始终直连</text>
+    <rect class="gray" x="399" y="272" width="260" height="64" rx="10"/>
+    <text class="lead" x="529" y="299">当前输入的策略</text>
+    <text class="small" x="529" y="321">自定义代理测试忽略绕过列表</text>
+    <path class="wire" d="M659 135H712V304H659M659 219H712"/>
+    <path class="path" d="M712 219H761"/>
+    <rect class="blue" x="763" y="104" width="279" height="232" rx="10"/>
+    <text class="lead" x="902" y="132">直连</text><text class="small" x="902" y="155">忽略环境变量和系统代理</text>
+    <path d="M781 175H1023M781 259H1023" stroke="#bdcee9"/>
+    <text class="lead" x="902" y="201">跟随系统</text><text class="small" x="902" y="224">环境变量 → 系统静态代理</text>
+    <text class="small" x="902" y="245">匹配例外则直连，不执行 PAC</text>
+    <text class="lead" x="902" y="286">自定义</text><text class="small" x="902" y="310">校验协议、认证和绕过规则</text>
+  </g>
+
+  <!-- Credential transaction and service activation -->
+  <g transform="translate(24 505)">
+    <rect class="card" width="1072" height="343" rx="18"/>
+    <rect fill="#2b5db7" x="28" y="24" width="40" height="30" rx="9"/>
+    <text class="num" x="48" y="45">02</text><text class="section" x="84" y="47">新增或编辑翻译服务</text>
+    <text class="hint" x="30" y="79">选厂商 → 查询或输入模型 → 测试 → 保存。新建后启用，编辑其他服务时保留原来的激活项。</text>
+    <rect class="blue" x="30" y="100" width="206" height="41" rx="9"/>
+    <text class="lead" x="133" y="126">设置草稿</text>
+    <rect class="blue" x="298" y="100" width="206" height="41" rx="9"/>
+    <text class="lead" x="401" y="126">系统凭据库</text>
+    <rect class="blue" x="566" y="100" width="206" height="41" rx="9"/>
+    <text class="lead" x="669" y="126">配置文件</text>
+    <rect class="green" x="834" y="100" width="208" height="41" rx="9"/>
+    <text class="lead" x="938" y="126">运行中的 Schim</text>
+    <path class="lane" d="M133 141V280M401 141V280M669 141V280M938 141V280"/>
+    <path class="path" d="M133 177H400"/><text class="small" x="266" y="168">按服务与地址暂存、校验</text>
+    <path class="path" d="M401 215H668"/><text class="small" x="535" y="206">仅写入引用，原子替换</text>
+    <path class="path" d="M669 253H936"/><text class="small" x="803" y="244">同步已保存的服务和代理</text>
+    <rect class="amber" x="30" y="284" width="1012" height="40" rx="8"/>
+    <text x="536" y="310">写入受阻 → 回滚新增凭据，保留草稿和原文件　　删除当前云服务 → 回到本机选项</text>
+  </g>
+
+  <!-- Pointer movement uses a frozen, front-to-back list -->
+  <g transform="translate(24 865)">
+    <rect class="card" width="1072" height="279" rx="18"/>
+    <rect fill="#2b5db7" x="28" y="24" width="40" height="30" rx="9"/>
+    <text class="num" x="48" y="45">03</text><text class="section" x="84" y="47">捕获窗口，或手动选区</text>
+    <text class="hint" x="30" y="79">设置 → 截图与标注 → 自动吸附窗口。开启后每次截屏枚举一次，移动鼠标只查冻结列表。</text>
+    <rect class="blue" x="30" y="107" width="168" height="59" rx="10"/>
+    <text class="lead" x="114" y="142">开始截屏</text>
+    <path class="path" d="M198 136H247"/>
+    <path d="M249 136L361 92 473 136 361 180Z" class="gray"/>
+    <text x="361" y="132">开关开启且</text><text x="361" y="153">命中可见窗口？</text>
+    <path class="path" d="M473 136H548"/><text class="small" x="510" y="125">是</text>
+    <rect class="blue" x="550" y="107" width="220" height="59" rx="10"/>
+    <text class="lead" x="660" y="130">高亮最上层窗口</text><text class="small" x="660" y="151">裁至当前屏幕</text>
+    <path class="path" d="M770 136H858"/><text class="small" x="814" y="124">单击 / 回车</text>
+    <rect class="green" x="860" y="107" width="182" height="59" rx="10"/>
+    <text class="lead" x="951" y="142">吸附有效边界</text>
+    <path class="path" d="M361 180V222H548"/><text class="small" x="444" y="211">关闭或未命中</text>
+    <path class="path" d="M660 166V192"/><text class="small" x="698" y="185">拖动</text>
+    <rect class="blue" x="550" y="194" width="220" height="56" rx="10"/>
+    <text class="lead" x="660" y="228">手动框选</text>
+    <path class="path" d="M770 222H858M951 166V192"/>
+    <rect class="green" x="860" y="194" width="182" height="56" rx="10"/>
+    <text class="lead" x="951" y="228">标注、贴图或导出</text>
+    <path class="path" d="M114 166V192"/>
+    <rect class="gray" x="30" y="194" width="168" height="56" rx="10"/><text x="114" y="228">Esc 取消</text>
+  </g>
+
+  <!-- Ordinary errors escalate, destructive transitions ask immediately -->
+  <g transform="translate(24 1161)">
+    <rect class="card" width="1072" height="250" rx="18"/>
+    <rect fill="#2b5db7" x="28" y="24" width="40" height="30" rx="9"/>
+    <text class="num" x="48" y="45">04</text><text class="section" x="84" y="47">保留草稿，按风险提示</text>
+    <rect class="blue" x="30" y="74" width="227" height="53" rx="10"/>
+    <circle cx="52" cy="100" r="5.5" fill="#e53d50"/><text x="153" y="106">导航红点，跨页保留</text>
+    <path class="path" d="M257 100H414"/><text class="small" x="336" y="90">关闭或切换服务</text>
+    <rect class="amber" x="416" y="74" width="240" height="53" rx="10"/>
+    <text class="lead" x="536" y="106">立即确认</text>
+    <path class="path" d="M656 100H732"/>
+    <rect class="green" x="734" y="74" width="308" height="53" rx="10"/>
+    <text x="888" y="106">保存 / 撤销 / 取消并返回编辑</text>
+    <rect class="gray" x="30" y="148" width="227" height="52" rx="10"/>
+    <text x="144" y="180">首次普通失败 · 底栏提示</text>
+    <path class="path" d="M257 174H414"/><text class="small" x="336" y="164">同一操作和错误</text>
+    <rect class="amber" x="416" y="148" width="240" height="52" rx="10"/>
+    <text x="536" y="180">第二次 · 轻微抖动</text>
+    <path class="path" d="M656 174H732"/>
+    <rect class="amber" x="734" y="148" width="308" height="52" rx="10"/>
+    <text x="888" y="180">第三次 · 提示上移并模糊背景</text>
+    <text class="hint" x="30" y="230">间隔 250 毫秒到 4 秒计入连续失败。成功或改变操作后重置。Esc 关闭，减少动态效果时直接切换状态。</text>
+  </g>
+
+  <!-- Sanitization happens before every sink -->
+  <g transform="translate(24 1428)">
+    <rect class="card" width="1072" height="223" rx="18"/>
+    <rect fill="#2b5db7" x="28" y="24" width="40" height="30" rx="9"/>
+    <text class="num" x="48" y="45">05</text><text class="section" x="84" y="47">请求失败时看什么？</text>
+    <rect class="blue" x="30" y="76" width="214" height="57" rx="10"/>
+    <text x="137" y="100">按编号关联请求</text><text class="small" x="137" y="121">用途、主机、路由和耗时</text>
+    <path class="path" d="M244 105H294"/>
+    <rect class="gray" x="296" y="76" width="210" height="57" rx="10"/>
+    <text x="401" y="110">按级别过滤</text>
+    <path class="path" d="M506 105H553"/>
+    <rect class="gray" x="555" y="76" width="222" height="57" rx="10"/>
+    <text x="666" y="110">字段拦截 → 正则脱敏</text>
+    <path class="path" d="M777 105H826"/>
+    <rect class="green" x="828" y="76" width="214" height="57" rx="10"/>
+    <text x="935" y="100">日志页、文件与控制台</text><text class="small" x="935" y="121">复制时再次脱敏</text>
+    <text class="hint" x="30" y="164">403 且额度耗尽 → 等待重置　　　普通 403 → 检查访问权限　　　407 → 检查代理认证　　　429 → 稍后重试</text>
+    <text class="hint" x="30" y="193">未启动连接 → 检查配置与凭据权限。仅保留排查所需的数字和状态，不记录请求正文、认证信息、图像和译文。</text>
+  </g>
+</svg>
