@@ -6,8 +6,8 @@ use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSApplication, NSBackingStoreType, NSColor, NSFont, NSModalResponseOK,
-    NSOpenPanel, NSSavePanel, NSTextView, NSView, NSWindow, NSWindowCollectionBehavior,
-    NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
+    NSOpenPanel, NSRunningApplication, NSSavePanel, NSTextView, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
@@ -49,7 +49,9 @@ pub fn configure_capture_overlay_window(
     window: &impl HasWindowHandle,
     logical_rect: Option<LogicalRect>,
 ) -> Result<(), PalError> {
-    show_overlay(window, logical_rect, &NSColor::clearColor()).map(|_| ())
+    let overlay = prepare_overlay(window, logical_rect, &NSColor::clearColor())?;
+    focus_overlay(&overlay);
+    Ok(())
 }
 
 /// Give WindowServer a nonzero hit-test surface before Metal has presented a frame.
@@ -59,14 +61,18 @@ pub fn show_capture_input_window(
     rect: LogicalRect,
 ) -> Result<u32, PalError> {
     let tint = NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, 0.02);
-    show_overlay(window, Some(rect), &tint)
+    let overlay = prepare_overlay(window, Some(rect), &tint)?;
+    // The source may have a transient menu which closes on resigning key.
+    // Keep early drags on our own window without activating Schim to do so.
+    overlay.orderFrontRegardless();
+    Ok(overlay.windowNumber() as u32)
 }
 
-fn show_overlay(
+fn prepare_overlay(
     window: &impl HasWindowHandle,
     logical_rect: Option<LogicalRect>,
     background: &NSColor,
-) -> Result<u32, PalError> {
+) -> Result<Retained<NSWindow>, PalError> {
     let (_view, ns_win) = appkit_view_and_window(window)?;
     ns_win.setOpaque(false);
     ns_win.setBackgroundColor(Some(background));
@@ -84,6 +90,10 @@ fn show_overlay(
     if let Some(rect) = logical_rect {
         set_window_top_left_frame(&ns_win, rect);
     }
+    Ok(ns_win)
+}
+
+fn focus_overlay(ns_win: &NSWindow) {
     // Under `ActivationPolicy::Accessory` a global hotkey does not activate Schim, so without this
     // the overlay only receives key events (e.g. Esc) after the first mouse click activates it.
     if let Some(mtm) = MainThreadMarker::new() {
@@ -91,7 +101,72 @@ fn show_overlay(
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     }
     ns_win.makeKeyAndOrderFront(None);
-    Ok(ns_win.windowNumber() as u32)
+}
+
+/// One foreground handoff per snapshot, independent of the number of displays.
+/// Keep an application reference, never a title, a PID to reactivate, or pixels.
+pub struct CaptureFocus {
+    previous: Option<Retained<NSRunningApplication>>,
+    trace: crate::CaptureTrace,
+}
+
+impl CaptureFocus {
+    pub fn begin(trace: crate::CaptureTrace) -> Self {
+        let previous = NSWorkspace::sharedWorkspace().frontmostApplication();
+        tracing::debug!(
+            capture = trace.id,
+            elapsed_us = trace.elapsed_us(),
+            external = previous
+                .as_ref()
+                .is_some_and(|app| *app != NSRunningApplication::currentApplication()),
+            "capture focus deferred"
+        );
+        Self { previous, trace }
+    }
+
+    /// Call only after the worker has finished the entire snapshot, including
+    /// any retries. A preview from one display is not a safe handoff point.
+    pub fn take_keyboard(&self, window: &impl HasWindowHandle) -> Result<bool, PalError> {
+        let (_, overlay) = appkit_view_and_window(window)?;
+        let already_key =
+            overlay.isKeyWindow() && NSRunningApplication::currentApplication().isActive();
+        let can_focus =
+            already_key || self.previous == NSWorkspace::sharedWorkspace().frontmostApplication();
+        if can_focus && !already_key {
+            focus_overlay(&overlay);
+        }
+        tracing::debug!(
+            capture = self.trace.id,
+            elapsed_us = self.trace.elapsed_us(),
+            already_key,
+            can_focus,
+            "capture keyboard handoff"
+        );
+        Ok(can_focus)
+    }
+
+    /// Only the still-focused selection may return focus. A user who has
+    /// switched apps, opened another window or hidden the source wins.
+    pub fn restore(self, selection_has_focus: bool) {
+        let Some(previous) = self.previous else {
+            return;
+        };
+        let current = NSRunningApplication::currentApplication();
+        let eligible = selection_has_focus
+            && previous != current
+            && current.isActive()
+            && !previous.isHidden()
+            && !previous.isTerminated();
+        let requested = eligible
+            && previous.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+        tracing::debug!(
+            capture = self.trace.id,
+            selection_has_focus,
+            eligible,
+            requested,
+            "capture focus released"
+        );
+    }
 }
 
 /// Configures a floating borderless pin window (prepared for Phase 2 pin windows).

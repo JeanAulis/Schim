@@ -101,7 +101,9 @@ pub fn reduce_motion() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub use crate::macos::window::{FreezeLayer, pointer_location, show_capture_input_window};
+pub use crate::macos::window::{
+    CaptureFocus, FreezeLayer, pointer_location, show_capture_input_window,
+};
 
 #[cfg(windows)]
 pub use crate::windows::{FreezeLayer, pointer_location};

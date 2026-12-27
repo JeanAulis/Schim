@@ -111,7 +111,7 @@ mod mac {
             )
         };
         let mut present = [0; 2];
-        for _ in 0..5 {
+        for id in 1..=5 {
             for delayed in [false, true] {
                 app.activate();
                 source.makeKeyAndOrderFront(None);
@@ -120,17 +120,24 @@ mod mac {
                 assert!(has_card(&surface));
                 let overlay = window(mtm);
                 let view = Surface(overlay.contentView().unwrap());
+                let focus = platform::CaptureFocus::begin(schim_pal::CaptureTrace {
+                    id,
+                    started: Instant::now(),
+                });
                 if delayed {
-                    overlay.orderFrontRegardless();
+                    let area = schim_core::LogicalRect::new(100., 100., 160., 96.);
+                    platform::show_capture_input_window(&view, area).unwrap();
+                    assert!(source.isKeyWindow() && overlay.isVisible());
                 } else {
                     platform::configure_capture_overlay_window(&view, None).unwrap();
                 }
                 present[usize::from(delayed)] += usize::from(has_card(&surface));
                 if delayed {
-                    platform::configure_capture_overlay_window(&view, None).unwrap();
+                    assert!(focus.take_keyboard(&view).unwrap());
                 }
                 settle(&app, || overlay.isKeyWindow());
                 assert!(card.isHidden() && !has_card(&surface));
+                focus.restore(overlay.isKeyWindow());
                 overlay.orderOut(None);
             }
         }

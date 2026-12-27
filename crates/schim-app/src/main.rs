@@ -403,6 +403,8 @@ const CAPTURE_CACHE_IDLE: Duration = Duration::from_secs(8);
 struct SchimApp {
     countdown: Option<countdown::Countdown>,
     pending_capture: Option<PendingCapture>,
+    #[cfg(target_os = "macos")]
+    capture_focus: Option<schim_pal::platform::CaptureFocus>,
     capture_generation: u64,
     reset_snapshot: Option<ResetSnapshot>,
     config: AppConfig,
@@ -810,6 +812,8 @@ impl SchimApp {
             capture_cache_expires: None,
             countdown: None,
             pending_capture: None,
+            #[cfg(target_os = "macos")]
+            capture_focus: None,
             capture_generation: 0,
             capture_sessions: HashMap::new(),
             scroll_pins: HashMap::new(),
@@ -918,6 +922,8 @@ impl SchimApp {
         };
 
         let enumerated = trace.elapsed_us();
+        #[cfg(target_os = "macos")]
+        let focus = schim_pal::platform::CaptureFocus::begin(trace);
         // Install the actual selection windows before GPU setup or pixel acquisition.
         let mut overlays = Vec::new();
         let mut excluded = Vec::new();
@@ -1082,6 +1088,10 @@ impl SchimApp {
             "capture text setup"
         );
         self.capture_cache_expires = Some(Instant::now() + CAPTURE_CACHE_IDLE);
+        #[cfg(target_os = "macos")]
+        {
+            self.capture_focus = Some(focus);
+        }
         self.pending_capture = Some(PendingCapture {
             id,
             started,
@@ -1104,11 +1114,16 @@ impl SchimApp {
         let received = Instant::now();
         // Escape may have cancelled this request and a newer one may already be active.
         let Some(pending) = self.pending_capture.take_if(|p| p.id == id) else {
+            tracing::debug!(capture = id, "discarded late capture result");
             return;
         };
         let CaptureSnapshot { frames, windows } = match result {
             Ok(snapshot) => snapshot,
             Err(e) => {
+                #[cfg(target_os = "macos")]
+                if let Some(focus) = self.capture_focus.take() {
+                    focus.restore(pending.overlays.iter().any(|(_, w)| w.has_focus()));
+                }
                 drop(pending);
                 self.release_gpu_memory_if_idle();
                 tracing::error!(error = %e, "display capture failed");
@@ -1127,6 +1142,13 @@ impl SchimApp {
             ..
         } = pending;
         let trace = schim_pal::CaptureTrace { id, started };
+        tracing::debug!(
+            capture = id,
+            elapsed_us = trace.elapsed_us(),
+            frames = frames.len(),
+            previews = previews.len(),
+            "capture snapshot ready"
+        );
         logging::capture_memory(id, "frames_ready");
         let setup = trace.elapsed_us();
 
@@ -1171,6 +1193,26 @@ impl SchimApp {
         }
         drop(frames);
         drop(gpu);
+        // Only the final successful snapshot can transfer keyboard focus. A
+        // preview can belong to a partial batch which ScreenCaptureKit retries.
+        #[cfg(target_os = "macos")]
+        if let Some(focus) = &self.capture_focus {
+            let target = self
+                .capture_sessions
+                .values()
+                .min_by_key(|s| (!s.window.has_focus(), Some(s.monitor.id) != priority));
+            let focused = target.is_some_and(|s| {
+                focus.take_keyboard(&*s.window).unwrap_or_else(|_| {
+                    tracing::warn!(capture = id, "could not focus capture window");
+                    false
+                })
+            });
+            if !focused {
+                self.close_all_capture_sessions();
+                self.release_gpu_memory_if_idle();
+                return;
+            }
+        }
         self.release_gpu_memory_if_idle();
         // Replay only after every display has a session. A release can close all windows.
         let replay = trace.elapsed_us();
@@ -1192,6 +1234,15 @@ impl SchimApp {
     }
 
     fn close_all_capture_sessions(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(focus) = self.capture_focus.take() {
+            let owned = self.capture_sessions.values().any(|s| s.window.has_focus())
+                || self
+                    .pending_capture
+                    .as_ref()
+                    .is_some_and(|p| p.overlays.iter().any(|(_, w)| w.has_focus()));
+            focus.restore(owned);
+        }
         self.pending_capture = None;
         if let Some(filters) = &mut self.filters {
             for session in self.capture_sessions.values() {
@@ -2664,7 +2715,8 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 || matches!(&event, WindowEvent::KeyboardInput { event, .. }
                     if event.state.is_pressed() && event.logical_key == winit::keyboard::NamedKey::Escape)
             {
-                self.pending_capture = None;
+                tracing::debug!(capture = pending.id, "capture cancelled before snapshot");
+                self.close_all_capture_sessions();
                 self.capturer = default_capturer().into();
                 self.release_gpu_memory_if_idle();
             } else {
