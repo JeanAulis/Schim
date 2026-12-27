@@ -134,7 +134,7 @@ mod mac {
                 overlay.orderOut(None);
             }
         }
-        unsafe { center.removeObserver(&token) };
+        unsafe { center.removeObserver(token.as_ref()) };
         source.orderOut(None);
         println!(
             "AppKit card pixel: immediate={}/5 deferred={}/5",
