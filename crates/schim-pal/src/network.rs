@@ -193,7 +193,9 @@ impl ServiceRequest<'_> {
         };
         let mut request = Request::new(self.kind, self.url, policy);
         request.override_proxy = self.proxy.is_some();
-        request.password = self.password;
+        // An old custom draft may still have a password while the user previews
+        // inheritance. It must never authenticate against the global server.
+        request.password = self.proxy.and(self.password);
         request.basic = self.basic;
         request.headers = self.headers;
         request.body = self.body;

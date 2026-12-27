@@ -395,3 +395,145 @@ fn incomplete_and_cancelled_transfers_do_not_leave_partial_files() {
     assert_eq!(fs::read(&tmp).unwrap(), b"existing");
     fs::remove_file(tmp).unwrap();
 }
+
+#[test]
+fn real_environment_and_translation_overrides_are_isolated() {
+    // Never edit process-wide environment or POLICY during parallel tests.
+    const CHILD: &str = "SCHIM_ROUTE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        for name in [
+            "http_proxy",
+            "HTTP_PROXY",
+            "HtTp_PrOxY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "hTTps_pRoXy",
+            "all_proxy",
+            "ALL_PROXY",
+            "All_Proxy",
+        ] {
+            child.env(name, "http://127.0.0.1:1");
+        }
+        child.args([
+            "--exact",
+            "network::tests::real_environment_and_translation_overrides_are_isolated",
+        ]);
+        for excluded in ["", "127.0.0.1"] {
+            let status = child
+                .env(CHILD, "yes")
+                .env("no_proxy", excluded)
+                .env("NO_PROXY", excluded)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let stop = AtomicBool::new(false);
+    if std::env::var("no_proxy").unwrap_or_default().is_empty() {
+        let (url, server) = one_server(200, "no proxy");
+        let failure = Request::new(Purpose::Notes, &url, &NetworkProxy::default())
+            .send(&stop, None)
+            .unwrap_err();
+        assert_eq!(failure.stage, Stage::ProxyConnect);
+        let body = Request::new(Purpose::Notes, &url, &direct())
+            .send(&stop, None)
+            .unwrap();
+        assert_eq!(body, b"no proxy");
+        server.join().unwrap();
+        return;
+    }
+    let (url, server) = one_server(200, "origin");
+    assert_eq!(
+        Request::new(Purpose::Notes, &url, &NetworkProxy::default())
+            .send(&stop, None)
+            .unwrap(),
+        b"origin"
+    );
+    server.join().unwrap();
+    for kind in [
+        Purpose::Translation,
+        Purpose::Models,
+        Purpose::TranslationTest,
+    ] {
+        let (url, server) = one_server(200, "saved");
+        let global = NetworkProxy::custom(url.trim_end_matches('/')).unwrap();
+        set_proxy(&global);
+        let send = |override_policy: Option<&NetworkProxy>| {
+            ServiceRequest {
+                kind,
+                url: "http://example.invalid/",
+                headers: &[],
+                body: None,
+                proxy: override_policy,
+                password: override_policy.is_none().then_some("removed-draft"),
+                basic: None,
+            }
+            .send(&stop)
+            .unwrap()
+        };
+        let (private_url, private_server) = one_server(200, "service");
+        let private = NetworkProxy::custom(private_url.trim_end_matches('/')).unwrap();
+        assert_eq!(send(Some(&private)), b"service");
+        private_server.join().unwrap();
+        assert_eq!(proxy(), global);
+        assert_eq!(send(None), b"saved");
+        server.join().unwrap();
+    }
+    let (url, server) = one_server(200, "notes");
+    let global = NetworkProxy::custom(url.trim_end_matches('/')).unwrap();
+    set_proxy(&global);
+    let actual = fetch_text_url(
+        Purpose::Notes,
+        "http://example.invalid/",
+        "Schim unit test",
+        4,
+    )
+    .unwrap();
+    assert_eq!(actual, "notes");
+    server.join().unwrap();
+}
+
+#[test]
+fn in_flight_cancellation_stops_the_transfer_and_removes_only_its_own_file() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let tmp = std::env::temp_dir().join(format!("schim-cancelled-{}", std::process::id()));
+    let server = thread::spawn(move || {
+        use std::io::Read;
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut buf = [0; 1024];
+        assert!(stream.read(&mut buf).unwrap() > 0);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\npartial")
+            .unwrap();
+        signal.store(true, Ordering::Release);
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+        }
+    });
+    let url = format!("http://{addr}/");
+    let error = Request::new(Purpose::Package, &url, &direct())
+        .send(
+            &stop,
+            Some(Download {
+                dest: &tmp,
+                total: 40,
+                progress: &|_, _| {},
+            }),
+        )
+        .unwrap_err();
+    server.join().unwrap();
+    assert_eq!(error.stage, Stage::Cancelled);
+    assert!(!tmp.exists());
+}

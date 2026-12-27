@@ -315,7 +315,10 @@ impl Route {
         let simple = chosen.simple && !target.host.contains(['.', ':']);
         let bypass = chosen.address.is_some()
             && (simple || chosen.bypass.iter().any(|s| matches_rule(target.host, s)));
-        if simple {
+        // A bracketed IPv6 exception, a CIDR on an older curl, or <local>
+        // can all match here but not in curl. Include the concrete host as
+        // well, preserving the other rules for redirected package downloads.
+        if bypass {
             chosen.bypass.push(target.host.into());
         }
         let exceptions = chosen

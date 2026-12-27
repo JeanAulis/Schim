@@ -235,7 +235,7 @@ impl<'a> Request<'a> {
         let routed = route
             .as_ref()
             .is_ok_and(|r| r.address.is_some() && !r.bypass);
-        let draft = matches!(
+        let probe = matches!(
             self.kind,
             Purpose::ProxyTest | Purpose::TranslationTest | Purpose::Models
         );
@@ -249,7 +249,7 @@ impl<'a> Request<'a> {
             source,
             routed,
             bypass,
-            draft,
+            probe,
             service_override = self.override_proxy,
             auto_unsupported = route.as_ref().is_ok_and(|r| r.auto_unsupported),
             "network start"
@@ -267,7 +267,7 @@ impl<'a> Request<'a> {
         tracing::debug!(id,?kind,connected=outcome.connected,tunnel=outcome.tunnel,redirects=outcome.redirects,
             retries=?outcome.retries, "network connection");
         match &result {
-            Ok(_) if draft || matches!(kind, Purpose::Package | Purpose::Component) => {
+            Ok(_) if probe || matches!(kind, Purpose::Package | Purpose::Component) => {
                 tracing::info!(
                     id,
                     ?kind,
@@ -317,7 +317,12 @@ impl<'a> Request<'a> {
         if let Some(address) = &route.address {
             setting(&mut data, "proxy", address)?;
             setting(&mut data, "noproxy", &route.exceptions)?;
-            if self.policy.mode == ProxyMode::Custom && !route.bypass {
+            // HTTPS releases may redirect from an exempt metadata host to
+            // a proxied asset host. Curl scopes proxy credentials to the proxy.
+            let follows_redirects = !self.kind.service()
+                && self.kind != Purpose::ProxyTest
+                && self.url.starts_with("https://");
+            if self.policy.mode == ProxyMode::Custom && (!route.bypass || follows_redirects) {
                 data.push_str(
                     &proxy_config(self.policy, self.password)
                         .map_err(|_| Failure::new(Stage::Credentials))?,
@@ -578,6 +583,71 @@ mod tests {
             );
             if mode == ProxyMode::Direct {
                 assert!(cmd.get_args().any(|a| a == "--noproxy"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod route_execution {
+    use super::*;
+    use crate::network::route::{parse_registry, parse_scutil};
+    use std::net::TcpListener;
+
+    // Give curl only the resolved snapshot. The listener receives a request
+    // only if the OS exception, routing and curl arguments all agree.
+    #[test]
+    fn static_routes_and_exceptions_control_the_actual_connection() {
+        let policy = NetworkProxy::default();
+        for mac in [true, false] {
+            for excluded in [false, true] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let url = if excluded {
+                    format!("http://{addr}/")
+                } else {
+                    "http://example.invalid/".into()
+                };
+                let req = Request::new(Purpose::Notes, &url, &policy);
+                let target = req.target().unwrap();
+                let port = if excluded { 1 } else { addr.port() };
+                let route = Route::with_sources(&target, &policy, false, |_| None, |secure| {
+                    if mac {
+                        parse_scutil(&format!("HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : {port}\nExceptionsList : <array> {{\n 0 : 127.0.0.0/8\n}}"),secure)
+                    } else {
+                        parse_registry(&format!("ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ 127.0.0.1:{port}\nProxyOverride REG_SZ 127.0.0.1;<local>"),secure)
+                    }
+                }).unwrap();
+                assert_eq!(route.bypass, excluded);
+                let server = thread::spawn(move || {
+                    use std::io::{BufRead, BufReader};
+                    let (mut sock, _) = listener.accept().unwrap();
+                    sock.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                    let mut input = BufReader::new(&sock);
+                    let mut headers = String::new();
+                    while !headers.ends_with("\r\n\r\n") {
+                        assert_ne!(input.read_line(&mut headers).unwrap(), 0);
+                    }
+                    let target = if excluded {
+                        "GET / HTTP"
+                    } else {
+                        "GET http://example.invalid/ HTTP"
+                    };
+                    assert!(headers.starts_with(target));
+                    sock.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .unwrap();
+                });
+                let mut report = Outcome::default();
+                let data = req
+                    .run(&route, &AtomicBool::new(false), None, &mut report)
+                    .unwrap();
+                server.join().unwrap();
+                assert_eq!(data, b"ok");
+                if let Some(used) = report.used {
+                    assert_eq!(used, !excluded)
+                }
             }
         }
     }
