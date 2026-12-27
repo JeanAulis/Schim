@@ -25,7 +25,9 @@ use schim_pal::PalError;
 use schim_pal::paths::post_update_record_path;
 use schim_pal::platform::{
     current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-    fetch_text_url, is_update_target_writable, schedule_relaunch_app as pal_schedule_relaunch_app,
+    fetch_text_url, is_update_target_writable,
+    network::{self, Purpose},
+    schedule_relaunch_app as pal_schedule_relaunch_app,
 };
 
 /// Message sent from background update threads back to `SchimApp`.
@@ -138,7 +140,7 @@ where
                 .unwrap_or_else(|| GITHUB_RELEASES_API_URL.to_string());
             let user_agent = format!("Schim/{}", current_runtime_version());
             let result = fetch_notes(&previous, &updated, locale, || {
-                fetch_secure_text(&api_url, &user_agent, 25)
+                fetch_secure_text(Purpose::Notes, &api_url, &user_agent, 25)
             });
             on_event(UpdateEvent::ReleaseNotes { request_id, result });
         })
@@ -229,7 +231,7 @@ where
             );
 
             let user_agent = format!("Schim/{current}");
-            let body = match fetch_secure_text(&api_url, &user_agent, 25) {
+            let body = match fetch_secure_text(Purpose::Update, &api_url, &user_agent, 25) {
                 Ok(text) => text,
                 Err(err) => {
                     tracing::warn!(error = %err, silent, "update check request failed");
@@ -386,6 +388,7 @@ where
         total_bytes: update.dmg_size,
     });
     let completed = download_file_with_progress(
+        Purpose::Package,
         dmg_url,
         &tmp_dmg,
         &user_agent,
@@ -459,7 +462,7 @@ fn resolve_expected_sha256(
 ) -> Result<String, String> {
     if let Some(sums_url) = &update.sha256sums_url {
         validate_download_url(sums_url)?;
-        match fetch_secure_text(sums_url, user_agent, 25) {
+        match fetch_secure_text(Purpose::Checksum, sums_url, user_agent, 25) {
             Ok(text) => {
                 if let Some(hash) = parse_sha256sums(&text, dmg_name) {
                     return Ok(hash);
@@ -480,22 +483,22 @@ fn resolve_expected_sha256(
     Err(i18n::t().update_err_no_checksum.to_string())
 }
 
-fn fetch_secure_text(url: &str, user_agent: &str, max_secs: u32) -> Result<String, String> {
+fn fetch_secure_text(
+    kind: Purpose,
+    url: &str,
+    user_agent: &str,
+    max_secs: u32,
+) -> Result<String, String> {
     validate_download_url(url)?;
-    fetch_text_url(url, user_agent, max_secs).map_err(pal_err_message)
+    fetch_text_url(kind, url, user_agent, max_secs).map_err(pal_err_message)
 }
 
 fn validate_download_url(url: &str) -> Result<(), String> {
-    if url.starts_with("https://") {
+    // Allow only an exact loopback authority for the local test override.
+    if network::secure_url(url, std::env::var_os("SCHIM_UPDATE_API_URL").is_some()) {
         return Ok(());
     }
-    // Allow local loopback override only when `SCHIM_UPDATE_API_URL` is explicitly set for testing.
-    if std::env::var_os("SCHIM_UPDATE_API_URL").is_some()
-        && (url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost"))
-    {
-        return Ok(());
-    }
-    Err(format!("refusing insecure download URL: {url}"))
+    Err("refusing insecure download URL".into())
 }
 
 fn pal_err_message(err: PalError) -> String {

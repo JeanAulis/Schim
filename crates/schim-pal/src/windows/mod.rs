@@ -4,6 +4,7 @@ mod capture;
 mod clipboard;
 mod recording_data;
 mod recording_frame;
+pub(crate) mod transport;
 pub use recording_frame::{RecordingFrame, configure_recording_done_hud};
 mod components;
 pub mod dialogs;

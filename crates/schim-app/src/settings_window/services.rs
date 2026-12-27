@@ -419,14 +419,16 @@ impl Editor {
             let t = i18n::t();
             if proxy {
                 let policy = p.policy(&secret)?;
-                network::test_connection(&policy, (!secret.is_empty()).then_some(secret.as_str()))
-                    .map_err(|e| match e {
-                        schim_pal::PalError::UpdateFailed(s) => s,
-                        schim_pal::PalError::ProxyPasswordMissing => {
-                            t.proxy_password_missing.into()
-                        }
-                        _ => t.proxy_failed.into(),
-                    })?;
+                network::test_connection(
+                    &policy,
+                    (!secret.is_empty()).then_some(secret.as_str()),
+                    &stop,
+                )
+                .map_err(|e| match e {
+                    schim_pal::PalError::UpdateFailed(s) => s,
+                    schim_pal::PalError::ProxyPasswordMissing => t.proxy_password_missing.into(),
+                    _ => t.proxy_failed.into(),
+                })?;
                 Ok(t.proxy_ok.to_string())
             } else {
                 let source = if c.target == 1 {
