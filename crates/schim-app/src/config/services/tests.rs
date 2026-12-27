@@ -374,3 +374,128 @@ fn separate_import_rolls_back_when_credentials_cannot_be_saved() {
     assert!(fs::read_to_string(separate).unwrap() == old);
     assert!(vault.entries.borrow().is_empty());
 }
+
+/// Exercise the production vault without opening the user's config or looking
+/// up a legacy account. The only endpoint is the listener owned by this test.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn temporary_native_vault_service_lifecycle() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::atomic::AtomicBool,
+        time::Duration,
+    };
+    if std::env::var_os("SCHIM_TEST_NATIVE_VAULT").is_none() {
+        return;
+    }
+    struct Cleanup(Vec<String>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for id in &self.0 {
+                let _ = System.remove(Location::Current(id));
+            }
+        }
+    }
+    let files = Fixture::new();
+    let path = files.path();
+    let mut guard = Cleanup(Vec::new());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let [key, user, password, rotated] = std::array::from_fn(|_| credentials::new_id().unwrap());
+    fs::write(
+        &path,
+        format!(
+            r#"
+service_config_version=1
+[network_proxy]
+mode="custom"
+address="http://{user}:{password}@127.0.0.1:7890"
+[translation]
+engine=2
+url="http://{endpoint}/v1"
+api_key="{key}"
+model="fixture"
+"#
+        ),
+    )
+    .unwrap();
+    let imported = load_with(&path, true, &System).unwrap();
+    guard
+        .0
+        .extend(imported.references().into_iter().map(str::to_owned));
+    drop(imported);
+    assert_eq!(guard.0.len(), 2);
+    let mut current = load_with(&path, true, &System).unwrap();
+    let config = fs::read_to_string(&path).unwrap();
+    assert!(
+        [&key, &user, &password]
+            .iter()
+            .all(|s| !config.contains(s.as_str()))
+    );
+    let proxy = &current.network_proxy;
+    let auth = credentials::read(&System, &proxy.credential_id, &proxy.scope()).unwrap();
+    assert!(auth.username == user && auth.value == password);
+
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut header = String::new();
+        while !header.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+        }
+        assert!(header.starts_with("GET /v1/models HTTP/"));
+        assert!(header.contains(&format!("Authorization: Bearer {key}")));
+        assert!(!header.contains("Proxy-Authorization:"));
+        let body = format!(r#"{{"data":[{{"id":"fixture"}},{{"id":"echo/{key}"}}]}}"#);
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    let ids = current
+        .translation
+        .models("", None, &AtomicBool::new(false))
+        .unwrap();
+    server.join().unwrap();
+    assert!(ids == ["fixture"]);
+    let mut next = current.clone();
+    let mut changes = Changes::new(&System);
+    changes.service(&mut next.translation, &rotated).unwrap();
+    changes.proxy(&mut next.network_proxy, &rotated).unwrap();
+    guard
+        .0
+        .extend(next.references().into_iter().map(str::to_owned));
+    assert!(changes.commit(&mut current, next, &path).unwrap());
+    assert!(!fs::read_to_string(&path).unwrap().contains(&rotated));
+    for id in &guard.0[..2] {
+        assert!(System.read(Location::Current(id)).unwrap().is_none());
+    }
+    let mut current = load_with(&path, true, &System).unwrap();
+    for id in current.references() {
+        assert!(System.read(Location::Current(id)).unwrap().unwrap().value == rotated);
+    }
+    let mut next = current.clone();
+    next.delete_service(next.translation.id).unwrap();
+    next.network_proxy = NetworkProxy::default();
+    assert!(
+        Changes::new(&System)
+            .commit(&mut current, next, &path)
+            .unwrap()
+    );
+    assert!(
+        load_with(&path, true, &System)
+            .unwrap()
+            .references()
+            .is_empty()
+    );
+    for id in &guard.0 {
+        assert!(System.read(Location::Current(id)).unwrap().is_none());
+    }
+    guard.0.clear();
+}

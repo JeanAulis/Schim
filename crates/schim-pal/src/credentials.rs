@@ -153,13 +153,28 @@ mod tests {
         if std::env::var_os("SCHIM_TEST_NATIVE_VAULT").is_none() {
             return;
         }
+        const CHILD: &str = "SCHIM_TEST_VAULT_READ_ID";
         let sample = Record {
             scope: "test|localhost".into(),
             username: "unit-test".into(),
             value: "dummy-only-123".into(),
         };
+        if let Ok(id) = std::env::var(CHILD) {
+            let stored = read(&System, &id, &sample.scope).unwrap();
+            assert!(sample.username == stored.username && sample.value == stored.value);
+            return;
+        }
         let id = new_id().unwrap();
         System.create(&id, &sample).unwrap();
+        // Reopen from another instance of this signed test executable. Only
+        // the opaque ID crosses the process boundary, never the credential.
+        let restart = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "credentials::tests::temporary_native_vault_roundtrip",
+            ])
+            .env(CHILD, &id)
+            .status();
         let stored = read(&System, &id, &sample.scope);
         let other = read(&System, &id, "test|elsewhere");
         let collision = System.create(&id, &sample);
@@ -168,6 +183,7 @@ mod tests {
             read(&System, &id, &sample.scope),
             Err(Error::Missing)
         ));
+        assert!(restart.unwrap().success());
         assert!(matches!(other, Err(Error::Invalid)));
         assert!(collision.is_err());
         let stored = stored.unwrap();
