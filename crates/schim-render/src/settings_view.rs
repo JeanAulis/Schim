@@ -6842,19 +6842,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn service_controls_follow_engine_and_clip_to_body() {
-        use ServiceField::*;
-        use SettingsButtonKind::*;
-        let mut scene = Scene::new();
-        let mut text_engine = TextEngine::new();
-        let shortcuts = ShortcutConfig::default();
-        let mut view = SettingsPanelView {
+    mod service_feedback;
+
+    fn service_panel(shortcuts: &ShortcutConfig) -> SettingsPanelView<'_> {
+        SettingsPanelView {
             viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
             scale_factor: 1.5,
             dark: false,
             active_category: SettingsCategory::General,
-            values: sample_values(&shortcuts),
+            values: sample_values(shortcuts),
             app_version: env!("CARGO_PKG_VERSION"),
             update_status: &UpdateStatus::Idle,
             update_notes_range: None,
@@ -6872,7 +6868,17 @@ mod tests {
             status_message: "",
             status_saved: false,
             status_is_error: false,
-        };
+        }
+    }
+
+    #[test]
+    fn service_controls_follow_engine_and_clip_to_body() {
+        use ServiceField::*;
+        use SettingsButtonKind::*;
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+        let mut view = service_panel(&shortcuts);
         for locale in i18n::Locale::ALL {
             i18n::set_locale(locale);
             view.status_message = i18n::t().form_dirty;
