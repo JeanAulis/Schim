@@ -218,14 +218,15 @@ impl SettingsWindow {
             return;
         };
         editor.poll();
-        if let Some((action, message)) = editor.take_feedback() {
-            if !self.feedback.blocked() && self.pending_confirmation.is_none() {
-                if let Some(msg) = message {
-                    self.feedback
-                        .failure(action, &msg, Instant::now(), reduce_motion());
-                } else {
-                    self.feedback.reset();
-                }
+        if let Some((action, message)) = editor.take_feedback()
+            && !self.feedback.blocked()
+            && self.pending_confirmation.is_none()
+        {
+            if let Some(msg) = message {
+                self.feedback
+                    .failure(action, &msg, Instant::now(), reduce_motion());
+            } else {
+                self.feedback.reset();
             }
         }
     }
@@ -310,14 +311,15 @@ impl SettingsWindow {
                     let mut next = self.config.clone();
                     let mut changes = Changes::new(&System);
                     // Both drafts must validate and reach disk in a single transaction.
-                    for (selected, page, editor) in [
-                        (pages.proxy, SettingsCategory::Proxy, &self.proxy),
-                        (
-                            pages.translation,
-                            SettingsCategory::Translation,
-                            &self.translation,
-                        ),
+                    for (selected, page) in [
+                        (pages.proxy, SettingsCategory::Proxy),
+                        (pages.translation, SettingsCategory::Translation),
                     ] {
+                        let editor = if page == SettingsCategory::Proxy {
+                            &self.proxy
+                        } else {
+                            &self.translation
+                        };
                         if selected && let Err(error) = editor.stage(&mut next, &mut changes) {
                             tracing::warn!(?page, "draft validation failed; action suspended");
                             self.switch_category(page);
