@@ -13,6 +13,7 @@ fn service(models: &[String]) -> ServiceView<'_> {
         models,
         model_start: MODEL_PAGE,
         inherit: true,
+        loopback: true,
         global_mode: ProxyMode::Direct,
         proxy_mode: ProxyMode::System,
         proxy_dirty: true,
@@ -27,6 +28,7 @@ fn service(models: &[String]) -> ServiceView<'_> {
                 target: 0,
                 proxy: None,
                 active: true,
+                loopback: true,
             },
             ServiceSummary {
                 id: 3,
@@ -36,6 +38,7 @@ fn service(models: &[String]) -> ServiceView<'_> {
                 target: 1,
                 proxy: Some(ProxyMode::System),
                 active: false,
+                loopback: false,
             },
         ],
         ..Default::default()
@@ -77,7 +80,9 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
                     );
                     let alert = matches!(view.values.feedback.dialog, Some(DialogView::Alert(_)));
                     assert_eq!(backdrop.is_some(), alert && gpu.is_some());
-                    if let (Some(dir), Some(gpu)) = (&dir, &gpu) {
+                    if !name.is_empty()
+                        && let (Some(dir), Some(gpu)) = (&dir, &gpu)
+                    {
                         let theme = if dark { "dark" } else { "light" };
                         let path = dir.join(format!("{locale:?}-{theme}-{width}-{name}.png"));
                         let (w, h) = ((width * scale) as u32, (height * scale) as u32);
@@ -172,7 +177,28 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
                 view.active_category = SettingsCategory::Capture;
                 view.body_scroll_y = 0.;
                 view.status_message = t.settings_status_ready;
-                render(&view, "capture");
+                view.values.service = ServiceView {
+                    proxy_dirty: true,
+                    translation_dirty: true,
+                    ..Default::default()
+                };
+                let start = render(&view, "");
+                view.body_scroll_y = (start.body_max_scroll - 160.).max(0.);
+                let capture = render(&view, "capture");
+                assert!(
+                    !capture
+                        .buttons
+                        .iter()
+                        .any(|(k, _)| matches!(k, SaveService | RevertService))
+                );
+                let trigger = DropdownOption(DropdownId::WindowSnap, 1);
+                let toggle = capture
+                    .buttons
+                    .iter()
+                    .find(|(k, _)| *k == trigger)
+                    .unwrap()
+                    .1;
+                assert_eq!(capture.hit_test(toggle.center()), Some(trigger));
             }
         }
     }

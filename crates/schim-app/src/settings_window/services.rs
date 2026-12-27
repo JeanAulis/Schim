@@ -234,6 +234,7 @@ impl Editor {
             region: &c.region,
             url: &c.url,
             model: &c.model,
+            loopback: !self.is_proxy && c.engine >= 2 && network::loopback_endpoint(&c.url),
             key_mask: privacy::mask(&self.secret),
             password_mask: privacy::mask(&self.proxy_secret),
             focus: self.focus,

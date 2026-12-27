@@ -121,6 +121,11 @@ impl From<Failure> for PalError {
     }
 }
 
+/// Explain the effective route in settings using the same host parser as the transfer.
+pub fn loopback_endpoint(url: &str) -> bool {
+    route::Target::parse(url).is_some_and(|target| target.loopback)
+}
+
 pub fn secure_url(url: &str, allow_loopback: bool) -> bool {
     route::Target::parse(url)
         .is_some_and(|target| target.secure || (allow_loopback && target.loopback))

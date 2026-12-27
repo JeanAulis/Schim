@@ -13,6 +13,7 @@ pub struct ServiceSummary<'a> {
     pub target: usize,
     pub proxy: Option<ProxyMode>,
     pub active: bool,
+    pub loopback: bool,
 }
 
 pub const PROTOCOLS: [&str; 4] = ["HTTP", "HTTPS", "SOCKS5", "SOCKS5H"];
@@ -42,6 +43,7 @@ pub struct ServiceView<'a> {
     pub username: String,
     pub name: &'a str,
     pub inherit: bool,
+    pub loopback: bool,
     pub creating: bool,
     pub editing_id: u64,
     pub global_mode: ProxyMode,
@@ -253,6 +255,8 @@ pub(super) fn draw(
             };
             let policy = if active.engine == 0 {
                 String::new()
+            } else if active.loopback {
+                format!("  ·  {}", t.form_loopback)
             } else {
                 let source = if active.proxy.is_none() {
                     t.form_inherit
@@ -323,6 +327,9 @@ pub(super) fn draw(
                 rows.push(Directory);
             }
             rows.push(Choice(DropdownId::ServiceProxy, t.tr_proxy, ""));
+            if v.loopback {
+                notes.push(t.form_loopback_info);
+            }
             notes.extend([t.tr_privacy, t.tr_example]);
         } else {
             notes.push(if cfg!(windows) {
@@ -570,7 +577,19 @@ pub(super) fn draw(
                 pal.text_primary
             },
         );
-        let message_h = te.measure_styled_text(message, style, Some(w - 28.)).1;
+        let draft = (v.checked && v.dirty).then(|| {
+            if proxy {
+                i18n::fill(t.form_proxy_draft, &[&proxy_label(v.global_mode)])
+            } else {
+                t.form_translation_draft.to_owned()
+            }
+        });
+        let detail = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, pal.text_primary);
+        let first_h = te.measure_styled_text(message, style, Some(w - 28.)).1;
+        let message_h = first_h
+            + draft.as_ref().map_or(0., |text| {
+                te.measure_styled_text(text, detail, Some(w - 28.)).1 + 4.
+            });
         let panel = RoundedRect::from_rect(
             to_kurbo_rect(RectF::new(x, y, w, message_h + 18.)),
             RADIUS_CONTROL,
@@ -605,6 +624,16 @@ pub(super) fn draw(
             Some(w - 28.),
             tr,
         );
+        if let Some(label) = draft {
+            te.draw_styled_text(
+                scene,
+                &label,
+                PointF::new(x + 15., y + 13. + first_h),
+                detail,
+                Some(w - 28.),
+                tr,
+            );
+        }
         y += message_h + 28.;
     }
     let style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, pal.text_muted);

@@ -572,6 +572,8 @@ impl SettingsWindow {
                     engine: c.engine,
                     active: c.id == self.config.translation.id,
                     proxy: c.proxy.as_ref().map(|p| p.mode),
+                    loopback: c.engine >= 2
+                        && schim_pal::platform::network::loopback_endpoint(&c.url),
                 })
                 .collect();
             service.services.sort_by_key(|s| s.id);
