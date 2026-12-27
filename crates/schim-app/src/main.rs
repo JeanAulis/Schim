@@ -1891,7 +1891,7 @@ impl SchimApp {
         ) {
             tracing::error!(error = %e, "failed to spawn release notes fetch thread");
             if let Some(win) = &mut self.whats_new_win {
-                win.set_failed();
+                win.set_failed(i18n::t().transfer_failed.into());
             }
         }
     }
@@ -2171,8 +2171,8 @@ impl SchimApp {
                     match result {
                         Ok(notes) => wn.set_loaded(notes),
                         Err(message) => {
-                            tracing::warn!(error = %message, "could not load post-update release notes");
-                            wn.set_failed();
+                            tracing::warn!(request_id, "could not load post-update release notes");
+                            wn.set_failed(message);
                         }
                     }
                 }

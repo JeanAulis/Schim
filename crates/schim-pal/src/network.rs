@@ -60,6 +60,7 @@ pub enum Stage {
     ProxyAuth,
     Tls,
     Timeout,
+    RateLimit,
     Http,
     Cancelled,
     TooLarge,
@@ -71,6 +72,7 @@ pub struct Failure {
     pub stage: Stage,
     pub status: u16,
     pub code: Option<i32>,
+    pub retry_after_secs: Option<u32>,
 }
 impl Failure {
     fn new(stage: Stage) -> Self {
@@ -78,6 +80,7 @@ impl Failure {
             stage,
             status: 0,
             code: None,
+            retry_after_secs: None,
         }
     }
 
@@ -85,6 +88,13 @@ impl Failure {
     pub fn message(self) -> String {
         let t = i18n::t();
         let reason = match self.stage {
+            Stage::RateLimit => {
+                if let Some(wait) = self.retry_after_secs {
+                    let message = i18n::fill(t.network_rate_wait, &[&wait.div_ceil(60)]);
+                    return format!("{message} (HTTP {})", self.status);
+                }
+                t.network_rate
+            }
             Stage::Config => t.proxy_invalid,
             Stage::Credentials => t.proxy_password_missing,
             Stage::Dns => t.network_dns,

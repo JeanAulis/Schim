@@ -278,6 +278,14 @@ fn direct_custom_and_loopback_never_fall_through_to_inherited_settings() {
 }
 
 fn one_server(code: u16, body: &'static str) -> (String, thread::JoinHandle<()>) {
+    server_with_headers(code, body, "")
+}
+
+fn server_with_headers(
+    code: u16,
+    body: &'static str,
+    headers: &'static str,
+) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = thread::spawn(move || {
@@ -294,12 +302,35 @@ fn one_server(code: u16, body: &'static str) -> (String, thread::JoinHandle<()>)
         }
         write!(
             stream,
-            "HTTP/1.1 {code} fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {code} fixture\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
     });
     (format!("http://{addr}/"), server)
+}
+
+#[test]
+fn curl_reads_limit_evidence_on_403_without_forwarding_other_headers() {
+    let (url, server) = server_with_headers(
+        403,
+        "private",
+        "X-RateLimit-Remaining: 0\r\nRetry-After: 121\r\nSet-Cookie: private\r\n",
+    );
+    let failure = Request::new(Purpose::ProxyTest, &url, &direct())
+        .send(&AtomicBool::new(false), None)
+        .unwrap_err();
+    server.join().unwrap();
+    assert_eq!(failure.status, 403);
+    assert!(!failure.message().contains("private"));
+    if *transfer::CURL_VERSION >= (7, 84) {
+        assert_eq!(failure.stage, Stage::RateLimit);
+        assert_eq!(failure.retry_after_secs, Some(121));
+        let text = i18n::fill(i18n::t().network_rate_wait, &[&3]);
+        assert_eq!(failure.message(), format!("{text} (HTTP 403)"));
+    } else {
+        assert_eq!(failure.stage, Stage::Http);
+    }
 }
 
 #[test]
@@ -314,10 +345,10 @@ fn curl_22_reports_http_not_just_connection_failure() {
         assert_eq!(failure.status, code);
         assert_eq!(
             failure.stage,
-            if code == 407 {
-                Stage::ProxyAuth
-            } else {
-                Stage::Http
+            match code {
+                407 => Stage::ProxyAuth,
+                429 => Stage::RateLimit,
+                _ => Stage::Http,
             }
         );
         assert!(failure.message().contains(&format!("HTTP {code}")));

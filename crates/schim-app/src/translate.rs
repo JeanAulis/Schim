@@ -423,6 +423,7 @@ fn map_failure(e: Failure) -> TranslateError {
         Stage::Timeout => TranslateError::TransportTimeout,
         Stage::ProxyAuth | Stage::Credentials => TranslateError::ProxyAuth,
         Stage::Cancelled => TranslateError::Cancelled,
+        Stage::RateLimit => TranslateError::Rate,
         Stage::Http => match e.status {
             401 | 403 => TranslateError::Auth,
             429 => TranslateError::Rate,
@@ -594,12 +595,14 @@ fn parse_response_maps_http_and_transport_failures() {
             map_failure(Failure {
                 stage: Stage::Http,
                 status,
-                code: Some(22)
+                code: Some(22),
+                retry_after_secs: None,
             }),
             expected
         );
     }
     for (stage, expected) in [
+        (Stage::RateLimit, TranslateError::Rate),
         (Stage::ProxyAuth, TranslateError::ProxyAuth),
         (Stage::TooLarge, TranslateError::TooLarge),
         (Stage::Transfer, TranslateError::Network),
@@ -610,7 +613,8 @@ fn parse_response_maps_http_and_transport_failures() {
             map_failure(Failure {
                 stage,
                 status: 0,
-                code: None
+                code: None,
+                retry_after_secs: None,
             }),
             expected
         );

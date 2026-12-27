@@ -79,7 +79,7 @@ fn curl() -> Result<Command, Failure> {
 // Windows inbox curl versions vary. Never rely on a write-out variable to
 // enforce routing. Older versions log the selected policy without pretending
 // the client reported actual proxy usage.
-static CURL_VERSION: LazyLock<(u32, u32)> = LazyLock::new(|| {
+pub(super) static CURL_VERSION: LazyLock<(u32, u32)> = LazyLock::new(|| {
     let Some(out) = curl()
         .ok()
         .and_then(|mut c| c.arg("--version").output().ok())
@@ -109,8 +109,46 @@ fn setting(config: &mut String, key: &str, value: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+// Never retain response headers. Older curl versions have no %header{...}
+// support, so an ordinary 403 remains a permission error without evidence.
+#[derive(Default)]
+struct Limits {
+    exhausted: bool,
+    reset: Option<u64>,
+    retry: Option<u32>,
+}
+
+impl Limits {
+    fn parse(line: &str) -> Self {
+        if line.matches('|').count() != 2 {
+            return Self::default();
+        }
+        let mut fields = line.split('|').map(|s| {
+            let s = s.trim();
+            s.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| s.parse::<u64>().ok())
+                .flatten()
+        });
+        Self {
+            exhausted: fields.next().flatten() == Some(0),
+            reset: fields.next().flatten(),
+            retry: fields.next().flatten().and_then(|n| u32::try_from(n).ok()),
+        }
+    }
+
+    fn wait(&self, now: u64) -> Option<u32> {
+        let until_reset = self
+            .reset
+            .filter(|_| self.exhausted)
+            .and_then(|at| u32::try_from(at.saturating_sub(now)).ok());
+        self.retry.max(until_reset).filter(|&n| n > 0)
+    }
+}
+
 #[derive(Default)]
 struct Outcome {
+    limits: Limits,
     launched: bool,
     status: u16,
     tunnel: u16,
@@ -127,7 +165,14 @@ impl Outcome {
             .find_map(|line| line.strip_prefix("schim "))
             .unwrap_or_default()
             .split_ascii_whitespace();
+        let limits = stderr
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("schim-rate "))
+            .map(Limits::parse)
+            .unwrap_or_default();
         Self {
+            limits,
             launched: true,
             status: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             tunnel: parts.next().and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -179,6 +224,11 @@ impl Outcome {
             }
             Some(63) => Stage::TooLarge,
             _ if self.tunnel >= 300 => Stage::ProxyConnect,
+            _ if status == 429
+                || (status == 403 && (self.limits.exhausted || self.limits.retry.is_some())) =>
+            {
+                Stage::RateLimit
+            }
             _ if status >= 300 => Stage::Http,
             Some(97) => Stage::ProxyConnect,
             Some(56) if via && detail.to_ascii_lowercase().contains("connect") => {
@@ -187,10 +237,19 @@ impl Outcome {
             Some(0) if (200..300).contains(&status) => return None,
             _ => Stage::Transfer,
         };
+        let retry_after_secs = if stage == Stage::RateLimit {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|now| self.limits.wait(now.as_secs()))
+        } else {
+            None
+        };
         Some(Failure {
             stage,
             status,
             code,
+            retry_after_secs,
         })
     }
 }
@@ -312,7 +371,7 @@ impl<'a> Request<'a> {
                 "network cancelled"
             ),
             Err(e) => {
-                tracing::warn!(id,?kind,?mode,source,used,bypass,stage=?e.stage,status=e.status,curl=?e.code,ms,host,"network failed")
+                tracing::warn!(id,?kind,?mode,source,used,bypass,stage=?e.stage,status=e.status,curl=?e.code,retry_in_s=e.retry_after_secs,ms,host,"network failed")
             }
         }
         result
@@ -347,6 +406,9 @@ impl<'a> Request<'a> {
         }
         if *CURL_VERSION >= (8, 9) {
             stats.push_str(" %{num_retries}");
+        }
+        if *CURL_VERSION >= (7, 84) {
+            stats.push_str("\nschim-rate %header{x-ratelimit-remaining}|%header{x-ratelimit-reset}|%header{retry-after}");
         }
         stats.push('\n');
         cmd.args([
@@ -554,6 +616,31 @@ mod tests {
             503
         );
     }
+    #[test]
+    fn only_numeric_limit_evidence_can_reclassify_forbidden() {
+        for (raw, stage, wait) in [
+            ("0|1241|", Stage::RateLimit, Some(241)),
+            ("0|990|", Stage::RateLimit, None),
+            ("|3000|60", Stage::RateLimit, Some(60)),
+            ("0|1030|90", Stage::RateLimit, Some(90)),
+            ("5|2000|", Stage::Http, None),
+            ("||", Stage::Http, None),
+            ("n/a||header-sentinel", Stage::Http, None),
+            ("0|1000|10|extra", Stage::Http, None),
+        ] {
+            let result = Outcome::parse(&format!("schim 403 000 1 0 0 0\nschim-rate {raw}\n"));
+            assert_eq!(result.limits.wait(1000), wait);
+            let failure = result.classify(Some(22), false, "").unwrap();
+            assert_eq!(failure.stage, stage);
+            assert!(!failure.message().contains("sentinel"));
+        }
+        let proxy = Outcome::parse("schim 000 403 1 0 1\nschim-rate 0|1241|");
+        assert_eq!(
+            proxy.classify(Some(22), true, "").unwrap().stage,
+            Stage::ProxyConnect
+        );
+    }
+
     #[test]
     fn only_private_pipe_gets_proxy_authorization_or_payloads() {
         for mode in [ProxyMode::Direct, ProxyMode::System, ProxyMode::Custom] {
