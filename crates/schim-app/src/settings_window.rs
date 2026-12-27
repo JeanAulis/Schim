@@ -176,6 +176,7 @@ pub struct SettingsWindow {
     open_dropdown: Option<DropdownId>,
     pending_middle: Option<(Instant, ShortcutSlot, HotkeyBinding)>,
     recording_slot: Option<ShortcutSlot>,
+    recording_gesture: Option<HotkeyBinding>,
     /// Recognises the double clicks recorded as mouse-gesture shortcuts.
     clicks: ClickTracker,
     hovered_button: Option<SettingsButtonKind>,
@@ -274,6 +275,7 @@ impl SettingsWindow {
             open_dropdown: None,
             pending_middle: None,
             recording_slot: None,
+            recording_gesture: None,
             clicks: ClickTracker::new(double_click_interval(), DOUBLE_CLICK_SLOP),
             hovered_button: None,
             os_conflict_slots,
@@ -456,7 +458,23 @@ impl SettingsWindow {
     }
 
     pub fn set_modifiers(&mut self, mods: ModifiersState) {
-        self.modifiers = mods;
+        if self.modifiers != mods {
+            self.clicks.reset();
+            self.modifiers = mods;
+        }
+    }
+
+    pub fn cancel_recording(&mut self) -> SettingsOutcome {
+        self.clicks.reset();
+        self.pending_middle = None;
+        self.recording_gesture = None;
+        if self.recording_slot.take().is_none() {
+            return SettingsOutcome::None;
+        }
+        self.saved_until = None;
+        self.status_message = i18n::t().settings_status_cancelled.to_string();
+        self.status_is_error = false;
+        SettingsOutcome::Redraw
     }
 
     pub fn on_theme_changed(&mut self, _theme: Theme) -> SettingsOutcome {
@@ -674,6 +692,9 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
+        if state == ElementState::Released {
+            self.clicks.release(self.cursor_logical);
+        }
         if state == ElementState::Pressed && button != MouseButton::Middle {
             self.pending_middle = None;
         }
@@ -737,13 +758,7 @@ impl SettingsWindow {
             if self.editor().is_some() {
                 return SettingsOutcome::Redraw;
             }
-            if self.recording_slot.take().is_some() {
-                self.saved_until = None;
-                self.status_message = i18n::t().settings_status_cancelled.to_string();
-                self.status_is_error = false;
-                return SettingsOutcome::Redraw;
-            }
-            return SettingsOutcome::None;
+            return self.cancel_recording();
         };
 
         match btn {
@@ -773,13 +788,22 @@ impl SettingsWindow {
                 self.recording_slot = None;
                 SettingsOutcome::OpenDirectoryRequested(target)
             }
-            SettingsButtonKind::SlotPill(slot) => {
+            SettingsButtonKind::ClearPinMouse(slot, binding) => {
+                self.cancel_recording();
+                self.config.shortcuts.clear_pin_gesture(slot, binding);
+                self.saved_until = None;
+                self.status_message = i18n::fill(i18n::t().pin_mouse_removed, &[&slot.label()]);
+                self.status_is_error = false;
+                SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit)
+            }
+            SettingsButtonKind::SlotPill(slot) | SettingsButtonKind::PinMouse(slot, _) => {
                 if self.recording_slot == Some(slot) {
-                    self.recording_slot = None;
-                    self.saved_until = None;
-                    self.status_message = i18n::t().settings_status_cancelled.to_string();
-                    self.status_is_error = false;
+                    return self.cancel_recording();
                 } else {
+                    self.recording_gesture = match btn {
+                        SettingsButtonKind::PinMouse(_, old) => old,
+                        _ => self.config.shortcuts.pin_gestures(slot).first().copied(),
+                    };
                     self.recording_slot = Some(slot);
                     self.clicks.reset();
                     let template = if slot.accepts_mouse() {
@@ -988,11 +1012,7 @@ impl SettingsWindow {
         }
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
-                self.recording_slot = None;
-                self.saved_until = None;
-                self.status_message = i18n::t().settings_status_cancelled.to_string();
-                self.status_is_error = false;
-                return SettingsOutcome::Redraw;
+                return self.cancel_recording();
             }
             let Some(binding) = key_event_to_binding(event.physical_key, self.modifiers) else {
                 return SettingsOutcome::None;
@@ -1098,7 +1118,15 @@ impl SettingsWindow {
         binding: HotkeyBinding,
     ) -> SettingsOutcome {
         self.pending_middle = None;
-        match self.config.shortcuts.try_set(slot, binding) {
+        let pin_mouse = slot.is_pin_action() && binding.key.is_mouse();
+        let result = if pin_mouse {
+            self.config
+                .shortcuts
+                .set_pin_gesture(slot, self.recording_gesture, binding)
+        } else {
+            self.config.shortcuts.try_set(slot, binding)
+        };
+        match result {
             Ok(()) => {
                 self.recording_slot = None;
                 self.saved_until = None;
@@ -1111,7 +1139,12 @@ impl SettingsWindow {
             }
             Err(err) => {
                 self.saved_until = None;
-                self.status_message = err.to_string();
+                self.status_message = match err {
+                    schim_core::ShortcutError::Conflict { existing } if pin_mouse => {
+                        i18n::fill(i18n::t().pin_mouse_conflict, &[&existing.label()])
+                    }
+                    _ => err.to_string(),
+                };
                 self.status_is_error = true;
                 SettingsOutcome::Redraw
             }
@@ -1347,20 +1380,6 @@ impl SettingsWindow {
                     } else {
                         self.config.record_delay = value;
                     }
-                } else {
-                    changed = false;
-                }
-            }
-            DropdownId::PinDoubleLeft => {
-                if let Some(&value) = schim_core::shortcut::PinGesture::LEFT.get(idx) {
-                    self.config.shortcuts.pin_double_left = value;
-                } else {
-                    changed = false;
-                }
-            }
-            DropdownId::PinMiddle => {
-                if let Some(&value) = schim_core::shortcut::PinGesture::MIDDLE.get(idx) {
-                    self.config.shortcuts.pin_middle = value;
                 } else {
                     changed = false;
                 }

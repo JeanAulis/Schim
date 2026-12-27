@@ -126,7 +126,7 @@ Get-ChildItem .\Schim-*-windows-x64-setup.exe | Get-FileHash -Algorithm SHA256
 
 - **多张贴图**。每次框选后按 `T` 新建一张。普通贴图按 `E` 编辑、`X` 关闭。用菜单「关闭所有贴图」或 `Option/Alt+Shift+X` 一次关闭所有普通贴图与长截屏贴图，包括穿透中的窗口。
 - **快捷操作**。选区确定后按 `B` 在画笔与选择间切换。「设置 → 快捷键」可分别录制快速编辑和取消截图。默认 `Esc` 会逐层退出当前操作，换成其他按键可直接关闭选区。录制时可单击中键或双击左、中、右键。相同修饰键下的中键单击与双击只能绑定一种。
-- **贴图鼠标操作**。快捷键页底部可改左键双击和中键的行为。想双击中键编辑，可将「双击左键」设为禁用，「鼠标中键」选「双击编辑贴图」。此时单击中键不会关闭贴图。编辑中的文字仍可双击修改。
+- **贴图快捷键**。在「设置 → 快捷键 → 贴图」中找到要执行的操作，点击右侧快捷键录入。比如先点「关闭当前贴图」中键单击旁的 ×，再点「编辑贴图」右侧的鼠标快捷键，双击中键。此时单击中键不会关闭贴图，键盘 `E` 仍能编辑。按 `Esc` 取消录入。
 - **识码**。框选一个完整的二维码或条形码，保留周围空白，点击工具栏的识码图标。识别在本机读取选区原图，点「复制内容」复制完整结果。不会自动打开网址。按 `Esc` 收起结果，可重选区域。
 - **文字水印**。截图或编辑普通贴图时，选好颜色后点击印章图标，修改预填文字，点击输入框外确认。水印可以移动、再次编辑或撤销，复制与保存包含水印。
 - **延时**。「截图与标注」和「录屏与路径」分别提供立即、3、5、10 秒。截图先倒计时再框选，录屏先选区再倒计时。倒计时中再次触发同一操作即可取消。独立 OCR 和翻译仍立即启动。
@@ -179,12 +179,15 @@ global_unlock_pins = "Cmd+Shift+U"
 local_pin = "T"
 capture_edit = "B"
 local_close_pin = "X"
-pin_double_left = "edit"
-pin_middle = "close"
 local_edit_pin = "E"
 local_ocr = "O"
 local_passthrough = "P"
 local_copy_color = "C"
+
+[shortcuts.pin_mouse]
+close = ["MouseMiddle"]
+edit = ["DoubleClickLeft"]
+passthrough = []
 ```
 
 Windows 上对应配置示例为 `global_capture = "Ctrl+Shift+A"`、`global_ocr = "Ctrl+Shift+O"`、`global_record = "Ctrl+Shift+R"`；应用也支持在设置窗口直接录制并显示平台对应的 Ctrl/Option 等键名。

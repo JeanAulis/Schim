@@ -2902,6 +2902,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.window.request_redraw();
                         SettingsOutcome::None
                     }
+                    WindowEvent::Focused(false) => sw.cancel_recording(),
                     WindowEvent::Focused(true) => {
                         sw.refresh_logs_if_needed();
                         SettingsOutcome::None
@@ -3097,6 +3098,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         pin.resize_surface(&gpu, size.width, size.height);
                         pin.window.request_redraw();
                     }
+                    WindowEvent::Focused(false) => pin.focus_lost(),
                     WindowEvent::ModifiersChanged(mods) => {
                         pin.set_modifiers(mods.state());
                     }

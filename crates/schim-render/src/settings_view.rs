@@ -338,8 +338,6 @@ pub enum DropdownId {
     JpegQuality,
     CaptureDelay,
     RecordDelay,
-    PinDoubleLeft,
-    PinMiddle,
     ShowCaptureCursor,
     AutoSaveEnabled,
     AutoSaveRetention,
@@ -380,6 +378,8 @@ pub enum SettingsButtonKind {
     ChooseDirectory(DirectoryTarget),
     OpenDirectory(DirectoryTarget),
     SlotPill(ShortcutSlot),
+    PinMouse(ShortcutSlot, Option<HotkeyBinding>),
+    ClearPinMouse(ShortcutSlot, HotkeyBinding),
     ModalPanel,
     CancelModal,
     ConfirmModal,
@@ -653,7 +653,6 @@ pub fn draw_settings_panel(
             view,
             &pal,
             &mut layout,
-            &mut trigger_rects,
             ui_to_phys,
             pad_x,
             content_start_y,
@@ -3357,7 +3356,6 @@ fn draw_shortcuts_tab(
     view: &SettingsPanelView<'_>,
     pal: &Palette,
     layout: &mut SettingsLayout,
-    triggers: &mut Vec<(DropdownId, RectF)>,
     ui_to_phys: Affine,
     x: f32,
     mut y: f32,
@@ -3405,25 +3403,21 @@ fn draw_shortcuts_tab(
         y,
         width,
         t.settings_local_section,
-        &ShortcutSlot::PIN_AND_PICKER_SLOTS,
+        &ShortcutSlot::PIN_ACTIONS,
     );
 
-    draw_choice_card(
+    draw_slot_section(
         scene,
         text_engine,
         view,
         pal,
         layout,
-        triggers,
         ui_to_phys,
         x,
-        y + SECTION_GAP,
+        y + 16.0,
         width,
-        t.pin_mouse,
-        &[
-            (DropdownId::PinDoubleLeft, t.pin_left, t.pin_left_desc),
-            (DropdownId::PinMiddle, t.pin_middle, t.pin_middle_desc),
-        ],
+        t.settings_picker_section,
+        &[ShortcutSlot::LocalCopyColor],
     )
 }
 
@@ -4517,7 +4511,17 @@ fn draw_slot_section(
     title: &str,
     slots: &[ShortcutSlot],
 ) -> f32 {
-    let card_h = slots.len() as f32 * ROW_SHORTCUT_H;
+    // Keep extra gestures migrated from earlier versions on their action's row.
+    let shortcuts = view.values.shortcuts;
+    let separate_line = |slot| {
+        width < 500.0 && shortcuts.get(slot).modifiers != schim_core::ShortcutModifiers::NONE
+    };
+    let row_height = |slot| {
+        let lines = shortcuts.pin_gestures(slot).len().max(1)
+            + usize::from(slot.is_pin_action() && separate_line(slot));
+        lines as f32 * ROW_SHORTCUT_H
+    };
+    let card_h = slots.iter().copied().map(row_height).sum();
     let card_y = draw_section_card(
         scene,
         text_engine,
@@ -4531,8 +4535,10 @@ fn draw_slot_section(
     );
     let row_title_style = TextStyle::new(FONT_ROW_TITLE, WEIGHT_REGULAR, pal.text_primary);
 
+    let mut next_y = card_y;
     for (i, &slot) in slots.iter().enumerate() {
-        let row_y = card_y + i as f32 * ROW_SHORTCUT_H;
+        let row_y = next_y;
+        next_y += row_height(slot);
         if i > 0 {
             draw_row_sep(scene, pal, ui_to_phys, x, row_y, width);
         }
@@ -4546,7 +4552,11 @@ fn draw_slot_section(
         let cap_y = row_y + (ROW_SHORTCUT_H - KEYCAP_H) * 0.5;
 
         let pill_rect = if is_recording {
-            let rec_label = i18n::t().settings_pill_recording;
+            let rec_label = if slot.accepts_mouse() {
+                i18n::t().settings_pill_record_mouse
+            } else {
+                i18n::t().settings_pill_recording
+            };
             let rec_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.accent_recording_fg);
             let (tw, th) = text_engine.measure_styled_text(rec_label, rec_style, None);
             let pill_w = (tw + 32.0).max(120.0);
@@ -4704,8 +4714,61 @@ fn draw_slot_section(
             RectF::new(start_x, cap_y, total_w, KEYCAP_H)
         };
 
+        let mut label_end = pill_rect.x;
+        if slot.is_pin_action() && !is_recording {
+            let gestures = shortcuts.pin_gestures(slot);
+            let style = TextStyle::new(11.0, WEIGHT_REGULAR, pal.text_control);
+            for idx in 0..gestures.len().max(1) {
+                let binding = gestures.get(idx).copied();
+                let name = binding
+                    .map(|b| b.display_platform())
+                    .unwrap_or_else(|| i18n::t().pin_mouse_add.to_owned());
+                let w = (text_engine.measure_styled_text(&name, style, None).0 + 20.).max(84.);
+                let line = idx + usize::from(separate_line(slot));
+                let mut edge = if line == 0 {
+                    pill_rect.x - 12.
+                } else {
+                    right_edge
+                };
+                let top = cap_y + ROW_SHORTCUT_H * line as f32;
+                if let Some(b) = binding {
+                    edge -= KEYCAP_H;
+                    draw_compact_button(
+                        scene,
+                        text_engine,
+                        pal,
+                        layout,
+                        ui_to_phys,
+                        RectF::new(edge, top, KEYCAP_H, KEYCAP_H),
+                        SettingsButtonKind::ClearPinMouse(slot, b),
+                        "×",
+                        false,
+                        view.hovered_button,
+                        Some(layout.body_rect),
+                    );
+                    edge -= 4.;
+                }
+                let rect = RectF::new(edge - w, top, w, KEYCAP_H);
+                draw_compact_button(
+                    scene,
+                    text_engine,
+                    pal,
+                    layout,
+                    ui_to_phys,
+                    rect,
+                    SettingsButtonKind::PinMouse(slot, binding),
+                    &name,
+                    false,
+                    view.hovered_button,
+                    Some(layout.body_rect),
+                );
+                if line == 0 {
+                    label_end = rect.x;
+                }
+            }
+        }
         let label = slot.label();
-        let max_lbl_w = (pill_rect.x - (x + CARD_PAD_X) - 16.0).max(80.0);
+        let max_lbl_w = (label_end - (x + CARD_PAD_X) - 16.0).max(80.0);
         let (_, lbl_h) = text_engine.measure_styled_text(label, row_title_style, Some(max_lbl_w));
         text_engine.draw_styled_text(
             scene,
@@ -5227,22 +5290,6 @@ fn build_dropdown_options(
                     },
                     swatch: None,
                     selected: seconds == selected,
-                })
-                .collect()
-        }
-        DropdownId::PinDoubleLeft | DropdownId::PinMiddle => {
-            use schim_core::shortcut::PinGesture;
-            let (choices, selected): (&[PinGesture], _) = if dd_id == DropdownId::PinMiddle {
-                (&PinGesture::MIDDLE, values.shortcuts.pin_middle)
-            } else {
-                (&PinGesture::LEFT, values.shortcuts.pin_double_left)
-            };
-            choices
-                .iter()
-                .map(|action| DropdownOption {
-                    label: action.label(dd_id == DropdownId::PinMiddle, t).to_owned(),
-                    swatch: None,
-                    selected: *action == selected,
                 })
                 .collect()
         }
@@ -6586,12 +6633,28 @@ mod tests {
     #[test]
     fn timer_and_pin_controls_are_reachable() {
         use SettingsButtonKind::{DropdownOption, DropdownTrigger};
+        fn save_preview(scene: &Scene, view: &SettingsPanelView<'_>, name: &str) {
+            if let Ok(dir) = std::env::var("SCHIM_PREVIEW_DIR")
+                && view.viewport_logical.0 == SETTINGS_WINDOW_WIDTH
+            {
+                let gpu = crate::GpuContext::global().unwrap();
+                let (w, h) = (
+                    (view.viewport_logical.0 * view.scale_factor) as u32,
+                    (view.viewport_logical.1 * view.scale_factor) as u32,
+                );
+                let tex = gpu.render_scene_to_texture(scene, w, h, None).unwrap();
+                let rgba = crate::readback_rgba_texture(&gpu, &tex, w, h).unwrap();
+                let frame = schim_core::RgbaFrame::new(w, h, view.scale_factor, rgba).unwrap();
+                std::fs::write(
+                    format!("{dir}/{name}.png"),
+                    crate::encode_png(&frame).unwrap(),
+                )
+                .unwrap();
+            }
+        }
         let mut scene = Scene::new();
         let mut text_engine = TextEngine::new();
-        let shortcuts = ShortcutConfig {
-            pin_middle: schim_core::shortcut::PinGesture::DoubleEdit,
-            ..Default::default()
-        };
+        let shortcuts = ShortcutConfig::default();
         let mut view = SettingsPanelView {
             viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
             scale_factor: 1.5,
@@ -6619,22 +6682,50 @@ mod tests {
 
         for locale in i18n::Locale::ALL {
             i18n::set_locale(locale);
+            for size in [(820., 584.), (680., 480.)] {
+                for dark in [false, true] {
+                    view.active_category = SettingsCategory::Shortcuts;
+                    view.open_dropdown = None;
+                    view.viewport_logical = size;
+                    view.dark = dark;
+                    view.body_scroll_y = 0.;
+                    let first = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    view.body_scroll_y = first.body_max_scroll;
+                    let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    let check = |kind| {
+                        let rect = layout
+                            .buttons
+                            .iter()
+                            .find(|b| b.0 == kind)
+                            .expect("missing action control")
+                            .1;
+                        assert_eq!(layout.hit_test(rect.center()), Some(kind));
+                    };
+                    for slot in ShortcutSlot::PIN_ACTIONS {
+                        let binding = shortcuts.pin_gestures(slot).first().copied();
+                        check(SettingsButtonKind::SlotPill(slot));
+                        check(SettingsButtonKind::PinMouse(slot, binding));
+                        if let Some(b) = binding {
+                            check(SettingsButtonKind::ClearPinMouse(slot, b));
+                        }
+                    }
+                    save_preview(
+                        &scene,
+                        &view,
+                        &format!("Pins-{locale:?}-{}", if dark { "dark" } else { "light" }),
+                    );
+                }
+            }
             for (cat, id, count) in [
                 (SettingsCategory::Capture, DropdownId::CaptureDelay, 4),
                 (SettingsCategory::Recording, DropdownId::RecordDelay, 4),
-                (SettingsCategory::Shortcuts, DropdownId::PinDoubleLeft, 3),
-                (SettingsCategory::Shortcuts, DropdownId::PinMiddle, 5),
             ] {
                 for size in [(820., 584.), (680., 480.)] {
                     view.viewport_logical = size;
-                    view.dark = cat == SettingsCategory::Shortcuts;
+                    view.dark = false;
                     view.active_category = cat;
                     view.open_dropdown = None;
                     view.body_scroll_y = 0.;
-                    let first = draw_settings_panel(&mut scene, &view, &mut text_engine);
-                    if cat == SettingsCategory::Shortcuts {
-                        view.body_scroll_y = first.body_max_scroll;
-                    }
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
                     let key = DropdownTrigger(id);
                     let rect = layout
@@ -6651,24 +6742,7 @@ mod tests {
                         assert_eq!(open.hit_test(r.center()), Some(DropdownOption(id, i)));
                         assert!(r.bottom() <= size.1 && r.y >= 0.);
                     }
-                    if let Ok(dir) = std::env::var("SCHIM_PREVIEW_DIR")
-                        && size.0 == 820.
-                    {
-                        let gpu = crate::GpuContext::global().unwrap();
-                        let (w, h) = (
-                            (size.0 * view.scale_factor) as u32,
-                            (size.1 * view.scale_factor) as u32,
-                        );
-                        let tex = gpu.render_scene_to_texture(&scene, w, h, None).unwrap();
-                        let rgba = crate::readback_rgba_texture(&gpu, &tex, w, h).unwrap();
-                        let frame =
-                            schim_core::RgbaFrame::new(w, h, view.scale_factor, rgba).unwrap();
-                        std::fs::write(
-                            format!("{dir}/{id:?}-{locale:?}.png"),
-                            crate::encode_png(&frame).unwrap(),
-                        )
-                        .unwrap();
-                    }
+                    save_preview(&scene, &view, &format!("{id:?}-{locale:?}"));
                 }
             }
         }

@@ -126,7 +126,7 @@ Every shortcut can be re-recorded from the menu bar / tray menu under Keyboard S
 
 - **Multiple pins**. Press `T` after each selection to add a pin. Use `E` to edit a regular pin and `X` to close it. Close All Pins or `Option/Alt+Shift+X` dismisses all regular and scrolling pins, including click-through windows.
 - **Capture shortcuts**. Press `B` to switch between pen and select. In Settings → Shortcuts, rebind quick edit or cancel capture. The default `Esc` backs out one step at a time. A custom cancel binding closes the selection directly. Record a key, middle click or double-click with any of the three buttons. Single and double middle clicks with the same modifiers are mutually exclusive.
-- **Pin mouse controls**. At the bottom of Shortcuts, disable Double left-click and set Middle button to Double-click to edit if preferred. A single middle click then does nothing. Double-clicking text while editing still works.
+- **Pin shortcuts**. Find the action in Settings → Shortcuts → Pins. To edit with a double middle-click, remove Middle Click using × on Close current pin. Click the mouse shortcut beside Edit pin and double-click the middle button. A single click no longer closes the pin. `E` still works. Press `Esc` to cancel recording.
 - **Scan codes**. Select one QR code or barcode with a clear margin. Click the scan icon to decode the original selection locally. Copy result copies the full text. Links never open automatically. Press `Esc` to dismiss the result and adjust your selection.
 - **Text watermark**. In a screenshot or a regular pin editor, choose a color and click the stamp. Edit the suggested text and click outside to confirm. Move, edit or undo the watermark before copying or saving.
 - **Countdown**. Set independent delays of 0, 3, 5 or 10 seconds in Capture and Recording. Screenshots count down before selection. Recordings count down after selection. Trigger the same action again to cancel. Standalone OCR and translation start immediately.
@@ -179,12 +179,15 @@ global_unlock_pins = "Cmd+Shift+U"
 local_pin = "T"
 capture_edit = "B"
 local_close_pin = "X"
-pin_double_left = "edit"
-pin_middle = "close"
 local_edit_pin = "E"
 local_ocr = "O"
 local_passthrough = "P"
 local_copy_color = "C"
+
+[shortcuts.pin_mouse]
+close = ["MouseMiddle"]
+edit = ["DoubleClickLeft"]
+passthrough = []
 ```
 
 The corresponding Windows example is `global_capture = "Ctrl+Shift+A"`, `global_ocr = "Ctrl+Shift+O"`, `global_record = "Ctrl+Shift+R"`; shortcuts can also be recorded directly in Settings, which displays platform-specific Ctrl/Option key names.
