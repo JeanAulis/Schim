@@ -72,6 +72,21 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn initial(storage_error: bool) -> Self {
+        let mut state = Self::default();
+        if storage_error {
+            state.alert(i18n::t().storage_blocked);
+        }
+        state
+    }
+
+    pub(super) fn alert(&mut self, message: &str) {
+        if !self.blocked() {
+            self.open(Dialog::Alert(message.into()));
+            tracing::warn!("blocking settings error displayed");
+        }
+    }
+
     pub(super) fn blocked(&self) -> bool {
         self.dialog.is_some()
     }
@@ -190,10 +205,18 @@ impl SettingsWindow {
     }
 
     pub fn request_quit(&mut self) -> SettingsOutcome {
-        if self.proxy.dirty || self.translation.dirty {
+        self.external_action(Button::QuitApp)
+    }
+
+    pub fn request_reload(&mut self) -> SettingsOutcome {
+        self.external_action(Button::ReloadFromDisk)
+    }
+
+    fn external_action(&mut self, action: Button) -> SettingsOutcome {
+        if self.proxy.dirty || self.translation.dirty || self.feedback.blocked() {
             let _ = focus_regular_window(&*self.window);
         }
-        self.invoke(Button::QuitApp)
+        self.invoke(action)
     }
 
     pub fn resume_action(&mut self) -> Option<SettingsOutcome> {
@@ -232,6 +255,19 @@ impl SettingsWindow {
     }
 
     pub(super) fn note_error(&mut self, msg: &str) {
+        let t = i18n::t();
+        if [
+            t.storage_blocked,
+            t.tr_write_failed,
+            t.tr_save_failed,
+            t.storage_unavailable,
+            t.tr_credentials,
+        ]
+        .contains(&msg)
+        {
+            self.feedback.alert(msg);
+            return;
+        }
         if let Some(action) = self.feedback.last_action
             && self.pending_confirmation.is_none()
         {
@@ -324,6 +360,7 @@ impl SettingsWindow {
                             tracing::warn!(?page, "draft validation failed; action suspended");
                             self.switch_category(page);
                             self.editor().unwrap().report_error(error);
+                            self.feedback.alert(error);
                             return SettingsOutcome::Redraw;
                         }
                     }
@@ -338,6 +375,7 @@ impl SettingsWindow {
                                 };
                                 self.switch_category(page);
                                 self.editor().unwrap().report_error(error);
+                                self.feedback.alert(error);
                                 return SettingsOutcome::Redraw;
                             }
                         };
@@ -379,6 +417,19 @@ impl SettingsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blocked_start_is_immediate_static_and_dismissible() {
+        assert!(!State::initial(false).blocked());
+        let mut f = State::initial(true);
+        let now = Instant::now();
+        assert!(matches!(f.view(now).dialog, Some(DialogView::Alert(_))));
+        assert_eq!(f.view(now).progress, 1.);
+        assert!(f.motion.is_none());
+        f.alert("another");
+        assert!(matches!(f.view(now).dialog,Some(DialogView::Alert(m)) if m!="another"));
+        assert_eq!(f.key(PhysicalKey::Code(KeyCode::Escape), false), Some(0));
+    }
 
     #[test]
     fn identical_actions_debounce_shake_and_rise_once_then_stop() {

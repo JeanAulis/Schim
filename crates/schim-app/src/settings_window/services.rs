@@ -885,7 +885,8 @@ impl SettingsWindow {
                         );
                     }
                     Err(err) => {
-                        self.translation.result = Some((err.into(), true));
+                        self.translation.report_error(err);
+                        self.note_error(err);
                         return SettingsOutcome::Redraw;
                     }
                 }

@@ -270,16 +270,20 @@ impl AppConfig {
     }
 
     pub fn load_or_default() -> Self {
-        services::load(&Self::config_path(), false).unwrap_or_else(|_| {
-            // Fail closed. Do not route requests directly on a broken migration.
-            let mut cfg = Self {
-                storage_error: true,
-                auto_check_updates: false,
-                ..Self::default()
-            };
-            cfg.network_proxy.mode = schim_core::network::ProxyMode::Custom;
-            cfg
-        })
+        services::load(&Self::config_path(), false).unwrap_or_else(|_| Self::blocked())
+    }
+
+    fn blocked() -> Self {
+        // Fail closed. Do not initiate requests or auto-save over a broken
+        // migration. The explicit manual frequency also disables the scheduler.
+        let mut cfg = Self {
+            storage_error: true,
+            auto_check_updates: false,
+            update_check_frequency: schim_core::UpdateCheckFrequency::Manual,
+            ..Self::default()
+        };
+        cfg.network_proxy.mode = schim_core::network::ProxyMode::Custom;
+        cfg
     }
 
     pub fn load_strict() -> Result<Self, String> {
@@ -426,6 +430,19 @@ fn atomic_write(path: &std::path::Path, data: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_migration_never_schedules_updates_or_writes_defaults() {
+        let cfg = AppConfig::blocked();
+        assert_eq!(cfg.update_check_frequency.min_interval_secs(), None);
+        assert!(!cfg.auto_check_updates);
+        assert!(cfg.serialized().is_err());
+        assert_eq!(
+            cfg.network_proxy.mode,
+            schim_core::network::ProxyMode::Custom
+        );
+        assert!(cfg.network_proxy.address().is_empty());
+    }
 
     #[test]
     fn countdown_defaults_and_resets_are_isolated() {

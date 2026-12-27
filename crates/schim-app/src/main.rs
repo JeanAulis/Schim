@@ -2613,7 +2613,12 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 self.open_or_focus_settings_window(event_loop);
             }
             AppUserEvent::Action(SystemAction::ReloadConfig, _) => {
-                self.reload_config_from_disk();
+                // The tray must honor the same draft guard as the Settings button.
+                let action = self.settings_win.as_mut().map_or(
+                    SettingsOutcome::ReloadRequested,
+                    SettingsWindow::request_reload,
+                );
+                self.handle_settings_outcome(event_loop, action);
             }
             AppUserEvent::Action(SystemAction::OpenPreferencesHint, _) => {
                 if !has_screen_capture_permission() {

@@ -267,7 +267,7 @@ impl SettingsWindow {
         .ok();
 
         Ok(Self {
-            feedback: Default::default(),
+            feedback: feedback::State::initial(config.storage_error),
             backdrop: None,
             window,
             proxy: Editor::new(&config, true),
@@ -447,6 +447,9 @@ impl SettingsWindow {
         self.recording_slot = None;
         self.open_dropdown = None;
         self.saved_until = None;
+        if status_is_error {
+            self.note_error(&status_message);
+        }
         self.status_message = status_message;
         self.status_is_error = status_is_error;
         if self.active_category == SettingsCategory::Logs {
