@@ -2468,15 +2468,12 @@ fn draw_capture_tab(
         x,
         y,
         width,
-        t.capture_selection,
-        &[
-            (
-                DropdownId::CaptureDelay,
-                t.capture_delay,
-                t.capture_delay_desc,
-            ),
-            (DropdownId::WindowSnap, t.window_snap, t.window_snap_desc),
-        ],
+        t.delay_title,
+        &[(
+            DropdownId::CaptureDelay,
+            t.capture_delay,
+            t.capture_delay_desc,
+        )],
     ) + SECTION_GAP;
 
     let def_color = color_name(view.values.default_color);
@@ -2725,14 +2722,9 @@ fn draw_capture_tab(
     let export_fmt_lbl = screenshot_format_label(view.values.screenshot_format);
     let jpeg_enabled = view.values.screenshot_format == ScreenshotFormat::Jpeg;
     let jpeg_quality_lbl = jpeg_quality_label(view.values.jpeg_quality);
-    let cursor_lbl = bool_enabled_label(view.values.show_capture_cursor);
     let card4_dd_w = card_dropdown_width(
         text_engine,
-        &[
-            DropdownId::ScreenshotFormat,
-            DropdownId::JpegQuality,
-            DropdownId::ShowCaptureCursor,
-        ],
+        &[DropdownId::ScreenshotFormat, DropdownId::JpegQuality],
         &view.values,
     );
     let r7_h = measure_dropdown_row_h(
@@ -2742,13 +2734,6 @@ fn draw_capture_tab(
         card4_dd_w,
     );
     let r8_h = measure_dropdown_row_h(text_engine, t.pref_jpeg_quality_desc, width, card4_dd_w);
-    let r9_h = measure_dropdown_row_h(
-        text_engine,
-        t.pref_show_capture_cursor_desc,
-        width,
-        card4_dd_w,
-    );
-
     let card4_y = draw_section_card(
         scene,
         text_engine,
@@ -2758,7 +2743,7 @@ fn draw_capture_tab(
         y,
         width,
         t.sec_screenshot_export,
-        r7_h + r8_h + r9_h,
+        r7_h + r8_h,
     );
 
     draw_dropdown_row(
@@ -2804,9 +2789,8 @@ fn draw_capture_tab(
         None,
         jpeg_enabled,
     );
-    draw_row_sep(scene, pal, ui_to_phys, x, card4_y + r7_h + r8_h, width);
-
-    draw_dropdown_row(
+    y = card4_y + r7_h + r8_h + SECTION_GAP;
+    y = draw_choice_card(
         scene,
         text_engine,
         view,
@@ -2814,20 +2798,19 @@ fn draw_capture_tab(
         layout,
         triggers,
         ui_to_phys,
-        RectF::new(x, card4_y + r7_h + r8_h, width, r9_h),
-        card4_dd_w,
-        RowText {
-            title: t.pref_show_capture_cursor,
-            desc: t.pref_show_capture_cursor_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        DropdownId::ShowCaptureCursor,
-        cursor_lbl,
-        None,
-    );
-
-    y = card4_y + r7_h + r8_h + r9_h + SECTION_GAP;
+        x,
+        y,
+        width,
+        t.capture_selection,
+        &[
+            (DropdownId::WindowSnap, t.window_snap, t.window_snap_desc),
+            (
+                DropdownId::ShowCaptureCursor,
+                t.pref_show_capture_cursor,
+                t.pref_show_capture_cursor_desc,
+            ),
+        ],
+    ) + SECTION_GAP;
 
     draw_auto_save_card(
         scene,
