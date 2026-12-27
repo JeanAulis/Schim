@@ -81,7 +81,7 @@ pub fn default_target() -> usize {
     ACTIVE.read().unwrap().target.min(LANG.len() - 1)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct Config {
     pub id: u64,
@@ -94,6 +94,16 @@ pub struct Config {
     pub url: String,
     pub model: String,
 }
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("id", &self.id)
+            .field("engine", &self.engine)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Config {
     pub fn scope(&self) -> String {
         let base = if self.engine == 1 {
@@ -294,9 +304,29 @@ impl Config {
             .map_err(|_| TranslateError::Bad)?;
             v["rows"].clone()
         };
-        aligned(&rows, inputs.len())
+        let translated = aligned(&rows, inputs.len())?;
+        if translated
+            .iter()
+            .any(|text| reflects_auth(text, &user, &key))
+        {
+            tracing::warn!(
+                ?kind,
+                provider = self.engine,
+                "rejected reflected translation authentication"
+            );
+            return Err(TranslateError::Bad);
+        }
+        Ok(translated)
     }
 }
+
+/// An untrusted compatible server can echo the resolved key even if the UI
+/// draft was blank. Do this before caching, display or model selection.
+fn reflects_auth(text: &str, user: &str, key: &str) -> bool {
+    !key.is_empty() && text.contains(key)
+        || !user.is_empty() && (text == user || text.contains(&format!("{user}:")))
+}
+
 fn bearer(user: &str, key: &str) -> Vec<String> {
     if key.is_empty() || !user.is_empty() {
         vec![]
@@ -312,6 +342,9 @@ pub fn valid_endpoint(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
+    if schim_core::privacy::scrub(rest) != rest {
+        return false;
+    }
     let authority = rest.split('/').next().unwrap_or_default();
     let (host, port) = if let Some(ip) = authority.strip_prefix('[') {
         let Some((_, suffix)) = ip.split_once(']') else {
@@ -705,6 +738,22 @@ fn translate_errors_render_in_both_locales() {
         assert_eq!(error.text(zh), zh_text);
         assert_eq!(error.text(en), en_text);
     }
+}
+
+#[test]
+fn diagnostic_format_and_public_endpoint_exclude_credential_material() {
+    let c = Config {
+        name: "private-name".into(),
+        model: "private-model".into(),
+        credential_id: "private-reference".into(),
+        url: "https://example.invalid/v1/sk-private-token".into(),
+        ..Default::default()
+    };
+    assert!(!format!("{c:?}").contains("private"));
+    assert!(!valid_endpoint(&c.url));
+    assert!(reflects_auth("text opaque-1234", "", "opaque-1234"));
+    assert!(reflects_auth("account:other", "account", "not-shown"));
+    assert!(!reflects_auth("Hello", "", ""));
 }
 
 #[test]

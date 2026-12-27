@@ -80,7 +80,12 @@ impl Config {
             TranslateError::Bad | TranslateError::Request => TranslateError::Models,
             other => other,
         })?;
-        model_ids(&response, directory)
+        let mut ids = model_ids(&response, directory)?;
+        ids.retain(|id| !reflects_auth(id, &user, &key));
+        if ids.is_empty() {
+            return Err(TranslateError::Models);
+        }
+        Ok(ids)
     }
 }
 
@@ -113,7 +118,7 @@ mod tests {
                 }
                 assert!(header.starts_with("GET /v1/models HTTP/"));
                 assert!(header.contains("Authorization: Bearer test-only"));
-                let body = r#"{"data":[{"id":"z-custom"},{"id":"test/a"},{"id":"z-custom"}]}"#;
+                let body = r#"{"data":[{"id":"z-custom"},{"id":"test/a"},{"id":"z-custom"},{"id":"test-only"},{"id":"echo/test-only"}]}"#;
                 write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });

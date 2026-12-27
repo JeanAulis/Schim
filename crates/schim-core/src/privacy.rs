@@ -28,6 +28,14 @@ pub fn private_field(name: &str) -> bool {
         name.as_str(),
         "key"
             | "auth"
+            | "pwd"
+            | "pass"
+            | "bearer"
+            | "passphrase"
+            | "identity"
+            | "user_id"
+            | "proxy_login"
+            | "session_id"
             | "user"
             | "account"
             | "login"
@@ -58,6 +66,19 @@ pub fn private_field(name: &str) -> bool {
         "user_name",
         "authorization",
         "api_key",
+        "access_key",
+        "accesskey",
+        "private_key",
+        "privatekey",
+        "subscriptionkey",
+        "session_cookie",
+        "request_url",
+        "request_uri",
+        "base_url",
+        "response_text",
+        "input_text",
+        "proxyurl",
+        "proxy_url",
         "apikey",
         "proxy_user",
         "subscription_key",
@@ -78,7 +99,7 @@ pub fn private_field(name: &str) -> bool {
 // codes and do not include stderr, headers, request data or response bodies.
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r#"(?ix)(?:\b(?:[a-z0-9_-]*?(?:api[-_ ]?key|subscription[-_]key|secret|token|password|passwd|authorization|cookie|credential|username|proxy[-_]user)|key|user|login|account|auth|pwd|body|headers?|payload|prompt|translated[-_]text|ocr[-_]text)\b[\\"']*\s*[:=]|--(?:proxy-user|user|header)\s+|\b(?:bearer|basic)\s+)[^\r\n]*"#
+    r#"(?ix)(?:\b(?:[a-z0-9_-]*?(?:(?:api|subscription|access|private)[-_ ]?key|secret(?:[-_]?key)?|token|password|passwd|passphrase|authorization|cookie|credential|user[-_]?name|proxy[-_]?(?:login|user)|session[-_]?id)|key|user|login|account|auth|pwd|pass|body|headers?|payload|prompt|translated[-_]text|ocr[-_]text)\b[\\"']*\s*[:=]\s*|--(?:proxy-user|user|header|proxy-header|oauth2-bearer)[=\s]+|\b(?:bearer|basic)\s+)[^\r\n]*"#
 ).expect("valid private assignment pattern")
 });
 static VALUE: LazyLock<Regex> = LazyLock::new(|| {
@@ -108,6 +129,15 @@ mod tests {
     fn private_fields_and_unicode_hints_never_reveal_short_values() {
         for name in [
             "API_KEY",
+            "ProxyURL",
+            "session_id",
+            "x-access-key",
+            "passphrase",
+            "pwd",
+            "user_id",
+            "privateKey",
+            "x-subscription-key",
+            "request_uri",
             "request_body",
             "proxy-user",
             "X-Goog-Api-Key",
@@ -161,6 +191,16 @@ mod tests {
             r#"error {\"password\":\"private42\"}"#,
             "unexpected: Bearer private42\nusername=private42",
             "--proxy-user someone:private42",
+            "--proxy-user=someone:private42",
+            "accessKey=private42",
+            "proxyLogin: private42",
+            "session_id=private42",
+            "passphrase='private42'",
+            "private_key : private42",
+            "clientSecretKey=private42",
+            "Authorization:\r\n  private42",
+            "--proxy-header=private42",
+            "user_name=private42",
         ] {
             assert!(!scrub(sample).contains("private42"), "{sample}");
         }
