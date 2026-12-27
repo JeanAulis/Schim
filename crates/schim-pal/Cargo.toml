@@ -134,7 +134,7 @@ objc2-vision = { workspace = true, features = [
 
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImageRep", "NSColorSpace", "NSTextField"] }
+objc2-app-kit = { workspace = true, features = ["NSBitmapImageRep", "NSImageRep", "NSTextField"] }
 objc2-foundation = { workspace = true, features = ["NSDate", "NSOperation"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

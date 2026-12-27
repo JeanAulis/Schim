@@ -18,16 +18,15 @@ mod mac {
     use block2::RcBlock;
     use objc2::{MainThreadOnly, rc::Retained};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSColorSpace,
-        NSEventMask, NSTextField, NSView, NSWindow, NSWindowDidResignKeyNotification,
-        NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask,
+        NSTextField, NSView, NSWindow, NSWindowDidResignKeyNotification, NSWindowStyleMask,
     };
-    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
     use objc2_foundation::{
         MainThreadMarker, NSDate, NSDefaultRunLoopMode, NSNotification, NSNotificationCenter,
     };
     use raw_window_handle::{AppKitWindowHandle, HandleError, HasWindowHandle, WindowHandle};
-    use schim_pal::platform;
+    use schim_pal::{CapturePreview, macos::capture::cg_image_to_rgba_frame, platform};
 
     struct Surface(Retained<NSView>);
 
@@ -54,12 +53,15 @@ mod mac {
         }
     }
 
-    fn settle(app: &NSApplication, ready: impl Fn() -> bool) {
+    #[track_caller]
+    fn settle(app: &NSApplication, stage: &str, ready: impl Fn() -> bool) {
         let start = Instant::now();
         while !ready() {
             assert!(
                 start.elapsed() < Duration::from_secs(3),
-                "fixture focus timed out"
+                "fixture timed out at {stage}, active={}, key={}",
+                app.isActive(),
+                app.keyWindow().is_some()
             );
             if let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
                 NSEventMask::Any,
@@ -72,17 +74,24 @@ mod mac {
         }
     }
 
-    // Read a single pixel from our test view's backing store, with no screen permission.
-    fn has_card(view: &NSView) -> bool {
+    // Read only our test view's backing store, never the desktop.
+    fn snapshot(view: &NSView) -> CapturePreview {
         let rect = view.bounds();
         let bitmap = view.bitmapImageRepForCachingDisplayInRect(rect).unwrap();
         view.cacheDisplayInRect_toBitmapImageRep(rect, &bitmap);
-        let pixel = bitmap
-            .colorAtX_y(12, 12)
-            .unwrap()
-            .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
-            .unwrap();
-        pixel.blueComponent() > pixel.redComponent() + 0.5
+        let image = bitmap.CGImage().unwrap();
+        CapturePreview {
+            display: schim_core::DisplayId(1),
+            callback_us: 0,
+            // Retain the CGImage while its owning bitmap is still alive.
+            image: unsafe { CFRetained::retain(NonNull::from(&*image)) },
+        }
+    }
+
+    fn has_card(image: &CapturePreview, scale: f32) -> bool {
+        let frame = cg_image_to_rgba_frame(&image.image, scale).unwrap();
+        let pixel = frame.sample_clamped(12, 12);
+        pixel.b.saturating_sub(pixel.r) > 128
     }
 
     pub fn check() {
@@ -111,32 +120,44 @@ mod mac {
             )
         };
         let mut present = [0; 2];
-        for id in 1..=5 {
-            for delayed in [false, true] {
-                app.activate();
-                source.makeKeyAndOrderFront(None);
-                settle(&app, || source.isKeyWindow());
+        let scale = source.backingScaleFactor() as f32;
+        let owner = Surface(surface.clone());
+        const ROUNDS: u64 = 22;
+        for id in 1..=ROUNDS {
+            for delayed in [id % 2 == 0, id % 2 != 0] {
+                platform::focus_regular_window(&owner).unwrap();
+                settle(&app, "source", || source.isKeyWindow());
                 card.setHidden(false);
-                assert!(has_card(&surface));
+                assert!(has_card(&snapshot(&surface), scale));
                 let overlay = window(mtm);
                 let view = Surface(overlay.contentView().unwrap());
-                let focus = platform::CaptureFocus::begin(schim_pal::CaptureTrace {
-                    id,
-                    started: Instant::now(),
-                });
+                let started = Instant::now();
+                let focus = platform::CaptureFocus::begin(schim_pal::CaptureTrace { id, started });
+                let area = schim_core::LogicalRect::new(100., 100., 160., 96.);
                 if delayed {
-                    let area = schim_core::LogicalRect::new(100., 100., 160., 96.);
                     platform::show_capture_input_window(&view, area).unwrap();
                     assert!(source.isKeyWindow() && overlay.isVisible());
                 } else {
-                    platform::configure_capture_overlay_window(&view, None).unwrap();
+                    platform::configure_capture_overlay_window(&view, Some(area)).unwrap();
                 }
-                present[usize::from(delayed)] += usize::from(has_card(&surface));
+                let preview = snapshot(&surface);
+                let layer = platform::FreezeLayer::show(&view, &preview).unwrap();
+                let freeze_us = started.elapsed().as_micros();
+                let visible = has_card(&preview, scale);
+                present[usize::from(delayed)] += usize::from(visible);
                 if delayed {
                     assert!(focus.take_keyboard(&view).unwrap());
                 }
-                settle(&app, || overlay.isKeyWindow());
-                assert!(card.isHidden() && !has_card(&surface));
+                settle(&app, "overlay", || overlay.isKeyWindow());
+                let key_us = started.elapsed().as_micros();
+                assert!(card.isHidden() && !has_card(&snapshot(&surface), scale));
+                // After dismissal the live surface has changed. The frozen source
+                // must still give the editor exactly the same card state.
+                assert_eq!(has_card(&preview, scale), visible);
+                println!(
+                    "AppKit pair={id} deferred={delayed} scale={scale} card={visible} freeze_us={freeze_us} key_us={key_us}"
+                );
+                drop(layer);
                 focus.restore(overlay.isKeyWindow());
                 overlay.orderOut(None);
             }
@@ -144,9 +165,9 @@ mod mac {
         unsafe { center.removeObserver(token.as_ref()) };
         source.orderOut(None);
         println!(
-            "AppKit card pixel: immediate={}/5 deferred={}/5",
+            "AppKit card pixel: immediate={}/{ROUNDS} deferred={}/{ROUNDS}",
             present[0], present[1]
         );
-        assert_eq!(present, [0, 5]);
+        assert_eq!(present, [0, ROUNDS as usize]);
     }
 }
