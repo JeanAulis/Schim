@@ -92,6 +92,15 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
+pub use crate::macos::window::reduce_motion;
+#[cfg(windows)]
+pub use crate::windows::reduce_motion;
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn reduce_motion() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
 pub use crate::macos::window::{FreezeLayer, pointer_location, show_capture_input_window};
 
 #[cfg(windows)]

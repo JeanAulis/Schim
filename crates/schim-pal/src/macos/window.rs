@@ -463,6 +463,10 @@ impl Drop for MacStatusToast {
     }
 }
 
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// The user's double-click interval from System Settings (`NSEvent.doubleClickInterval`),
 /// in seconds.
 pub fn double_click_interval_secs() -> f64 {

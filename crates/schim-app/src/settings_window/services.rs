@@ -119,6 +119,7 @@ pub(super) struct Editor {
     model_start: usize,
     open_models: bool,
     checked: bool,
+    finished: Option<SettingsButtonKind>,
     confirming_proxy: bool,
     clearing_proxy: bool,
     is_proxy: bool,
@@ -156,6 +157,7 @@ impl Editor {
             model_start: 0,
             open_models: false,
             checked: false,
+            finished: None,
             confirming_proxy: false,
             clearing_proxy: false,
             is_proxy,
@@ -241,6 +243,7 @@ impl Editor {
         self.test = None;
         self.result = None;
         self.checked = false;
+        self.finished = None;
         self.confirming = false;
         self.confirming_proxy = false;
         self.open_models = false;
@@ -533,9 +536,27 @@ impl Editor {
                 "service check finished"
             );
             self.checked = !job.models;
+            self.finished = Some(if job.models {
+                SettingsButtonKind::FetchModels
+            } else {
+                SettingsButtonKind::TestService
+            });
             self.result = Some(result);
             self.test = None;
         }
+    }
+
+    pub(super) fn take_feedback(&mut self) -> Option<(SettingsButtonKind, Option<String>)> {
+        let action = self.finished.take()?;
+        Some((
+            action,
+            self.result.as_ref().filter(|r| r.1).map(|r| r.0.clone()),
+        ))
+    }
+    pub(super) fn report_error(&mut self, msg: &str) {
+        self.test = None;
+        self.checked = false;
+        self.result = Some((msg.into(), true));
     }
 
     pub(super) fn show_models(&mut self) -> bool {
@@ -748,23 +769,6 @@ fn background<T: Send + 'static>(
 }
 
 impl SettingsWindow {
-    pub fn request_close(&mut self) -> SettingsOutcome {
-        let page = if self.proxy.dirty
-            && (self.active_category == SettingsCategory::Proxy || !self.translation.dirty)
-        {
-            SettingsCategory::Proxy
-        } else if self.translation.dirty {
-            SettingsCategory::Translation
-        } else {
-            return SettingsOutcome::CloseWindow;
-        };
-        self.switch_category(page);
-        if let Some(editor) = self.editor() {
-            editor.result = Some((i18n::t().form_close_hint.into(), true));
-        }
-        SettingsOutcome::Redraw
-    }
-
     pub(super) fn editor(&mut self) -> Option<&mut Editor> {
         match self.active_category {
             SettingsCategory::Translation => Some(&mut self.translation),
@@ -809,11 +813,8 @@ impl SettingsWindow {
                     "saved service opened"
                 );
             }
-            DeleteService(_) if !confirmed => {
-                self.pending_confirmation = Some(action);
-                self.pending_confirmation_detail = None;
-                self.pending_auto_save_cleanup = None;
-                tracing::debug!("service deletion confirmation opened");
+            DeleteService(id) if !confirmed => {
+                self.confirm_delete(id);
                 return SettingsOutcome::Redraw;
             }
             DeleteService(id) | ActivateService(id) => {
@@ -941,8 +942,10 @@ impl SettingsWindow {
             _ => return SettingsOutcome::None,
         };
         if let Err(msg) = result {
+            tracing::warn!(?action, "service action failed");
             editor.checked = action == TestService;
             editor.result = Some((msg.into(), true));
+            self.note_error(msg);
         }
         SettingsOutcome::Redraw
     }

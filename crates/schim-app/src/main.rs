@@ -517,6 +517,14 @@ impl SchimApp {
                     sw.refresh_logs_if_needed();
                     sw.window.request_redraw();
                 }
+                if matches!(change, ConfigChange::ServicesSaved)
+                    && let Some(next) = self
+                        .settings_win
+                        .as_mut()
+                        .and_then(SettingsWindow::resume_action)
+                {
+                    self.handle_settings_outcome(event_loop, next);
+                }
                 if channel_changed && !self.update_status.is_busy() {
                     self.start_update_check(false, None);
                 }
@@ -757,6 +765,7 @@ impl SchimApp {
                     self.components.cancel_install(id);
                 }
             }
+            SettingsOutcome::QuitAppRequested => self.begin_shutdown(Shutdown::Quit, event_loop),
             SettingsOutcome::RestartAppRequested => {
                 self.begin_shutdown(Shutdown::Restart, event_loop);
             }
@@ -2618,7 +2627,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 }
             }
             AppUserEvent::Action(SystemAction::Quit, _) => {
-                self.begin_shutdown(Shutdown::Quit, event_loop);
+                let action = self.settings_win.as_mut().map_or(
+                    SettingsOutcome::QuitAppRequested,
+                    SettingsWindow::request_quit,
+                );
+                self.handle_settings_outcome(event_loop, action);
             }
         }
     }
@@ -2935,6 +2948,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                         sw.render(
                             &gpu,
                             te,
+                            self.filters.as_ref(),
                             self.reset_snapshot
                                 .as_ref()
                                 .map(|s| (s.page, Instant::now() < s.expires)),

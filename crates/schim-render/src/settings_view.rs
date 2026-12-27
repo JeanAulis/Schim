@@ -1,7 +1,9 @@
 //! Pure-GPU (`vello` + `parley`) macOS-style sidebar Settings panel renderer.
 
 use schim_core::i18n;
+mod feedback;
 mod services;
+pub use feedback::{DialogView, FeedbackView, draw_settings_with_feedback};
 use schim_core::{
     AutoSaveCleanupMode, AutoSaveDirSummary, AutoSaveRetention, AvailableUpdate,
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
@@ -391,6 +393,8 @@ pub enum SettingsButtonKind {
     ClearPinMouse(ShortcutSlot, HotkeyBinding),
     ModalPanel,
     CancelModal,
+    DialogAction(usize),
+    QuitApp,
     ConfirmModal,
     UndoReset,
     BackupConfig,
@@ -449,6 +453,7 @@ impl SettingsLayout {
 }
 
 pub struct SettingsValuesView<'a> {
+    pub feedback: FeedbackView<'a>,
     pub language: Language,
     pub theme: ThemeMode,
     pub menu_bar_click: schim_core::settings::MenuBarClick,
@@ -1216,7 +1221,9 @@ fn draw_footer(
             None,
         );
     }
-    if !view.status_message.is_empty() {
+    if !view.status_message.is_empty()
+        && !matches!(view.values.feedback.dialog, Some(DialogView::Alert(_)))
+    {
         let color = if view.status_is_error {
             pal.text_status_err
         } else if view.status_saved {
@@ -1235,7 +1242,10 @@ fn draw_footer(
         text_engine.draw_styled_text(
             scene,
             view.status_message,
-            PointF::new(main_x + CONTENT_PAD_X, footer_y + (FOOTER_H - sh) * 0.5),
+            PointF::new(
+                main_x + CONTENT_PAD_X + view.values.feedback.shake_x,
+                footer_y + (FOOTER_H - sh) * 0.5,
+            ),
             status_style,
             Some(status_max_w),
             ui_to_phys,
@@ -5755,6 +5765,7 @@ mod tests {
 
     fn sample_values<'a>(shortcuts: &'a ShortcutConfig) -> SettingsValuesView<'a> {
         SettingsValuesView {
+            feedback: Default::default(),
             language: Language::Auto,
             theme: ThemeMode::System,
             menu_bar_click: Default::default(),

@@ -39,7 +39,7 @@ pub fn has_screen_capture_permission() -> bool {
 
 pub fn open_screen_recording_settings() {}
 pub use capture::pointer_location;
-pub use window::FreezeLayer;
+pub use window::{FreezeLayer, reduce_motion};
 mod region;
 pub use region::{WindowsRegionCapturer, WindowsScrollFrameOverlay};
 

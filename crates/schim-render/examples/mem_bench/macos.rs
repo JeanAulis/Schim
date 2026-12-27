@@ -57,6 +57,7 @@ fn report_scratch(gpu: &GpuContext) {
 
 fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
     SettingsValuesView {
+        feedback: Default::default(),
         language: Language::default(),
         theme: ThemeMode::default(),
         menu_bar_click: Default::default(),

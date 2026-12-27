@@ -1,5 +1,6 @@
 //! GPU-rendered macOS Settings window controller, dropdown state, and PhysicalKey recorder.
 
+mod feedback;
 mod services;
 use services::Editor;
 use std::sync::Arc;
@@ -21,8 +22,7 @@ use schim_pal::platform::{double_click_interval, focus_regular_window};
 use schim_render::{
     DirectoryTarget, DropdownId, GpuContext, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
     SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH, Scene, SettingsButtonKind, SettingsLayout,
-    SettingsPanelView, SettingsValuesView, TextEngine, WindowSurface, draw_settings_panel,
-    settings_window_bg,
+    SettingsPanelView, SettingsValuesView, TextEngine, WindowSurface, settings_window_bg,
 };
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -149,6 +149,7 @@ pub enum SettingsOutcome {
     OpenWhatsNewRequested,
     InstallComponentRequested(usize),
     CancelComponentRequested(usize),
+    QuitAppRequested,
     RestartAppRequested,
     CloseWindow,
 }
@@ -163,6 +164,8 @@ struct PendingAutoSaveCleanup {
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
+    feedback: feedback::State,
+    backdrop: Option<schim_render::BaseLayer>,
     proxy: Editor,
     translation: Editor,
     pub window: Arc<Window>,
@@ -264,6 +267,8 @@ impl SettingsWindow {
         .ok();
 
         Ok(Self {
+            feedback: Default::default(),
+            backdrop: None,
             window,
             proxy: Editor::new(&config, true),
             win_surface,
@@ -388,10 +393,18 @@ impl SettingsWindow {
             self.saved_until = None;
             self.window.request_redraw();
         }
-        self.saved_until
+        match (self.saved_until, self.feedback_wake(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn set_status(&mut self, msg: String, is_error: bool) {
+        if is_error {
+            self.note_error(&msg);
+        } else if !self.feedback.blocked() {
+            self.feedback.reset();
+        }
         self.saved_until = None;
         self.status_message = msg;
         self.status_is_error = is_error;
@@ -400,6 +413,9 @@ impl SettingsWindow {
 
     /// Shows a green saved confirmation in the Settings footer for 5 seconds.
     pub fn set_saved_status(&mut self, msg: String) {
+        if !self.feedback.blocked() {
+            self.feedback.reset();
+        }
         self.status_message = msg;
         self.status_is_error = false;
         self.saved_until = Some(Instant::now() + std::time::Duration::from_secs(5));
@@ -497,6 +513,7 @@ impl SettingsWindow {
         &mut self,
         gpu: &GpuContext,
         text_engine: &mut TextEngine,
+        filters: Option<&schim_render::FilterPipelineCache>,
         undo: Option<(Option<SettingsCategory>, bool)>,
         update_notes_range: Option<(&str, &str)>,
         optional_components: &[ComponentStateView<'_>],
@@ -520,14 +537,14 @@ impl SettingsWindow {
         let recording_dir_display = pretty_display_path(&self.config.recording_directory);
         let log_dir_display = pretty_display_path(&self.config.logging.directory);
 
+        if !self.feedback.blocked() {
+            self.poll_editor();
+        }
         let mut service = match self.active_category {
-            SettingsCategory::Proxy => {
-                self.proxy.poll();
-                self.proxy.view()
-            }
+            SettingsCategory::Proxy => self.proxy.view(),
             SettingsCategory::Translation => {
-                self.translation.poll();
-                if self.translation.show_models()
+                if !self.feedback.blocked()
+                    && self.translation.show_models()
                     && self.pending_confirmation.is_none()
                     && self.open_dropdown.is_none()
                 {
@@ -579,6 +596,7 @@ impl SettingsWindow {
             dark,
             active_category: self.active_category,
             values: SettingsValuesView {
+                feedback: self.feedback.view(Instant::now()),
                 language: self.config.language,
                 theme: self.config.theme,
                 menu_bar_click: self.config.menu_bar_click,
@@ -652,15 +670,27 @@ impl SettingsWindow {
             status_is_error: matches!(feedback, Some((_, true)))
                 || (!dirty && self.status_is_error),
         };
-        self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
+        self.layout = schim_render::settings_view::draw_settings_with_feedback(
+            &mut self.scene,
+            &view,
+            text_engine,
+            filters,
+            &mut self.backdrop,
+        );
         self.body_scroll_y = self.body_scroll_y.clamp(0.0, self.layout.body_max_scroll);
         self.log_scroll_y = self.log_scroll_y.clamp(0.0, self.layout.log_max_scroll);
 
         if let Err(e) = gpu.render_scene_to_surface(
             &mut self.win_surface,
             &self.scene,
-            settings_window_bg(dark),
-            None,
+            if self.backdrop.is_some() {
+                schim_render::peniko::Color::TRANSPARENT
+            } else {
+                settings_window_bg(dark)
+            },
+            self.backdrop
+                .as_ref()
+                .map(schim_render::BaseLayer::full_draw),
         ) {
             tracing::error!(error = %e, "settings window render failed");
         }
@@ -686,7 +716,7 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
-        if self.pending_confirmation.is_some() {
+        if self.pending_confirmation.is_some() || self.feedback.blocked() {
             return SettingsOutcome::None;
         }
         let dy = match delta {
@@ -725,6 +755,16 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
+        if self.feedback.blocked() {
+            return match (state, button, self.layout.hit_test(self.cursor_logical)) {
+                (
+                    ElementState::Pressed,
+                    MouseButton::Left,
+                    Some(SettingsButtonKind::DialogAction(index)),
+                ) => self.answer_dialog(index),
+                _ => SettingsOutcome::None,
+            };
+        }
         if state == ElementState::Released {
             self.clicks.release(self.cursor_logical);
         }
@@ -781,12 +821,17 @@ impl SettingsWindow {
             }
         }
 
+        self.poll_editor();
+        if let Some(action) = hit
+            && self.guard(action)
+        {
+            return SettingsOutcome::Redraw;
+        }
         if !matches!(
             hit,
             Some(SettingsButtonKind::ClearCredential | SettingsButtonKind::ClearProxyCredential)
         ) && let Some(editor) = self.editor()
         {
-            editor.poll();
             editor.focus(None);
         }
         let Some(btn) = hit else {
@@ -796,7 +841,17 @@ impl SettingsWindow {
             return self.cancel_recording();
         };
 
+        self.invoke(btn)
+    }
+
+    fn invoke(&mut self, btn: SettingsButtonKind) -> SettingsOutcome {
+        if self.guard(btn) {
+            return SettingsOutcome::Redraw;
+        }
+        self.feedback.begin(btn);
         match btn {
+            SettingsButtonKind::DialogAction(_) => SettingsOutcome::None,
+            SettingsButtonKind::QuitApp => SettingsOutcome::QuitAppRequested,
             SettingsButtonKind::EditField(_)
             | SettingsButtonKind::RevertService
             | SettingsButtonKind::SaveService
@@ -998,7 +1053,7 @@ impl SettingsWindow {
                 SettingsOutcome::Redraw
             }
             SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
-            SettingsButtonKind::Close => self.request_close(),
+            SettingsButtonKind::Close => SettingsOutcome::CloseWindow,
         }
     }
 
@@ -1007,6 +1062,9 @@ impl SettingsWindow {
             return SettingsOutcome::None;
         }
 
+        if self.feedback.blocked() {
+            return self.dialog_key(event);
+        }
         match modal_key_action(self.pending_confirmation.is_some(), event.physical_key) {
             ModalKeyAction::Dismiss => {
                 self.dismiss_confirmation();
@@ -1030,13 +1088,14 @@ impl SettingsWindow {
                 ) || (primary_modifier(mods)
                     && event.physical_key == PhysicalKey::Code(KeyCode::KeyS)))
             {
-                return self.service_action(SettingsButtonKind::SaveService);
+                return self.invoke(SettingsButtonKind::SaveService);
             }
             if self
                 .editor()
                 .unwrap()
                 .key(&event.logical_key, mods, event.repeat, &window)
             {
+                self.feedback.reset();
                 if event.physical_key == PhysicalKey::Code(KeyCode::Tab)
                     && let Some(f) = self.editor().and_then(|editor| editor.focus)
                     && let Some((_, r, _)) = self
@@ -1200,6 +1259,8 @@ impl SettingsWindow {
         self.pending_confirmation_detail = None;
         self.pending_auto_save_cleanup = None;
         if self.active_category != cat {
+            tracing::debug!(?cat, "settings page selected");
+            self.feedback.reset();
             if let Some(editor) = self.editor() {
                 editor.focus(None)
             }

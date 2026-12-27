@@ -68,6 +68,28 @@ pub struct BaseLayer {
 }
 
 impl BaseLayer {
+    pub(crate) fn from_texture(texture: wgpu::Texture, scale_factor: f32) -> Self {
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self {
+            id: NEXT_LAYER_ID.fetch_add(1, Ordering::Relaxed),
+            width: texture.width(),
+            height: texture.height(),
+            origin: (0, 0),
+            scale_factor,
+            _texture: texture,
+            view,
+        }
+    }
+
+    pub fn full_draw(&self) -> BaseDraw<'_> {
+        let rect = RectF::new(0., 0., self.width as f32, self.height as f32);
+        BaseDraw {
+            layer: self,
+            dest: rect,
+            src: rect,
+        }
+    }
+
     /// Uploads the whole `frame`.
     pub fn from_frame(gpu: &GpuContext, frame: &RgbaFrame) -> Self {
         Self::upload(
@@ -710,6 +732,19 @@ impl GpuContext {
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Render once directly into a sampleable texture. No CPU pixel readback.
+    pub(crate) fn scene_layer(
+        &self,
+        scene: &Scene,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<BaseLayer, RenderError> {
+        let target = VelloTarget::new(&self.device, width, height);
+        self.render_vello(scene, &target, vello::peniko::Color::TRANSPARENT)?;
+        Ok(BaseLayer::from_texture(target._texture, scale))
     }
 
     /// Renders `scene` over the optional GPU `base` and presents it onto the window swapchain.
