@@ -143,6 +143,66 @@ mod tests {
     }
 
     #[test]
+    fn cloud_presets_query_their_model_directory_or_offer_manual_entry() {
+        for (engine, path, expected) in [
+            (3, "", "/models"),
+            (4, "/v1", "/v1/models"),
+            (5, "/v1", "/v1/models"),
+            (6, "/v1beta/openai", "/v1beta/openai/models"),
+            (
+                7,
+                "/compatible-mode/v1",
+                "/api/v1/models?page_no=1&page_size=20",
+            ),
+            (8, "/api/paas/v4", ""),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let config = Config {
+                engine,
+                url: format!("http://{}{path}", listener.local_addr().unwrap()),
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(false);
+            if expected.is_empty() {
+                assert_eq!(
+                    config.models("test-only", None, &cancel),
+                    Err(TranslateError::Manual)
+                );
+                continue;
+            }
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut header = String::new();
+                while !header.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut header).unwrap(), 0);
+                }
+                assert!(header.starts_with(&format!("GET {expected} HTTP/")));
+                assert!(header.contains("Authorization: Bearer test-only"));
+                let body = if engine == 7 {
+                    r#"{"output":{"models":[{"model":"fixture"}]}}"#
+                } else {
+                    r#"{"data":[{"id":"fixture"}]}"#
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            assert_eq!(
+                config.models("test-only", None, &cancel).unwrap(),
+                ["fixture"]
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     fn provider_directories_use_documented_routes_or_manual_input() {
         for (index, provider) in PROVIDERS.iter().enumerate().skip(3) {
             let c = Config {

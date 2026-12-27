@@ -762,14 +762,36 @@ fn diagnostic_format_and_public_endpoint_exclude_credential_material() {
 
 #[test]
 fn openai_preview_uses_draft_and_preserves_real_response_text() {
+    check_compatible_preview(2, "/v1");
+}
+
+#[test]
+fn cloud_presets_use_their_own_paths_and_only_send_a_test_key_to_loopback() {
+    use schim_core::translation::PROVIDERS;
+    for (engine, path) in [
+        (3, ""),
+        (4, "/v1"),
+        (5, "/v1"),
+        (6, "/v1beta/openai"),
+        (7, "/compatible-mode/v1"),
+        (8, "/api/paas/v4"),
+    ] {
+        let base = PROVIDERS[engine].base.strip_prefix("https://").unwrap();
+        assert_eq!(&base[base.find('/').unwrap_or(base.len())..], path);
+        check_compatible_preview(engine, path);
+    }
+}
+
+#[cfg(test)]
+fn check_compatible_preview(engine: usize, path: &'static str) {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
     };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let config = Config {
-        engine: 2,
-        url: format!("http://{}/v1", listener.local_addr().unwrap()),
+        engine,
+        url: format!("http://{}{path}", listener.local_addr().unwrap()),
         model: "example".into(),
         ..Default::default()
     };
@@ -783,7 +805,7 @@ fn openai_preview_uses_draft_and_preserves_real_response_text() {
         while !headers.ends_with("\r\n\r\n") {
             assert_ne!(reader.read_line(&mut headers).unwrap(), 0)
         }
-        assert!(headers.starts_with("POST /v1/chat/completions HTTP/"));
+        assert!(headers.starts_with(&format!("POST {path}/chat/completions HTTP/")));
         assert!(headers.contains("Authorization: Bearer test-draft"));
         let length = headers
             .lines()
@@ -795,6 +817,8 @@ fn openai_preview_uses_draft_and_preserves_real_response_text() {
         reader.read_exact(&mut buf).unwrap();
         let body: Value = serde_json::from_slice(&buf).unwrap();
         assert_eq!(body["model"], "example");
+        assert_eq!(body.get("response_format").is_some(), engine == 2);
+        assert!(!body.to_string().contains("test-draft"));
         assert!(
             body["messages"][1]["content"]
                 .as_str()
