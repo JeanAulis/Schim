@@ -246,7 +246,9 @@ impl SettingsWindow {
             .create_surface_from_target(Arc::clone(&window), phys.width.max(1), phys.height.max(1))
             .map_err(|e| e.to_string())?;
 
-        let (status_message, status_is_error) = if os_conflict_slots.is_empty() {
+        let (status_message, status_is_error) = if config.storage_error {
+            (i18n::t().storage_blocked.into(), true)
+        } else if os_conflict_slots.is_empty() {
             (i18n::t().settings_status_ready.to_string(), false)
         } else {
             (i18n::t().settings_status_some_taken.to_string(), true)
@@ -417,7 +419,9 @@ impl SettingsWindow {
         if self.config.network_proxy != config.network_proxy {
             self.proxy = Editor::new(&config, true);
         }
-        if self.config.translation != config.translation {
+        if self.config.translation != config.translation
+            || self.config.translation_services != config.translation_services
+        {
             self.translation = Editor::new(&config, false);
         }
         self.config = config;

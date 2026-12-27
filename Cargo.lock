@@ -2242,7 +2242,6 @@ dependencies = [
 name = "schim-app"
 version = "1.0.0-alpha.1"
 dependencies = [
- "keyring",
  "libc",
  "png",
  "rxing",

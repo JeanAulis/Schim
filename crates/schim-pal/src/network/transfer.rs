@@ -29,6 +29,7 @@ pub(super) struct Request<'a> {
     pub agent: Option<&'a str>,
     pub seconds: u32,
     pub password: Option<&'a str>,
+    pub basic: Option<(&'a str, &'a str)>,
     pub override_proxy: bool,
     pub headers: &'a [String],
     pub body: Option<&'a str>,
@@ -191,6 +192,7 @@ impl<'a> Request<'a> {
             agent: None,
             seconds: 35,
             password: None,
+            basic: None,
             override_proxy: false,
             headers: &[],
             body: None,
@@ -350,6 +352,12 @@ impl<'a> Request<'a> {
         if self.kind.service() {
             cmd.args(["--max-filesize", &SERVICE_LIMIT.to_string()]);
             setting(&mut data, "header", "Content-Type: application/json")?;
+            if let Some((user, value)) = self.basic {
+                if user.contains(':') || user.is_empty() || value.is_empty() {
+                    return Err(Failure::new(Stage::Credentials));
+                }
+                setting(&mut data, "user", &format!("{user}:{value}"))?;
+            }
         } else if self.kind == Purpose::ProxyTest {
             cmd.arg("--head");
         } else {

@@ -77,21 +77,24 @@ pub fn default_target() -> usize {
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct Config {
+    pub id: u64,
+    pub name: String,
     pub engine: usize,
+    pub credential_id: String,
+    pub proxy: Option<schim_core::network::NetworkProxy>,
     pub target: usize,
     pub region: String,
     pub url: String,
     pub model: String,
 }
 impl Config {
-    pub fn path() -> std::path::PathBuf {
-        crate::config::AppConfig::config_path().with_file_name("translation.toml")
-    }
-    pub fn load() -> Self {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+    pub fn scope(&self) -> String {
+        let base = if self.engine == 1 {
+            "azure"
+        } else {
+            self.url.trim_end_matches('/')
+        };
+        format!("translation|{}|{}|{base}", self.id, self.engine)
     }
     pub fn validate(&self, secret: &str) -> Result<()> {
         let fields: &[&str] = match self.engine {
@@ -109,16 +112,12 @@ impl Config {
         }
         Ok(())
     }
-    fn account(&self) -> String {
+    pub fn account(&self) -> String {
         if self.engine == 1 {
             "Azure".into()
         } else {
             format!("OpenAI-{}", self.url.trim_end_matches('/'))
         }
-    }
-    pub fn entry(&self) -> Result<keyring::Entry> {
-        let account = self.account();
-        keyring::Entry::new("Schim.Translator", &account).map_err(|_| TranslateError::Credentials)
     }
 }
 pub trait TranslationProvider {
@@ -162,19 +161,25 @@ impl Config {
         }
     }
 
-    pub fn resolve_key(&self, key: &str) -> Result<String> {
+    pub fn resolve_key(&self, key: &str) -> Result<(String, String)> {
         self.validate_provider(key)?;
         if self.engine == 0 || !key.is_empty() {
-            return Ok(key.to_owned());
+            return Ok((String::new(), key.to_owned()));
         }
-        match self.entry()?.get_password() {
-            Ok(value) => Ok(value),
-            Err(keyring::Error::NoEntry) if self.engine == 2 && loopback_url(&self.url) => {
-                Ok(String::new())
-            }
-            Err(keyring::Error::NoEntry) => Err(TranslateError::MissingKey),
-            Err(_) => Err(TranslateError::Credentials),
+        if self.credential_id.is_empty() {
+            return if self.engine == 2 && loopback_url(&self.url) {
+                Ok((String::new(), String::new()))
+            } else {
+                Err(TranslateError::MissingKey)
+            };
         }
+        use schim_pal::platform::credentials::{self, System};
+        let record = credentials::read(&System, &self.credential_id, &self.scope())
+            .map_err(|_| TranslateError::Credentials)?;
+        if record.value.is_empty() || (self.engine != 2 && !record.username.is_empty()) {
+            return Err(TranslateError::MissingKey);
+        }
+        Ok((record.username, record.value))
     }
 
     pub fn batch_with_key(
@@ -199,7 +204,7 @@ impl Config {
             return local(inputs, target, cancel);
         }
         let azure = self.engine == 1;
-        let key = self.resolve_key(key)?;
+        let (user, key) = self.resolve_key(key)?;
         self.validate(&key)?;
         let (url, headers, body) = if azure {
             (
@@ -221,7 +226,7 @@ impl Config {
                 .collect();
             (
                 format!("{url}/chat/completions"),
-                if key.is_empty() {
+                if key.is_empty() || !user.is_empty() {
                     vec![]
                 } else {
                     vec![format!("Authorization: Bearer {key}")]
@@ -235,8 +240,9 @@ impl Config {
                 url: &url,
                 headers: &headers,
                 body: Some(&body.to_string()),
-                proxy: None,
+                proxy: self.proxy.as_ref(),
                 password: None,
+                basic: (!user.is_empty()).then_some((&user, &key)),
             },
             cancel,
         )?;
@@ -262,7 +268,7 @@ impl Config {
         aligned(&rows, inputs.len())
     }
 }
-fn valid_endpoint(url: &str) -> bool {
+pub fn valid_endpoint(url: &str) -> bool {
     if url.contains(['@', '#', '?', '{', '}', '\\']) || url.chars().any(char::is_whitespace) {
         return false;
     }
@@ -311,16 +317,6 @@ fn unfence(content: &str) -> &str {
         return inner.trim();
     }
     text
-}
-
-pub fn legacy_proxy(raw: &str) -> Option<schim_core::network::NetworkProxy> {
-    let table = toml::from_str::<toml::Table>(raw).ok()?;
-    if table.contains_key("network_proxy") {
-        return None;
-    }
-    let content = std::fs::read_to_string(Config::path()).ok()?;
-    let old = toml::from_str::<toml::Table>(&content).ok()?;
-    schim_core::network::NetworkProxy::custom(old.get("proxy")?.as_str()?)
 }
 
 #[test]
@@ -445,7 +441,8 @@ fn request_preserves_quoted_ocr_and_handles_cancel() {
                 headers: &[],
                 body: None,
                 proxy: None,
-                password: None
+                password: None,
+                basic: None,
             },
             &cancelled
         ),
@@ -482,7 +479,8 @@ fn request_preserves_quoted_ocr_and_handles_cancel() {
                 headers: &[],
                 body: Some(&expected_body),
                 proxy: None,
-                password: None
+                password: None,
+                basic: None,
             },
             &AtomicBool::new(false)
         )

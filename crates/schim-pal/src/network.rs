@@ -176,6 +176,7 @@ pub struct ServiceRequest<'a> {
     pub body: Option<&'a str>,
     pub proxy: Option<&'a NetworkProxy>,
     pub password: Option<&'a str>,
+    pub basic: Option<(&'a str, &'a str)>,
 }
 impl ServiceRequest<'_> {
     pub fn send(self, cancel: &AtomicBool) -> Result<Vec<u8>, Failure> {
@@ -193,6 +194,7 @@ impl ServiceRequest<'_> {
         let mut request = Request::new(self.kind, self.url, policy);
         request.override_proxy = self.proxy.is_some();
         request.password = self.password;
+        request.basic = self.basic;
         request.headers = self.headers;
         request.body = self.body;
         request.send(cancel, None)
@@ -212,34 +214,40 @@ pub fn test_connection(
     request.password = password;
     request.send(cancel, None).map(|_| ()).map_err(Into::into)
 }
-pub fn password_entry(policy: &NetworkProxy) -> Result<keyring::Entry, PalError> {
-    // Do not reuse a password after the user edits the endpoint or the account.
-    keyring::Entry::new(
-        "Schim.Proxy",
-        &format!("{}|{}", policy.address(), policy.username),
-    )
-    .map_err(|_| PalError::UpdateFailed(schim_core::i18n::t().tr_credentials.into()))
-}
-
 fn proxy_config(policy: &NetworkProxy, password: Option<&str>) -> Result<String, PalError> {
-    if policy.mode != ProxyMode::Custom || policy.username.is_empty() {
+    use crate::credentials::{self, System};
+    if policy.mode != ProxyMode::Custom {
         return Ok(String::new());
     }
-    let t = schim_core::i18n::t();
-    let saved;
-    let password = match password {
-        Some(value) => value,
-        None => {
-            saved = password_entry(policy)?
-                .get_password()
-                .map_err(|_| PalError::ProxyPasswordMissing)?;
-            &saved
-        }
+    // A password-only edit keeps the stored account, but changing the
+    // endpoint or account must never send the old password to the new one.
+    let stored = if policy.credential_id.is_empty() {
+        None
+    } else {
+        Some(
+            credentials::read(&System, &policy.credential_id, &policy.scope())
+                .map_err(|_| PalError::ProxyPasswordMissing)?,
+        )
     };
-    if password.is_empty() || password.chars().any(char::is_control) || !policy.valid_options() {
-        return Err(PalError::UpdateFailed(t.proxy_invalid.into()));
+    let username = stored
+        .as_ref()
+        .map_or(policy.username.as_str(), |r| &r.username);
+    let password = password.or_else(|| stored.as_ref().map(|r| r.value.as_str()));
+    if username.is_empty() && password.is_none() {
+        return Ok(String::new());
     }
-    let pair = format!("{}:{password}", policy.username)
+    let password = password.ok_or(PalError::ProxyPasswordMissing)?;
+    if username.is_empty()
+        || username.contains(':')
+        || username.chars().any(char::is_control)
+        || (!policy.username.is_empty() && policy.username != username)
+        || password.is_empty()
+        || password.chars().any(char::is_control)
+        || !policy.valid_options()
+    {
+        return Err(PalError::ProxyPasswordMissing);
+    }
+    let pair = format!("{username}:{password}")
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let negotiate = if policy.address().starts_with("http") {

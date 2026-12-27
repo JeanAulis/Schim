@@ -313,6 +313,14 @@ fn main() -> ExitCode {
     logging::init(&config.logging);
     set_preferred_gpu_power(config.gpu_power_preference);
     config.apply_language();
+    if config.storage_error {
+        tracing::error!(
+            "settings load blocked; check config syntax or vault permissions and reload"
+        );
+    } else {
+        tracing::info!(mode=?config.network_proxy.mode, provider=config.translation.engine,
+            services=1+config.translation_services.len(), "settings loaded");
+    }
     config.ensure_exists_on_disk();
     tracing::info!(
         dock = config.show_in_dock,
@@ -1712,6 +1720,20 @@ impl SchimApp {
         change: ConfigChange,
     ) -> (Vec<ShortcutSlot>, std::io::Result<()>) {
         new_cfg.sanitize();
+        if !matches!(change, ConfigChange::Reload | ConfigChange::ServicesSaved) {
+            new_cfg.storage_error |= self.config.storage_error;
+            if let Err(err) = new_cfg.save() {
+                if let Some(sw) = &mut self.settings_win {
+                    sw.sync_from_app(
+                        self.config.clone(),
+                        self.hotkey_conflicts.clone(),
+                        i18n::t().tr_save_failed.into(),
+                        true,
+                    );
+                }
+                return (self.hotkey_conflicts.clone(), Err(err));
+            }
+        }
         let old_lang = self.config.language;
         let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts
             || matches!(
@@ -1742,11 +1764,7 @@ impl SchimApp {
             &self.config.logging,
             matches!(change, ConfigChange::Edit | ConfigChange::Reload),
         );
-        let saved = if matches!(change, ConfigChange::Reload) {
-            Ok(())
-        } else {
-            self.config.save()
-        };
+        let saved = Ok(());
 
         let conflicts = if shortcuts_changed {
             if let Some(hk) = &mut self.hotkeys {

@@ -1,8 +1,9 @@
 //! Page-local drafts. Only Save publishes settings to the running app.
 use super::*;
+use crate::config::services::Changes;
 use crate::translate::{Config, LANG};
 use schim_core::network::{NetworkProxy, ProxyMode};
-use schim_pal::platform::network;
+use schim_pal::platform::{credentials::System, network};
 use schim_render::settings_view::{PROTOCOLS, ServiceField as Field, ServiceView};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -63,6 +64,9 @@ impl ProxyDraft {
         let mut policy = NetworkProxy::custom(&format!("{scheme}://{host}:{port}"))
             .ok_or(t.proxy_host_invalid)?;
         policy.username = self.username.trim().into();
+        if policy.address() == self.saved.address() && policy.username.is_empty() {
+            policy.credential_id.clone_from(&self.saved.credential_id);
+        }
         policy.bypass = self
             .bypass
             .split(',')
@@ -70,7 +74,9 @@ impl ProxyDraft {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(",");
-        if policy.username.contains(':') || (policy.username.is_empty() && !secret.is_empty()) {
+        if policy.username.contains(':')
+            || (policy.username.is_empty() && policy.credential_id.is_empty() && !secret.is_empty())
+        {
             return Err(t.proxy_username_invalid);
         }
         if secret.chars().any(char::is_control) || policy.username.chars().any(char::is_control) {
@@ -103,6 +109,7 @@ pub(super) struct Editor {
     selected: bool,
     pub(super) dirty: bool,
     confirming: bool,
+    clearing: bool,
     paste: Option<mpsc::Receiver<Option<String>>>,
     test: Option<TestJob>,
     result: Option<(String, bool)>,
@@ -120,6 +127,7 @@ impl Editor {
             selected: false,
             dirty: false,
             confirming: false,
+            clearing: false,
             paste: None,
             test: None,
             result: None,
@@ -347,63 +355,64 @@ impl Editor {
         }
     }
     fn clear(&mut self) -> Result<(), &'static str> {
-        let t = i18n::t();
         if !self.confirming {
             self.confirming = true;
             return Ok(());
         }
-        self.confirming = false;
-        let entry = if self.is_proxy {
-            network::password_entry(&self.proxy.policy("")?).map_err(|_| t.tr_credentials)?
-        } else {
-            self.translation.entry().map_err(|_| t.tr_credentials)?
-        };
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(_) => return Err(t.tr_clear_failed),
-        }
         self.secret.clear();
-        self.test = None;
-        self.result = Some((t.tr_cleared.into(), false));
+        self.clearing = true;
+        if self.is_proxy {
+            self.proxy.username.clear();
+            self.proxy.saved.credential_id.clear();
+        } else {
+            self.translation.credential_id.clear();
+        }
+        self.modified();
+        self.result = Some((i18n::t().credential_pending.into(), false));
         Ok(())
     }
-    pub(super) fn save(&mut self, config: &mut AppConfig) -> Result<(), &'static str> {
+
+    fn stage(&self, config: &mut AppConfig, changes: &mut Changes<'_>) -> Result<(), &'static str> {
         let t = i18n::t();
         if self.is_proxy {
-            let policy = self.proxy.policy(&self.secret)?;
-            if policy.mode == ProxyMode::Custom && !policy.username.is_empty() {
-                let entry = network::password_entry(&policy).map_err(|_| t.tr_credentials)?;
-                if self.secret.is_empty() {
-                    entry.get_password().map_err(|_| t.proxy_password_missing)?;
-                } else {
-                    entry
-                        .set_password(&self.secret)
-                        .map_err(|_| t.tr_write_failed)?;
-                }
+            let mut policy = self.proxy.policy(&self.secret)?;
+            if policy.mode == ProxyMode::Custom {
+                changes.proxy(&mut policy, &self.secret)?;
             }
             config.network_proxy = policy;
         } else {
-            // Do not persist unfinished or invalid edits for a different provider.
             let mut c = self.translation.clone();
-            if c.engine != 2 {
-                c.url = config.translation.url.clone();
-                c.model = config.translation.model.clone();
+            if c.scope() != config.translation.scope() {
+                c.credential_id.clear();
             }
-            if c.engine != 1 {
-                c.region = config.translation.region.clone();
-            }
-            c.resolve_key(&self.secret).map_err(|e| e.text(t))?;
-            if c.engine != 0 && !self.secret.is_empty() {
-                c.entry()
-                    .map_err(|_| t.tr_credentials)?
-                    .set_password(&self.secret)
-                    .map_err(|_| t.tr_write_failed)?;
+            c.validate_provider(&self.secret).map_err(|e| e.text(t))?;
+            if c.engine != 0 {
+                if !self.clearing {
+                    c.resolve_key(&self.secret).map_err(|e| e.text(t))?;
+                }
+                changes.service(&mut c, &self.secret)?;
             }
             config.translation = c;
         }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn save(&mut self, config: &mut AppConfig) -> Result<(), &'static str> {
+        self.stage(config, &mut Changes::new(&System))?;
         *self = Self::new(config, self.is_proxy);
         Ok(())
     }
+
+    fn persist(&mut self, config: &mut AppConfig) -> Result<bool, &'static str> {
+        let mut next = config.clone();
+        let mut changes = Changes::new(&System);
+        self.stage(&mut next, &mut changes)?;
+        let clean = changes.commit(config, next, &AppConfig::config_path())?;
+        *self = Self::new(config, self.is_proxy);
+        Ok(clean)
+    }
+
     fn test(&mut self, window: &Arc<Window>) {
         if self.test.is_some() {
             return;
@@ -534,7 +543,25 @@ impl SettingsWindow {
             }
             SaveService => {
                 editor.focus(None);
-                editor.save(&mut self.config)
+                match editor.persist(&mut self.config) {
+                    Err(msg) => Err(msg),
+                    Ok(clean) => {
+                        let t = i18n::t();
+                        self.set_status(
+                            if clean {
+                                t.settings_status_pref_saved
+                            } else {
+                                t.storage_cleanup
+                            }
+                            .into(),
+                            !clean,
+                        );
+                        return SettingsOutcome::ConfigUpdated(
+                            self.config.clone(),
+                            ConfigChange::ServicesSaved,
+                        );
+                    }
+                }
             }
             TestService => {
                 editor.test(&self.window);
@@ -549,9 +576,6 @@ impl SettingsWindow {
         };
         if let Err(msg) = result {
             editor.result = Some((msg.into(), true));
-        } else if action == SaveService {
-            self.set_status(i18n::t().settings_status_pref_saved.into(), false);
-            return SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit);
         }
         SettingsOutcome::Redraw
     }
