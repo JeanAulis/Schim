@@ -1309,6 +1309,15 @@ impl SchimApp {
             self.dispatch_auto_save_job(job);
         }
 
+        // Reactivating the source here would make the new pin or HUD lose
+        // its first key event. The next tool now owns the interaction.
+        #[cfg(target_os = "macos")]
+        if action.transfers_focus(self.config.record_delay) && self.capture_focus.take().is_some() {
+            tracing::debug!(
+                capture = self.capture_generation,
+                "capture focus transferred to tool"
+            );
+        }
         match action {
             SessionAction::None => {}
             SessionAction::Redraw => {
@@ -3674,6 +3683,43 @@ mod capture_start_tests {
             },
         );
         assert!(!capture.can_confirm());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_immediate_tool_handoffs_keep_keyboard_focus() {
+        let region_local = schim_core::LogicalRect::new(0., 0., 60., 40.);
+        let monitor = schim_core::MonitorInfo {
+            id: schim_core::DisplayId(1),
+            name: String::new(),
+            logical_rect: region_local,
+            physical_size: schim_core::PhysicalSize::new(120, 80),
+            scale_factor: 2.,
+            is_primary: true,
+        };
+        let pin = SessionAction::PinDocument {
+            monitor: monitor.clone(),
+            doc: Box::new(SchimDocument::new(
+                1,
+                RgbaFrame::synthetic_diagnostic(120, 80, 2.),
+                PhysicalRect::new(0, 0, 120, 80),
+            )),
+        };
+        let scroll = SessionAction::BeginScrollCapture {
+            monitor: monitor.clone(),
+            region_local,
+        };
+        let recording = SessionAction::BeginRecording {
+            monitor,
+            region_local,
+            format: RecordingFormat::Mp4,
+        };
+        assert!(pin.transfers_focus(3));
+        assert!(scroll.transfers_focus(3));
+        assert!(recording.transfers_focus(0));
+        assert!(!recording.transfers_focus(3));
+        assert!(!SessionAction::CloseAll.transfers_focus(0));
+        assert!(!SessionAction::Redraw.transfers_focus(0));
     }
 
     #[cfg(target_os = "macos")]

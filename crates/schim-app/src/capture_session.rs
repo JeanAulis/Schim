@@ -75,6 +75,19 @@ pub enum SessionAction {
     SaveAsFailed(String),
 }
 
+#[cfg(target_os = "macos")]
+impl SessionAction {
+    /// A scheduled recording leaves time for the user to work in the source
+    /// app. The other handoffs immediately create a new Schim window.
+    pub(crate) fn transfers_focus(&self, record_delay: u8) -> bool {
+        match self {
+            Self::PinDocument { .. } | Self::BeginScrollCapture { .. } => true,
+            Self::BeginRecording { .. } => record_delay == 0,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum DragMode {
     None,
