@@ -25,7 +25,7 @@
 - **多模态快速复制**（高清图像、色值；原生文件拖拽导出为后续规划项）
 - **零体积膨胀的离线 OCR 与“贴图实况选词”**（macOS `Vision`，Windows WinRT OCR）
 - **零 FFmpeg 捆绑的原生硬件加速录屏与 GIF 导出**（macOS `SCRecordingOutput`/`VideoToolbox`，Windows Media Foundation + WASAPI）
-- **原地翻译与截图翻译**（Apple 离线仅限 macOS 26+，或 Azure / OpenAI 云端）
+- **原地翻译与截图翻译**（Apple 离线仅限 macOS 26+，或多厂商云端）
 
 ### 截图与贴图的回归检查
 
@@ -190,7 +190,9 @@ Schim/
   - `crates/schim-pal/src/macos/translation.rs`：Rust FFI、35s 等待、60ms 取消轮询、单次回调与错误类型映射；
   - `crates/schim-pal/src/platform.rs`：统一导出 `platform::translate_local(...) -> Result<Vec<String>, LocalTranslationError>`，非 macOS/无 `apple_translate` 返回 `Unavailable`；
   - `crates/schim-pal/build.rs`：探测 macOS SDK 26+，编译 Swift 对象并 `xcrun ar rcs` 归档，产出 `apple_translate` cfg 与弱链接参数；`crates/schim-app/build.rs` 在依赖声明 `DEP_SCHIM_NATIVE_APPLE_TRANSLATE=1` 时补 `-Wl,-weak_framework,Translation` 与 `/usr/lib/swift` rpath，**严禁强链接**。
-- **应用层**：`schim-app/src/translate.rs` 提供类型化 `TranslateError`（Offline / Controls / UrlInvalid / Credentials / Bad / MissingKey / MissingRegion / Endpoint / Network / Cancelled / TooLarge / Rate / Auth / Request / Timeout / Failed / Language / Pack），不在后台线程冻结语言；Azure / OpenAI 云端引擎与模型提示词仍在应用层；密钥存系统凭据库；网络请求经 `platform::translation_curl` 共享代理策略，仅回环目标追加 `--noproxy` 豁免；`translation_ui.rs` 的浮层/设置页与错误提示全部经 `i18n::t()/fill()` 动态双语渲染，剪贴板读取在 `schim-pal` 跨平台契约内异步执行并有进程内 `NSPasteboard` 互斥保护。
+- **翻译和设置**由 `schim-core/src/translation/providers.rs` 声明厂商能力，`schim-app/src/translate.rs` 和 `translate/models.rs` 负责翻译与模型查询。设置草稿、确认和异步取消由 `settings_window/services.rs`、`settings_window/feedback.rs` 协调。`config/services.rs` 在配置原子替换后发布服务和安全存储引用，密钥和代理账号密码由 `schim-pal/src/credentials.rs` 管理。`translation_ui.rs` 保留原地翻译、剪贴板互斥及双语错误渲染。
+- **网络出口**统一在 `schim_pal::platform::network`。`network/route.rs` 选择当前策略，`network/transfer.rs` 负责 curl 子进程、取消与诊断。系统快照读取和进程创建位于平台目录的 `transport.rs`。独立翻译代理只覆盖当前服务，回环翻译不经代理。`schim-core/src/privacy.rs` 和 `schim-app/src/logging.rs` 在日志写入前清除隐私字段。见[流程与验收](design/services-and-capture.md)。
+
 - **未签名 Windows 更新策略**：`windows_update` 精确匹配 `-setup.exe` / `.zip` 与 `SHA256SUMS.txt` 并生成 `ManualDownload`；设置页仅提供打开发布页按钮与手动校验指引；`can_auto_install` 在 `main` 与 `run_install` 共用，阻断 Windows 自动覆盖；macOS 自动下载/校验/签名/重启链路保持不变。
 
 ### 4.7 核心 PAL Trait 契约

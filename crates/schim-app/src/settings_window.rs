@@ -1,5 +1,6 @@
 //! GPU-rendered macOS Settings window controller, dropdown state, and PhysicalKey recorder.
 
+mod feedback;
 mod services;
 use services::Editor;
 use std::sync::Arc;
@@ -21,8 +22,7 @@ use schim_pal::platform::{double_click_interval, focus_regular_window};
 use schim_render::{
     DirectoryTarget, DropdownId, GpuContext, SETTINGS_WINDOW_HEIGHT, SETTINGS_WINDOW_MIN_HEIGHT,
     SETTINGS_WINDOW_MIN_WIDTH, SETTINGS_WINDOW_WIDTH, Scene, SettingsButtonKind, SettingsLayout,
-    SettingsPanelView, SettingsValuesView, TextEngine, WindowSurface, draw_settings_panel,
-    settings_window_bg,
+    SettingsPanelView, SettingsValuesView, TextEngine, WindowSurface, settings_window_bg,
 };
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -149,6 +149,7 @@ pub enum SettingsOutcome {
     OpenWhatsNewRequested,
     InstallComponentRequested(usize),
     CancelComponentRequested(usize),
+    QuitAppRequested,
     RestartAppRequested,
     CloseWindow,
 }
@@ -163,6 +164,8 @@ struct PendingAutoSaveCleanup {
 
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
+    feedback: feedback::State,
+    backdrop: Option<schim_render::BaseLayer>,
     proxy: Editor,
     translation: Editor,
     pub window: Arc<Window>,
@@ -176,6 +179,7 @@ pub struct SettingsWindow {
     open_dropdown: Option<DropdownId>,
     pending_middle: Option<(Instant, ShortcutSlot, HotkeyBinding)>,
     recording_slot: Option<ShortcutSlot>,
+    recording_gesture: Option<HotkeyBinding>,
     /// Recognises the double clicks recorded as mouse-gesture shortcuts.
     clicks: ClickTracker,
     hovered_button: Option<SettingsButtonKind>,
@@ -245,7 +249,9 @@ impl SettingsWindow {
             .create_surface_from_target(Arc::clone(&window), phys.width.max(1), phys.height.max(1))
             .map_err(|e| e.to_string())?;
 
-        let (status_message, status_is_error) = if os_conflict_slots.is_empty() {
+        let (status_message, status_is_error) = if config.storage_error {
+            (i18n::t().storage_blocked.into(), true)
+        } else if os_conflict_slots.is_empty() {
             (i18n::t().settings_status_ready.to_string(), false)
         } else {
             (i18n::t().settings_status_some_taken.to_string(), true)
@@ -261,6 +267,8 @@ impl SettingsWindow {
         .ok();
 
         Ok(Self {
+            feedback: feedback::State::initial(config.storage_error),
+            backdrop: None,
             window,
             proxy: Editor::new(&config, true),
             win_surface,
@@ -274,6 +282,7 @@ impl SettingsWindow {
             open_dropdown: None,
             pending_middle: None,
             recording_slot: None,
+            recording_gesture: None,
             clicks: ClickTracker::new(double_click_interval(), DOUBLE_CLICK_SLOP),
             hovered_button: None,
             os_conflict_slots,
@@ -384,10 +393,18 @@ impl SettingsWindow {
             self.saved_until = None;
             self.window.request_redraw();
         }
-        self.saved_until
+        match (self.saved_until, self.feedback_wake(now)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn set_status(&mut self, msg: String, is_error: bool) {
+        if is_error {
+            self.note_error(&msg);
+        } else if !self.feedback.blocked() {
+            self.feedback.reset();
+        }
         self.saved_until = None;
         self.status_message = msg;
         self.status_is_error = is_error;
@@ -396,6 +413,9 @@ impl SettingsWindow {
 
     /// Shows a green saved confirmation in the Settings footer for 5 seconds.
     pub fn set_saved_status(&mut self, msg: String) {
+        if !self.feedback.blocked() {
+            self.feedback.reset();
+        }
         self.status_message = msg;
         self.status_is_error = false;
         self.saved_until = Some(Instant::now() + std::time::Duration::from_secs(5));
@@ -415,7 +435,9 @@ impl SettingsWindow {
         if self.config.network_proxy != config.network_proxy {
             self.proxy = Editor::new(&config, true);
         }
-        if self.config.translation != config.translation {
+        if self.config.translation != config.translation
+            || self.config.translation_services != config.translation_services
+        {
             self.translation = Editor::new(&config, false);
         }
         self.config = config;
@@ -425,6 +447,9 @@ impl SettingsWindow {
         self.recording_slot = None;
         self.open_dropdown = None;
         self.saved_until = None;
+        if status_is_error {
+            self.note_error(&status_message);
+        }
         self.status_message = status_message;
         self.status_is_error = status_is_error;
         if self.active_category == SettingsCategory::Logs {
@@ -456,7 +481,23 @@ impl SettingsWindow {
     }
 
     pub fn set_modifiers(&mut self, mods: ModifiersState) {
-        self.modifiers = mods;
+        if self.modifiers != mods {
+            self.clicks.reset();
+            self.modifiers = mods;
+        }
+    }
+
+    pub fn cancel_recording(&mut self) -> SettingsOutcome {
+        self.clicks.reset();
+        self.pending_middle = None;
+        self.recording_gesture = None;
+        if self.recording_slot.take().is_none() {
+            return SettingsOutcome::None;
+        }
+        self.saved_until = None;
+        self.status_message = i18n::t().settings_status_cancelled.to_string();
+        self.status_is_error = false;
+        SettingsOutcome::Redraw
     }
 
     pub fn on_theme_changed(&mut self, _theme: Theme) -> SettingsOutcome {
@@ -475,6 +516,7 @@ impl SettingsWindow {
         &mut self,
         gpu: &GpuContext,
         text_engine: &mut TextEngine,
+        filters: Option<&schim_render::FilterPipelineCache>,
         undo: Option<(Option<SettingsCategory>, bool)>,
         update_notes_range: Option<(&str, &str)>,
         optional_components: &[ComponentStateView<'_>],
@@ -498,25 +540,54 @@ impl SettingsWindow {
         let recording_dir_display = pretty_display_path(&self.config.recording_directory);
         let log_dir_display = pretty_display_path(&self.config.logging.directory);
 
-        let service = match self.active_category {
-            SettingsCategory::Proxy => {
-                self.proxy.poll();
-                self.proxy.view()
-            }
+        if !self.feedback.blocked() {
+            self.poll_editor();
+        }
+        let mut service = match self.active_category {
+            SettingsCategory::Proxy => self.proxy.view(),
             SettingsCategory::Translation => {
-                self.translation.poll();
+                if !self.feedback.blocked()
+                    && self.translation.show_models()
+                    && self.pending_confirmation.is_none()
+                    && self.open_dropdown.is_none()
+                {
+                    self.open_dropdown = Some(DropdownId::TranslationModel);
+                }
                 self.translation.view()
             }
             _ => Default::default(),
         };
+        service.global_mode = self.config.network_proxy.mode;
+        service.proxy_dirty = self.proxy.dirty;
+        service.translation_dirty = self.translation.dirty;
+        if self.active_category == SettingsCategory::Translation {
+            service.services = self
+                .config
+                .services()
+                .map(|c| schim_render::settings_view::ServiceSummary {
+                    id: c.id,
+                    name: &c.name,
+                    model: &c.model,
+                    target: c.target,
+                    engine: c.engine,
+                    active: c.id == self.config.translation.id,
+                    proxy: c.proxy.as_ref().map(|p| p.mode),
+                    loopback: c.engine >= 2
+                        && schim_pal::platform::network::loopback_endpoint(&c.url),
+                })
+                .collect();
+            service.services.sort_by_key(|s| s.id);
+        }
         let dirty = service.dirty;
         let feedback = service.result;
+        let status = services::footer(self.active_category, &service, &self.status_message);
         let view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
             dark,
             active_category: self.active_category,
             values: SettingsValuesView {
+                feedback: self.feedback.view(Instant::now()),
                 language: self.config.language,
                 theme: self.config.theme,
                 menu_bar_click: self.config.menu_bar_click,
@@ -536,6 +607,7 @@ impl SettingsWindow {
                 jpeg_quality: self.config.jpeg_quality,
                 capture_delay: self.config.capture_delay,
                 record_delay: self.config.record_delay,
+                window_snap: self.config.window_snap,
                 show_capture_cursor: self.config.show_capture_cursor,
                 auto_save_enabled: self.config.auto_save.enabled,
                 auto_save_dir_display: &auto_save_dir_display,
@@ -584,32 +656,33 @@ impl SettingsWindow {
             logs: &self.cached_logs,
             body_scroll_y: self.body_scroll_y,
             log_scroll_y: self.log_scroll_y,
-            status_message: if let Some((msg, true)) = feedback {
-                msg
-            } else if dirty {
-                i18n::t().form_dirty
-            } else if matches!(
-                self.active_category,
-                SettingsCategory::Translation | SettingsCategory::Proxy
-            ) && self.status_message == i18n::t().settings_status_ready
-            {
-                i18n::t().form_save_hint
-            } else {
-                &self.status_message
-            },
-            status_saved: !dirty && self.saved_until.is_some(),
+            status_message: status,
+            status_saved: !dirty
+                && (self.saved_until.is_some() || matches!(feedback, Some((_, false)))),
             status_is_error: matches!(feedback, Some((_, true)))
-                || (!dirty && self.status_is_error),
+                || (feedback.is_none() && !dirty && self.status_is_error),
         };
-        self.layout = draw_settings_panel(&mut self.scene, &view, text_engine);
+        self.layout = schim_render::settings_view::draw_settings_with_feedback(
+            &mut self.scene,
+            &view,
+            text_engine,
+            filters,
+            &mut self.backdrop,
+        );
         self.body_scroll_y = self.body_scroll_y.clamp(0.0, self.layout.body_max_scroll);
         self.log_scroll_y = self.log_scroll_y.clamp(0.0, self.layout.log_max_scroll);
 
         if let Err(e) = gpu.render_scene_to_surface(
             &mut self.win_surface,
             &self.scene,
-            settings_window_bg(dark),
-            None,
+            if self.backdrop.is_some() {
+                schim_render::peniko::Color::TRANSPARENT
+            } else {
+                settings_window_bg(dark)
+            },
+            self.backdrop
+                .as_ref()
+                .map(schim_render::BaseLayer::full_draw),
         ) {
             tracing::error!(error = %e, "settings window render failed");
         }
@@ -635,7 +708,7 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> SettingsOutcome {
-        if self.pending_confirmation.is_some() {
+        if self.pending_confirmation.is_some() || self.feedback.blocked() {
             return SettingsOutcome::None;
         }
         let dy = match delta {
@@ -674,6 +747,19 @@ impl SettingsWindow {
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> SettingsOutcome {
+        if self.feedback.blocked() {
+            return match (state, button, self.layout.hit_test(self.cursor_logical)) {
+                (
+                    ElementState::Pressed,
+                    MouseButton::Left,
+                    Some(SettingsButtonKind::DialogAction(index)),
+                ) => self.answer_dialog(index),
+                _ => SettingsOutcome::None,
+            };
+        }
+        if state == ElementState::Released {
+            self.clicks.release(self.cursor_logical);
+        }
         if state == ElementState::Pressed && button != MouseButton::Middle {
             self.pending_middle = None;
         }
@@ -727,31 +813,48 @@ impl SettingsWindow {
             }
         }
 
-        if !matches!(hit, Some(SettingsButtonKind::ClearCredential))
-            && let Some(editor) = self.editor()
+        self.poll_editor();
+        if let Some(action) = hit
+            && self.guard(action)
         {
-            editor.poll();
+            return SettingsOutcome::Redraw;
+        }
+        if !matches!(
+            hit,
+            Some(SettingsButtonKind::ClearCredential | SettingsButtonKind::ClearProxyCredential)
+        ) && let Some(editor) = self.editor()
+        {
             editor.focus(None);
         }
         let Some(btn) = hit else {
             if self.editor().is_some() {
                 return SettingsOutcome::Redraw;
             }
-            if self.recording_slot.take().is_some() {
-                self.saved_until = None;
-                self.status_message = i18n::t().settings_status_cancelled.to_string();
-                self.status_is_error = false;
-                return SettingsOutcome::Redraw;
-            }
-            return SettingsOutcome::None;
+            return self.cancel_recording();
         };
 
+        self.invoke(btn)
+    }
+
+    fn invoke(&mut self, btn: SettingsButtonKind) -> SettingsOutcome {
+        if self.guard(btn) {
+            return SettingsOutcome::Redraw;
+        }
+        self.feedback.begin(btn);
         match btn {
+            SettingsButtonKind::DialogAction(_) => SettingsOutcome::None,
+            SettingsButtonKind::QuitApp => SettingsOutcome::QuitAppRequested,
             SettingsButtonKind::EditField(_)
             | SettingsButtonKind::RevertService
             | SettingsButtonKind::SaveService
             | SettingsButtonKind::TestService
-            | SettingsButtonKind::ClearCredential => self.service_action(btn),
+            | SettingsButtonKind::ClearCredential
+            | SettingsButtonKind::ClearProxyCredential
+            | SettingsButtonKind::FetchModels => self.service_action(btn),
+            SettingsButtonKind::AddService
+            | SettingsButtonKind::EditService(_)
+            | SettingsButtonKind::DeleteService(_)
+            | SettingsButtonKind::ActivateService(_) => self.service_list_action(btn, false),
             SettingsButtonKind::SidebarCategory(cat) => {
                 self.switch_category(cat);
                 SettingsOutcome::Redraw
@@ -773,13 +876,22 @@ impl SettingsWindow {
                 self.recording_slot = None;
                 SettingsOutcome::OpenDirectoryRequested(target)
             }
-            SettingsButtonKind::SlotPill(slot) => {
+            SettingsButtonKind::ClearPinMouse(slot, binding) => {
+                self.cancel_recording();
+                self.config.shortcuts.clear_pin_gesture(slot, binding);
+                self.saved_until = None;
+                self.status_message = i18n::fill(i18n::t().pin_mouse_removed, &[&slot.label()]);
+                self.status_is_error = false;
+                SettingsOutcome::ConfigUpdated(self.config.clone(), ConfigChange::Edit)
+            }
+            SettingsButtonKind::SlotPill(slot) | SettingsButtonKind::PinMouse(slot, _) => {
                 if self.recording_slot == Some(slot) {
-                    self.recording_slot = None;
-                    self.saved_until = None;
-                    self.status_message = i18n::t().settings_status_cancelled.to_string();
-                    self.status_is_error = false;
+                    return self.cancel_recording();
                 } else {
+                    self.recording_gesture = match btn {
+                        SettingsButtonKind::PinMouse(_, old) => old,
+                        _ => self.config.shortcuts.pin_gestures(slot).first().copied(),
+                    };
                     self.recording_slot = Some(slot);
                     self.clicks.reset();
                     let template = if slot.accepts_mouse() {
@@ -830,6 +942,9 @@ impl SettingsWindow {
                 };
                 self.pending_confirmation_detail = None;
                 let cleanup_plan = self.pending_auto_save_cleanup.take();
+                if matches!(btn, SettingsButtonKind::DeleteService(_)) {
+                    return self.service_list_action(btn, true);
+                }
                 if btn == SettingsButtonKind::ClearLogs {
                     return SettingsOutcome::ClearLogsRequested;
                 }
@@ -930,7 +1045,7 @@ impl SettingsWindow {
                 SettingsOutcome::Redraw
             }
             SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
-            SettingsButtonKind::Close => self.request_close(),
+            SettingsButtonKind::Close => SettingsOutcome::CloseWindow,
         }
     }
 
@@ -939,6 +1054,9 @@ impl SettingsWindow {
             return SettingsOutcome::None;
         }
 
+        if self.feedback.blocked() {
+            return self.dialog_key(event);
+        }
         match modal_key_action(self.pending_confirmation.is_some(), event.physical_key) {
             ModalKeyAction::Dismiss => {
                 self.dismiss_confirmation();
@@ -962,13 +1080,14 @@ impl SettingsWindow {
                 ) || (primary_modifier(mods)
                     && event.physical_key == PhysicalKey::Code(KeyCode::KeyS)))
             {
-                return self.service_action(SettingsButtonKind::SaveService);
+                return self.invoke(SettingsButtonKind::SaveService);
             }
             if self
                 .editor()
                 .unwrap()
                 .key(&event.logical_key, mods, event.repeat, &window)
             {
+                self.feedback.reset();
                 if event.physical_key == PhysicalKey::Code(KeyCode::Tab)
                     && let Some(f) = self.editor().and_then(|editor| editor.focus)
                     && let Some((_, r, _)) = self
@@ -988,11 +1107,7 @@ impl SettingsWindow {
         }
         if let Some(slot) = self.recording_slot {
             if matches!(event.physical_key, PhysicalKey::Code(KeyCode::Escape)) {
-                self.recording_slot = None;
-                self.saved_until = None;
-                self.status_message = i18n::t().settings_status_cancelled.to_string();
-                self.status_is_error = false;
-                return SettingsOutcome::Redraw;
+                return self.cancel_recording();
             }
             let Some(binding) = key_event_to_binding(event.physical_key, self.modifiers) else {
                 return SettingsOutcome::None;
@@ -1098,7 +1213,15 @@ impl SettingsWindow {
         binding: HotkeyBinding,
     ) -> SettingsOutcome {
         self.pending_middle = None;
-        match self.config.shortcuts.try_set(slot, binding) {
+        let pin_mouse = slot.is_pin_action() && binding.key.is_mouse();
+        let result = if pin_mouse {
+            self.config
+                .shortcuts
+                .set_pin_gesture(slot, self.recording_gesture, binding)
+        } else {
+            self.config.shortcuts.try_set(slot, binding)
+        };
+        match result {
             Ok(()) => {
                 self.recording_slot = None;
                 self.saved_until = None;
@@ -1111,7 +1234,12 @@ impl SettingsWindow {
             }
             Err(err) => {
                 self.saved_until = None;
-                self.status_message = err.to_string();
+                self.status_message = match err {
+                    schim_core::ShortcutError::Conflict { existing } if pin_mouse => {
+                        i18n::fill(i18n::t().pin_mouse_conflict, &[&existing.label()])
+                    }
+                    _ => err.to_string(),
+                };
                 self.status_is_error = true;
                 SettingsOutcome::Redraw
             }
@@ -1123,8 +1251,14 @@ impl SettingsWindow {
         self.pending_confirmation_detail = None;
         self.pending_auto_save_cleanup = None;
         if self.active_category != cat {
+            tracing::debug!(?cat, "settings page selected");
+            self.feedback.reset();
             if let Some(editor) = self.editor() {
                 editor.focus(None)
+            }
+            if !self.status_is_error {
+                self.saved_until = None;
+                self.status_message = i18n::t().settings_status_ready.into();
             }
             self.active_category = cat;
             self.body_scroll_y = 0.0;
@@ -1252,13 +1386,20 @@ impl SettingsWindow {
                 }
             }
             DropdownId::NetworkProxy
+            | DropdownId::ServiceProxy
+            | DropdownId::TranslationModel
             | DropdownId::ProxyProtocol
             | DropdownId::TranslationEngine
             | DropdownId::TranslationTarget => {
                 if let Some(editor) = self.editor() {
                     editor.choose(dd_id, idx)
                 }
-                self.body_scroll_y = 0.;
+                if matches!(
+                    dd_id,
+                    DropdownId::NetworkProxy | DropdownId::TranslationEngine
+                ) {
+                    self.body_scroll_y = 0.;
+                }
                 return SettingsOutcome::Redraw;
             }
             DropdownId::AutoCheckUpdates => {
@@ -1351,16 +1492,9 @@ impl SettingsWindow {
                     changed = false;
                 }
             }
-            DropdownId::PinDoubleLeft => {
-                if let Some(&value) = schim_core::shortcut::PinGesture::LEFT.get(idx) {
-                    self.config.shortcuts.pin_double_left = value;
-                } else {
-                    changed = false;
-                }
-            }
-            DropdownId::PinMiddle => {
-                if let Some(&value) = schim_core::shortcut::PinGesture::MIDDLE.get(idx) {
-                    self.config.shortcuts.pin_middle = value;
+            DropdownId::WindowSnap => {
+                if let Some(&val) = [true, false].get(idx) {
+                    self.config.window_snap = val;
                 } else {
                     changed = false;
                 }

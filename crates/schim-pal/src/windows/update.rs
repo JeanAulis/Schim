@@ -1,122 +1,16 @@
 //! Windows ships a portable, Authenticode signed Schim-windows-<rust arch>.exe.
 //! Signing certificate changes require a manual upgrade. No elevation is requested.
 use super::dialogs::powershell;
-use crate::{PalError, network};
+use crate::PalError;
 use std::{
     fs,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
 };
 
 fn fail(e: impl ToString) -> PalError {
     PalError::UpdateFailed(e.to_string())
 }
 
-fn curl(
-    policy: &schim_core::network::NetworkProxy,
-    url: &str,
-    agent: &str,
-    seconds: u32,
-) -> Result<Command, PalError> {
-    if !url.starts_with("https://") {
-        return Err(fail("HTTPS required"));
-    }
-    let root = std::env::var_os("SystemRoot").ok_or_else(|| fail("Missing SystemRoot"))?;
-    let mut cmd = Command::new(PathBuf::from(root).join(r"System32\curl.exe"));
-    network::configure_curl(&mut cmd, policy)?;
-    cmd.creation_flags(0x08000000).args([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--retry",
-        "2",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        &seconds.to_string(),
-        "--user-agent",
-        agent,
-        "--url",
-        url,
-    ]);
-    Ok(cmd)
-}
-pub fn fetch_text_url(url: &str, agent: &str, seconds: u32) -> Result<String, PalError> {
-    let policy = network::proxy();
-    let mut cmd = curl(&policy, url, agent, seconds)?;
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = network::spawn_curl(&mut cmd, &policy, None, "")?
-        .wait_with_output()
-        .map_err(fail)?;
-    if !out.status.success() {
-        return Err(network::transfer_error(
-            out.status.code(),
-            &policy,
-            &out.stderr,
-        ));
-    }
-    String::from_utf8(out.stdout).map_err(fail)
-}
-struct Partial(PathBuf, bool);
-impl Drop for Partial {
-    fn drop(&mut self) {
-        if self.1 {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
-}
-/// Caller owns a fresh destination. Cancellation and failures remove partial bytes.
-pub fn download_file_with_progress(
-    url: &str,
-    dest: &Path,
-    agent: &str,
-    total: u64,
-    cancel: &AtomicBool,
-    progress: &dyn Fn(u64, u64),
-) -> Result<bool, PalError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(false);
-    }
-    let policy = network::proxy();
-    let mut cmd = curl(&policy, url, agent, 600)?;
-    let file = fs::File::create_new(dest).map_err(fail)?;
-    let mut guard = Partial(dest.to_owned(), true);
-    cmd.stderr(Stdio::piped()).stdout(Stdio::from(file));
-    let mut child = network::spawn_curl(&mut cmd, &policy, None, "")?;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(false);
-        }
-        let status = child.try_wait().map_err(fail)?;
-        let size = fs::metadata(dest).map(|m| m.len()).unwrap_or_default();
-        progress(size, total);
-        if let Some(status) = status {
-            drop(cmd);
-            if !status.success() {
-                let output = child.wait_with_output().map_err(fail)?;
-                return Err(network::transfer_error(
-                    status.code(),
-                    &policy,
-                    &output.stderr,
-                ));
-            }
-            if size == 0 || (total != 0 && size != total) {
-                return Err(fail(format!("Download failed ({status}, {size}/{total})")));
-            }
-            guard.1 = false;
-            return Ok(true);
-        }
-        std::thread::sleep(Duration::from_millis(120))
-    }
-}
 pub fn current_app_bundle_path() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
@@ -203,5 +97,5 @@ fn failed_verification_removes_partial_file() {
     fs::File::create_new(&path).unwrap();
     assert!(super::verify_download(&path, "invalid").is_err());
     assert!(!path.exists());
-    assert!(curl(&network::proxy(), "http://example.com", "test", 5).is_err());
+    assert!(!crate::network::secure_url("http://example.com", false));
 }

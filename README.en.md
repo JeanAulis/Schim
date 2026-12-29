@@ -36,9 +36,9 @@ The project is primarily Rust (`schim-core` / `schim-render` / `schim-gif` / `sc
 | Recording & GIF | `SCRecordingOutput` + `VideoToolbox` hardware H.264 MP4; GIF export | GDI capture + Media Foundation MP4 + WASAPI audio + GIF export |
 | CJK IME | Native transparent `NSTextView` overlay | Native Unicode EDIT child window |
 | Clipboard / tray / hotkeys | AppKit + `NSPasteboard` + menu bar | Win32 clipboard / tray / hotkeys |
-| Translation | Apple Offline via the Swift `Translation` bridge (macOS 26+ and language packs) or Azure / OpenAI | Azure / OpenAI cloud translation (system offline translation is unavailable on Windows) |
+| Translation | Apple Offline via the Swift `Translation` bridge (macOS 26+ and language packs) or cloud providers | Cloud and compatible translation services (system offline translation is unavailable on Windows) |
 
-> The minimum macOS packaging version is **15** (`LSMinimumSystemVersion` and `MACOSX_DEPLOYMENT_TARGET=15.0`); recording through `SCRecordingOutput` requires macOS 15 or later. Apple Offline translation requires building with the macOS 26+ SDK, macOS 26+ and downloaded source/target language packs; otherwise use the Azure / OpenAI cloud engines.
+> The minimum macOS packaging version is **15** (`LSMinimumSystemVersion` and `MACOSX_DEPLOYMENT_TARGET=15.0`); recording through `SCRecordingOutput` requires macOS 15 or later. Apple Offline translation requires building with the macOS 26+ SDK, macOS 26+ and downloaded source/target language packs; otherwise use a cloud service.
 
 ## Features
 
@@ -50,7 +50,7 @@ The project is primarily Rust (`schim-core` / `schim-render` / `schim-gif` / `sc
 | **Scrolling capture pins** | Select **Pin** to open a read-only view. Zoom with the wheel or `+` / `-`, and press `0` for native pixels. Drag to pan, hold `Shift` and drag to move the window, and right-click or press `Esc` to close. |
 | **Offline OCR** | Uses system `Vision.framework` on macOS and WinRT OCR on Windows at zero extra size. Copy all text at once, or drag over part of a pin to copy it, Live Text style |
 | **Hardware recording** | macOS uses `SCRecordingOutput` + `VideoToolbox` (system audio included); Windows uses Media Foundation + WASAPI; or streamed GIF export. The floating control bar is hidden from the recording |
-| **In-place & screenshot translation** | Apple Offline (macOS 26+ with language packs) or Azure / OpenAI, with source comparison and a bilingual UI |
+| **In-place & screenshot translation** | Apple Offline (macOS 26+ with language packs) or cloud providers, with source comparison and a bilingual UI |
 | **Bilingual UI** | Simplified Chinese and English, following the system by default or set in `config.toml` |
 
 ## Getting started
@@ -124,9 +124,11 @@ Every shortcut can be re-recorded from the menu bar / tray menu under Keyboard S
 
 ### Capture, pins and timers
 
+- **Snap to windows**. In Settings → Capture & OCR, toggle Snap to windows (on by default). Hover to preview, click or press Enter to select, or drag for a custom area. Only visible pixels on the current frozen display are included.
+- **Capture popovers on macOS**. Open a menu or card and press the capture shortcut. Schim freezes each display before giving keyboard focus to the selection. If the other app intercepts the shortcut or dismisses the menu early, start a timed capture first and then open the menu. [See the sequence and limitations](docs/design/capture-popovers.md)
 - **Multiple pins**. Press `T` after each selection to add a pin. Use `E` to edit a regular pin and `X` to close it. Close All Pins or `Option/Alt+Shift+X` dismisses all regular and scrolling pins, including click-through windows.
 - **Capture shortcuts**. Press `B` to switch between pen and select. In Settings → Shortcuts, rebind quick edit or cancel capture. The default `Esc` backs out one step at a time. A custom cancel binding closes the selection directly. Record a key, middle click or double-click with any of the three buttons. Single and double middle clicks with the same modifiers are mutually exclusive.
-- **Pin mouse controls**. At the bottom of Shortcuts, disable Double left-click and set Middle button to Double-click to edit if preferred. A single middle click then does nothing. Double-clicking text while editing still works.
+- **Pin shortcuts**. Find the action in Settings → Shortcuts → Pins. To edit with a double middle-click, remove Middle Click using × on Close current pin. Click the mouse shortcut beside Edit pin and double-click the middle button. A single click no longer closes the pin. `E` still works. Press `Esc` to cancel recording.
 - **Scan codes**. Select one QR code or barcode with a clear margin. Click the scan icon to decode the original selection locally. Copy result copies the full text. Links never open automatically. Press `Esc` to dismiss the result and adjust your selection.
 - **Text watermark**. In a screenshot or a regular pin editor, choose a color and click the stamp. Edit the suggested text and click outside to confirm. Move, edit or undo the watermark before copying or saving.
 - **Countdown**. Set independent delays of 0, 3, 5 or 10 seconds in Capture and Recording. Screenshots count down before selection. Recordings count down after selection. Trigger the same action again to cancel. Standalone OCR and translation start immediately.
@@ -135,21 +137,27 @@ Every shortcut can be re-recorded from the menu bar / tray menu under Keyboard S
 
 Press `Option + Shift + T` on macOS (or `Alt + Shift + T` on Windows) and select an area; releasing translates once. You can also capture first and click the translate icon in the toolbar. It translates into Simplified Chinese by default; click the language control to choose another target. Click Show original to switch back to the source image, or enable Compare and hover a block to see source and translation side by side. The floating bar copies text; copying images, saving or pinning keeps the currently visible layers. Retry a failed request directly. Esc dismisses the language picker or comparison before exiting standalone translation.
 
-Choose the engine and default target language in Settings → Translation. Tab and Shift+Tab move between fields. Use Cmd/Ctrl+A before pasting to replace a field. Test translation uses the draft settings and a sample sentence. Click Save or press Cmd/Ctrl+S to apply.
+In Settings → Translation, add a service, give it a name and choose a target language. Enter the endpoint and model, or fetch the models available to your account. Tab and Shift+Tab move between fields. Use Cmd/Ctrl+A before pasting to replace a field. Test translation sends a sample sentence. Choose Save & use to activate the new service. The list below lets you switch, edit or delete services. Editing an inactive service keeps the current selection.
 
-- **Apple Offline (macOS, default)**: built with macOS 26 SDK or later; requires **macOS 26+** and downloaded source and target language packs. A selection automatically determines one source language. **On Windows and older macOS systems, switch to a cloud engine.**
-- **Azure Translator**: requires a Region and Subscription Key.
-- **OpenAI-compatible service**: requires Base URL, Model and API Key. The URL includes the service version path, e.g. `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1`. The service must support Chat Completions JSON object response mode. Unauthenticated loopback services can leave the key blank.
+- **Apple Offline** is the macOS default. It requires the macOS 26+ SDK at build time, macOS 26+ at runtime and both language packs. On Windows and earlier versions of macOS, choose a cloud service.
+- **Cloud providers** include DeepSeek, Kimi / Moonshot, OpenAI, Gemini, Qwen, Zhipu GLM and Azure Translator. Azure needs a region and subscription key. Enter a model ID manually for GLM or when discovery is unavailable. Qwen accepts workspace endpoints. Choose a chat-capable model.
+- **OpenAI-compatible** accepts a custom HTTPS base URL including its version path. The endpoint must support Chat Completions JSON object mode. Local services such as `http://127.0.0.1:11434/v1` can run without a key.
 
-OCR runs locally. Cloud engines send the recognized text to the selected provider and may incur charges. Keys are stored in the macOS Keychain or Windows Credential Manager; leaving the key field blank keeps the existing key. Non-secret settings are saved in the `[translation]` section of `config.toml`. If this section is missing, Schim reads the legacy `translation.toml` at startup. Translation results are cached in memory only; screenshot saving and auto-save still follow existing settings.
+OCR runs locally. Cloud providers receive recognized text and may charge for requests, including sample tests. Results are cached in memory only. Each service inherits the **saved** global proxy unless you choose Direct, System or Custom for that service. Overrides affect only its translations, tests and model queries. Deleting the active cloud service returns to the local option to avoid silently sending text to another provider.
 
 ## Network proxy
 
-Settings → Network Proxy controls cloud translation, updates and component downloads. System mode uses environment variables first, then static system proxies. Direct mode ignores proxies. Custom mode supports HTTP, HTTPS, SOCKS5 and SOCKS5H. SOCKS5H resolves hostnames on the proxy.
+Settings → Network Proxy governs Schim’s update checks, release notes, in-app package and checksum transfers, component downloads and cloud services using the global policy. Feedback and manual download pages open in the external browser, which manages its own connections. Schim leaves system settings unchanged.
 
-- Enter a host and port, optionally adding a username, password and comma-separated bypass hosts or IP addresses. Translation services on localhost, 127.0.0.1 and [::1] always connect directly.
-- Test connection checks `api.github.com` with the draft settings. In custom mode it ignores the bypass list. Save applies the settings to new requests.
-- The system credential store keeps passwords by server and username. Leave the password blank to keep the saved value. Choose Clear credential and confirm to delete it. If authentication is no longer needed, also clear the username and save.
+- **Direct** ignores static system proxies and proxy environment variables.
+- **System** uses protocol-specific environment variables first, then static macOS or Windows proxy settings. It honors bypass rules including `NO_PROXY`. Without a matching proxy, requests connect directly. PAC and automatic proxy discovery are unavailable.
+- **Custom** supports HTTP, HTTPS, SOCKS5 and SOCKS5H. Enter a host and port, optionally adding a username, password and comma-separated bypass hosts or IP addresses. SOCKS5H resolves names on the proxy. Loopback translation services always connect directly.
+
+Test connection probes `api.github.com` with the current draft. In Custom mode the probe ignores the custom bypass list. Click Save or press Cmd/Ctrl+S to apply changes to new requests. A red dot marks each page with unsaved edits. Switching pages keeps drafts. Closing, reloading or switching services offers a choice to save, discard or cancel.
+
+API keys and proxy logins use macOS Keychain or Windows Credential Manager. Blank fields keep existing credentials for the same identity. Enter credentials again after changing endpoints. Confirm Clear credential or Remove proxy login, then save to delete. `config.toml` uses `[network_proxy]` for the global policy, `[translation]` for the active service and `[[translation_services]]` for other services, with opaque references to secure storage. Older `translation.toml` data is migrated when applicable. If access is denied, check permissions and reload settings.
+
+If release notes are rate limited, wait for the suggested interval. For HTTP 407, check the proxy login. In Logs, select Debug and repeat the operation. Follow the request ID to see route, HTTP status, failure stage and duration. See the [workflow diagrams and diagnostic examples](docs/design/services-and-capture.md).
 
 ## Configuration
 
@@ -164,6 +172,7 @@ After saving, click Reload Config File in the menu bar / tray menu to apply it. 
 # UI language: "auto" (follow the system), "zh-Hans" or "en"
 language = "auto"
 
+window_snap = true
 capture_delay = 0
 record_delay = 0
 
@@ -179,12 +188,15 @@ global_unlock_pins = "Cmd+Shift+U"
 local_pin = "T"
 capture_edit = "B"
 local_close_pin = "X"
-pin_double_left = "edit"
-pin_middle = "close"
 local_edit_pin = "E"
 local_ocr = "O"
 local_passthrough = "P"
 local_copy_color = "C"
+
+[shortcuts.pin_mouse]
+close = ["MouseMiddle"]
+edit = ["DoubleClickLeft"]
+passthrough = []
 ```
 
 The corresponding Windows example is `global_capture = "Ctrl+Shift+A"`, `global_ocr = "Ctrl+Shift+O"`, `global_record = "Ctrl+Shift+R"`; shortcuts can also be recorded directly in Settings, which displays platform-specific Ctrl/Option key names.

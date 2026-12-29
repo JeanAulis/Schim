@@ -15,7 +15,7 @@ use schim_core::{
 };
 
 use crate::PalError;
-use crate::macos::updater::download_file_with_progress;
+use crate::network::{Purpose, download_file_with_progress};
 use crate::paths::optional_components_dir;
 
 /// Checks on demand whether an optional component payload is already installed under
@@ -84,6 +84,7 @@ fn install_optional_component_into(
     let _cleanup = TempFileGuard(tmp_path.clone());
 
     let completed = download_file_with_progress(
+        Purpose::Component,
         url,
         &tmp_path,
         user_agent,
@@ -156,17 +157,15 @@ pub fn show_optional_component_prompt(
 }
 
 fn validate_component_url(url: &str) -> Result<(), PalError> {
-    if url.starts_with("https://") {
+    if crate::network::secure_url(
+        url,
+        std::env::var_os("SCHIM_COMPONENT_ALLOW_LOCALHOST").is_some(),
+    ) {
         return Ok(());
     }
-    if std::env::var_os("SCHIM_COMPONENT_ALLOW_LOCALHOST").is_some()
-        && (url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost"))
-    {
-        return Ok(());
-    }
-    Err(PalError::ComponentFailed(format!(
-        "refusing insecure component download URL: {url}"
-    )))
+    Err(PalError::ComponentFailed(
+        "refusing insecure component download URL".into(),
+    ))
 }
 
 fn unique_stamp() -> String {

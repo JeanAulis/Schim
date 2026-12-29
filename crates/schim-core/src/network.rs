@@ -11,13 +11,17 @@ pub enum ProxyMode {
     System,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkProxy {
     pub mode: ProxyMode,
     #[serde(deserialize_with = "read_address")]
     address: String,
+    /// Only a transient draft can carry a username. The saved pair lives in the vault.
+    #[serde(skip)]
     pub username: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub credential_id: String,
     pub bypass: String,
 }
 
@@ -31,7 +35,19 @@ fn read_address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Err
     })
 }
 
+impl std::fmt::Debug for NetworkProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetworkProxy")
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
 impl NetworkProxy {
+    pub fn scope(&self) -> String {
+        format!("proxy|{}", self.address)
+    }
+
     pub fn custom(address: &str) -> Option<Self> {
         let address = address.trim();
         valid_address(address).then(|| Self {

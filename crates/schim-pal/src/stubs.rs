@@ -252,21 +252,6 @@ pub fn is_update_target_writable(_app_bundle: &Path) -> bool {
     false
 }
 
-pub fn fetch_text_url(_url: &str, _user_agent: &str, _max_secs: u32) -> Result<String, PalError> {
-    Err(PalError::UnsupportedPlatform)
-}
-
-pub fn download_file_with_progress(
-    _url: &str,
-    _dest_path: &Path,
-    _user_agent: &str,
-    _total_bytes: u64,
-    _cancel: &std::sync::atomic::AtomicBool,
-    _on_progress: &dyn Fn(u64, u64),
-) -> Result<bool, PalError> {
-    Err(PalError::UnsupportedPlatform)
-}
-
 pub fn install_dmg_into_app_bundle(
     _dmg_path: &Path,
     _work_dir: &Path,
