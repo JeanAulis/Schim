@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="814" viewBox="0 0 1080 814" role="img" aria-labelledby="title desc">
+  <title id="title">macOS 浮层截图的焦点交接</title>
+  <desc id="desc">用户按下快捷键，Schim 在不切走原应用焦点的情况下接住鼠标，获取各屏画面。当前请求成功后才将键盘交给选区。取消或失败时直接释放窗口。</desc>
+  <defs>
+    <style>
+      text{font:17px "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#1a324a}
+      .title{font-size:31px;font-weight:650}.sub{fill:#536d81}.bold{font-weight:600}
+      .mid{text-anchor:middle}.small{font-size:15px}.accent{fill:#2256aa}.ok{fill:#116854}.warn{fill:#a34033}
+      .line{fill:none;stroke:#305db0;stroke-width:2.2;marker-end:url(#head)}
+      .back{stroke-dasharray:7 5}.guide{stroke-dasharray:4 5;stroke:#9caec2;stroke-width:1.5}
+    </style>
+    <marker id="head" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8Z" fill="#305db0"/></marker>
+  </defs>
+  <rect width="1080" height="814" rx="20" fill="#f7fafc"/>
+  <text x="44" y="61" class="title">截取打开的菜单与卡片</text>
+  <text x="44" y="96" class="sub">从按下全局快捷键到进入编辑，何时切换键盘焦点？</text>
+  <rect x="44" y="123" width="992" height="52" rx="9" fill="#feeee8"/>
+  <text x="64" y="156" class="warn bold">旧顺序</text><text x="158" y="156" class="warn">打开浮层　→　快捷键　→　Schim 先激活　→　原窗口可能失焦收起浮层　→　采集桌面</text>
+  <g fill="#e3ebf5">
+    <rect x="45" y="206" width="211" height="46" rx="8"/><rect x="300" y="206" width="212" height="46" rx="8"/>
+    <rect x="555" y="206" width="212" height="46" rx="8"/><rect x="810" y="206" width="226" height="46" rx="8"/>
+  </g>
+  <g class="mid bold"><text x="150" y="236">用户与前台应用</text><text x="406" y="236">Schim 主线程</text><text x="661" y="236">采集线程</text><text x="923" y="236">ScreenCaptureKit</text></g>
+  <rect x="44" y="323" width="992" height="204" rx="12" fill="#e5f3f0"/>
+  <path class="guide" d="M150 252V668 M406 252V668 M661 252V668 M923 252V668"/>
+  <text x="278" y="283" class="mid">打开浮层，按快捷键</text><path class="line" d="M150 296H405"/>
+  <text x="64" y="353" class="bold ok">保留原应用焦点</text>
+  <text x="64" y="384" class="ok small">输入窗接收拖选</text><text x="64" y="410" class="ok small">不主动切换前台</text>
+  <text x="64" y="449" class="ok small">Esc 直接取消</text><text x="64" y="475" class="ok small">回车保留确认动作</text>
+  <text x="533" y="350" class="mid">准备显示器和排除项</text><path class="line" d="M406 365H660"/>
+  <text x="792" y="393" class="mid">各屏请求原图</text><path class="line" d="M661 406H922"/>
+  <text x="792" y="441" class="mid">返回不可变图像</text><path class="line back" d="M923 454H662"/>
+  <text x="533" y="484" class="mid">每屏独立预览</text><path class="line back" d="M661 498H407"/>
+  <text x="533" y="562" class="mid">本轮全部底图可用</text><path class="line back" d="M661 575H407"/>
+  <rect x="294" y="600" width="224" height="48" rx="10" fill="#deeaff"/>
+  <text x="406" y="630" class="mid bold accent">选区接收键盘输入</text>
+  <text x="557" y="621" class="sub">每次只交接一次，保留原像素和早期拖选</text>
+  <path class="line" d="M405 665H151"/>
+  <rect x="44" y="692" width="484" height="88" rx="12" fill="#e5edf8"/>
+  <rect x="546" y="692" width="490" height="88" rx="12" fill="#edf1f5"/>
+  <text x="63" y="725" class="bold accent">退出时按焦点归属决定是否归还</text>
+  <text x="63" y="754" class="small">转入贴图、长截图或即时录屏时直接交给下一工具。</text>
+  <text x="567" y="725" class="bold">采集中取消或失败</text>
+  <text x="567" y="754" class="small">释放临时输入窗口，迟到回调无法重新激活选区。</text>
+</svg>

@@ -12,6 +12,7 @@ pub mod history;
 pub mod i18n;
 pub mod network;
 pub mod ocr;
+pub mod privacy;
 pub mod recording;
 pub mod scroll_stitch;
 pub mod settings;

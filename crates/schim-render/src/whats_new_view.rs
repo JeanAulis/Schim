@@ -109,7 +109,7 @@ pub const fn whats_new_window_bg(dark: bool) -> Color {
 pub enum WhatsNewState {
     Loading,
     Loaded(Vec<VersionReleaseNote>),
-    Failed,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,7 +225,7 @@ pub fn draw_whats_new_panel(
             view.hovered_button,
             &mut layout,
         ),
-        WhatsNewState::Failed => draw_status_card(
+        WhatsNewState::Failed(reason) => draw_status_card(
             scene,
             text_engine,
             &pal,
@@ -233,7 +233,7 @@ pub fn draw_whats_new_panel(
             PAD_X,
             content_start_y,
             content_w,
-            t.whats_new_failed,
+            &i18n::fill(t.whats_new_failed, &[reason]),
             true,
             Some((WhatsNewButtonKind::Retry, t.whats_new_btn_retry)),
             view.hovered_button,
@@ -728,7 +728,10 @@ mod tests {
                     WhatsNewState::Loading,
                     WhatsNewState::Loaded(sample_notes.clone()),
                     WhatsNewState::Loaded(Vec::new()),
-                    WhatsNewState::Failed,
+                    WhatsNewState::Failed(format!(
+                        "{} (HTTP 403)",
+                        i18n::fill(i18n::t().network_rate_wait, &[&21])
+                    )),
                 ] {
                     let view = WhatsNewView {
                         viewport_logical: (WHATS_NEW_WIDTH, WHATS_NEW_HEIGHT),
@@ -754,7 +757,43 @@ mod tests {
                         .buttons
                         .iter()
                         .any(|(k, _)| *k == WhatsNewButtonKind::Retry);
-                    assert_eq!(has_retry, matches!(state, WhatsNewState::Failed));
+                    assert_eq!(has_retry, matches!(state, WhatsNewState::Failed(_)));
+                    if has_retry {
+                        let narrow = WhatsNewView {
+                            viewport_logical: (WHATS_NEW_MIN_WIDTH, WHATS_NEW_MIN_HEIGHT),
+                            ..view
+                        };
+                        let layout = draw_whats_new_panel(&mut scene, &narrow, &mut text_engine);
+                        let retry = layout
+                            .buttons
+                            .iter()
+                            .find(|(k, _)| *k == WhatsNewButtonKind::Retry)
+                            .unwrap()
+                            .1;
+                        assert!(retry.bottom() <= layout.body_rect.bottom());
+                        assert_eq!(
+                            layout.hit_test(retry.center()),
+                            Some(WhatsNewButtonKind::Retry)
+                        );
+                        if let Some(dir) = std::env::var_os("SCHIM_PREVIEW_DIR") {
+                            let gpu = crate::GpuContext::global().unwrap();
+                            let scale = narrow.scale_factor;
+                            let (w, h) = (
+                                (WHATS_NEW_MIN_WIDTH * scale) as u32,
+                                (WHATS_NEW_MIN_HEIGHT * scale) as u32,
+                            );
+                            let tex = gpu.render_scene_to_texture(&scene, w, h, None).unwrap();
+                            let bytes = crate::readback_rgba_texture(&gpu, &tex, w, h).unwrap();
+                            let frame = schim_core::RgbaFrame::new(w, h, scale, bytes).unwrap();
+                            let theme = if dark { "dark" } else { "light" };
+                            std::fs::write(
+                                std::path::PathBuf::from(dir)
+                                    .join(format!("{locale:?}-{theme}-440-notes.png")),
+                                crate::encode_png(&frame).unwrap(),
+                            )
+                            .unwrap();
+                        }
+                    }
                 }
             }
         }

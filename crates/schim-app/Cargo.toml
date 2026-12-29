@@ -11,7 +11,6 @@ path = "src/main.rs"
 [dependencies]
 serde_json = "1"
 rxing = { version = "0.9.4", default-features = false, features = ["qrcode", "oned", "decoders", "encoding_rs"] }
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
 schim-core.workspace = true
 schim-pal.workspace = true
 schim-render.workspace = true

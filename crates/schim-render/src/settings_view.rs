@@ -1,7 +1,9 @@
 //! Pure-GPU (`vello` + `parley`) macOS-style sidebar Settings panel renderer.
 
 use schim_core::i18n;
+mod feedback;
 mod services;
+pub use feedback::{DialogView, FeedbackView, draw_settings_with_feedback};
 use schim_core::{
     AutoSaveCleanupMode, AutoSaveDirSummary, AutoSaveRetention, AvailableUpdate,
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
@@ -12,7 +14,7 @@ use schim_core::{
     SettingsCategory, ShortcutConfig, ShortcutKey, ShortcutSlot, ThemeMode, UpdateCheckFrequency,
     UpdateStatus, format_bytes,
 };
-pub use services::{PROTOCOLS, ServiceField, ServiceView};
+pub use services::{MODEL_PAGE, PROTOCOLS, ServiceField, ServiceSummary, ServiceView};
 use vello::Scene;
 use vello::kurbo::{Affine, Circle, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -323,6 +325,8 @@ pub enum DropdownId {
     GpuPower,
     NetworkProxy,
     ProxyProtocol,
+    ServiceProxy,
+    TranslationModel,
     TranslationEngine,
     TranslationTarget,
     AutoCheckUpdates,
@@ -338,8 +342,7 @@ pub enum DropdownId {
     JpegQuality,
     CaptureDelay,
     RecordDelay,
-    PinDoubleLeft,
-    PinMiddle,
+    WindowSnap,
     ShowCaptureCursor,
     AutoSaveEnabled,
     AutoSaveRetention,
@@ -374,14 +377,24 @@ pub enum SettingsButtonKind {
     SaveService,
     RevertService,
     ClearCredential,
+    ClearProxyCredential,
+    FetchModels,
+    AddService,
+    EditService(u64),
+    ActivateService(u64),
+    DeleteService(u64),
     TestService,
     DropdownTrigger(DropdownId),
     DropdownOption(DropdownId, usize),
     ChooseDirectory(DirectoryTarget),
     OpenDirectory(DirectoryTarget),
     SlotPill(ShortcutSlot),
+    PinMouse(ShortcutSlot, Option<HotkeyBinding>),
+    ClearPinMouse(ShortcutSlot, HotkeyBinding),
     ModalPanel,
     CancelModal,
+    DialogAction(usize),
+    QuitApp,
     ConfirmModal,
     UndoReset,
     BackupConfig,
@@ -440,6 +453,7 @@ impl SettingsLayout {
 }
 
 pub struct SettingsValuesView<'a> {
+    pub feedback: FeedbackView<'a>,
     pub language: Language,
     pub theme: ThemeMode,
     pub menu_bar_click: schim_core::settings::MenuBarClick,
@@ -459,6 +473,7 @@ pub struct SettingsValuesView<'a> {
     pub jpeg_quality: u8,
     pub capture_delay: u8,
     pub record_delay: u8,
+    pub window_snap: bool,
     pub show_capture_cursor: bool,
     pub auto_save_enabled: bool,
     pub auto_save_dir_display: &'a str,
@@ -653,7 +668,6 @@ pub fn draw_settings_panel(
             view,
             &pal,
             &mut layout,
-            &mut trigger_rects,
             ui_to_phys,
             pad_x,
             content_start_y,
@@ -735,6 +749,7 @@ pub fn draw_settings_panel(
                 t.confirm_action,
             ),
             ResetAllDefaults => (t.settings_confirm_all, t.reset_all_detail, t.confirm_action),
+            DeleteService(_) => (t.tr_delete_title, t.tr_delete_detail, t.form_remove),
             ClearLogs => (t.btn_clear_logs, t.clear_logs_detail, t.confirm_action),
             CleanExpiredAutoSaves => (
                 t.auto_save_confirm_expired_title,
@@ -969,6 +984,22 @@ fn draw_sidebar(
             ui_to_phys,
         );
 
+        let drafts = &view.values.service;
+        if (kind == SidebarCategory(Proxy) && drafts.proxy_dirty)
+            || (kind == SidebarCategory(Translation) && drafts.translation_dirty)
+        {
+            let dot = Circle::new(
+                (f64::from(rect.right() - 11.), f64::from(rect.center().y)),
+                3.6,
+            );
+            scene.fill(
+                Fill::NonZero,
+                ui_to_phys,
+                Color::from_rgba8(244, 70, 76, 255),
+                None,
+                &dot,
+            );
+        }
         if kind == SidebarCategory(General)
             && (view.restart_needed || view.update_status.available().is_some())
         {
@@ -1154,7 +1185,9 @@ fn draw_footer(
     scene.fill(Fill::NonZero, ui_to_phys, pal.border_structural, None, &sep);
 
     let dirty = view.values.service.dirty;
-    let done_label = if dirty {
+    let done_label = if dirty && view.values.service.creating {
+        i18n::t().tr_activate_saved
+    } else if dirty {
         i18n::t().form_save
     } else {
         i18n::t().settings_btn_done
@@ -1188,7 +1221,9 @@ fn draw_footer(
             None,
         );
     }
-    if !view.status_message.is_empty() {
+    if !view.status_message.is_empty()
+        && !matches!(view.values.feedback.dialog, Some(DialogView::Alert(_)))
+    {
         let color = if view.status_is_error {
             pal.text_status_err
         } else if view.status_saved {
@@ -1204,10 +1239,25 @@ fn draw_footer(
         let status_max_w = (status_right - main_x - CONTENT_PAD_X - 16.0).max(120.0);
         let (_, sh) =
             text_engine.measure_styled_text(view.status_message, status_style, Some(status_max_w));
+        // The full diagnostic stays next to its action. Bound the footer at
+        // minimum window width so it cannot draw over the content above it.
+        let compact;
+        let (message, sh) = if sh > FOOTER_H - 4. {
+            compact = services::fit(text_engine, view.status_message, status_style, status_max_w);
+            let h = text_engine
+                .measure_styled_text(&compact, status_style, None)
+                .1;
+            (compact.as_str(), h)
+        } else {
+            (view.status_message, sh)
+        };
         text_engine.draw_styled_text(
             scene,
-            view.status_message,
-            PointF::new(main_x + CONTENT_PAD_X, footer_y + (FOOTER_H - sh) * 0.5),
+            message,
+            PointF::new(
+                main_x + CONTENT_PAD_X + view.values.feedback.shake_x,
+                footer_y + (FOOTER_H - sh) * 0.5,
+            ),
             status_style,
             Some(status_max_w),
             ui_to_phys,
@@ -2684,14 +2734,9 @@ fn draw_capture_tab(
     let export_fmt_lbl = screenshot_format_label(view.values.screenshot_format);
     let jpeg_enabled = view.values.screenshot_format == ScreenshotFormat::Jpeg;
     let jpeg_quality_lbl = jpeg_quality_label(view.values.jpeg_quality);
-    let cursor_lbl = bool_enabled_label(view.values.show_capture_cursor);
     let card4_dd_w = card_dropdown_width(
         text_engine,
-        &[
-            DropdownId::ScreenshotFormat,
-            DropdownId::JpegQuality,
-            DropdownId::ShowCaptureCursor,
-        ],
+        &[DropdownId::ScreenshotFormat, DropdownId::JpegQuality],
         &view.values,
     );
     let r7_h = measure_dropdown_row_h(
@@ -2701,13 +2746,6 @@ fn draw_capture_tab(
         card4_dd_w,
     );
     let r8_h = measure_dropdown_row_h(text_engine, t.pref_jpeg_quality_desc, width, card4_dd_w);
-    let r9_h = measure_dropdown_row_h(
-        text_engine,
-        t.pref_show_capture_cursor_desc,
-        width,
-        card4_dd_w,
-    );
-
     let card4_y = draw_section_card(
         scene,
         text_engine,
@@ -2717,7 +2755,7 @@ fn draw_capture_tab(
         y,
         width,
         t.sec_screenshot_export,
-        r7_h + r8_h + r9_h,
+        r7_h + r8_h,
     );
 
     draw_dropdown_row(
@@ -2763,9 +2801,8 @@ fn draw_capture_tab(
         None,
         jpeg_enabled,
     );
-    draw_row_sep(scene, pal, ui_to_phys, x, card4_y + r7_h + r8_h, width);
-
-    draw_dropdown_row(
+    y = card4_y + r7_h + r8_h + SECTION_GAP;
+    y = draw_choice_card(
         scene,
         text_engine,
         view,
@@ -2773,20 +2810,19 @@ fn draw_capture_tab(
         layout,
         triggers,
         ui_to_phys,
-        RectF::new(x, card4_y + r7_h + r8_h, width, r9_h),
-        card4_dd_w,
-        RowText {
-            title: t.pref_show_capture_cursor,
-            desc: t.pref_show_capture_cursor_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        DropdownId::ShowCaptureCursor,
-        cursor_lbl,
-        None,
-    );
-
-    y = card4_y + r7_h + r8_h + r9_h + SECTION_GAP;
+        x,
+        y,
+        width,
+        t.capture_selection,
+        &[
+            (DropdownId::WindowSnap, t.window_snap, t.window_snap_desc),
+            (
+                DropdownId::ShowCaptureCursor,
+                t.pref_show_capture_cursor,
+                t.pref_show_capture_cursor_desc,
+            ),
+        ],
+    ) + SECTION_GAP;
 
     draw_auto_save_card(
         scene,
@@ -3357,7 +3393,6 @@ fn draw_shortcuts_tab(
     view: &SettingsPanelView<'_>,
     pal: &Palette,
     layout: &mut SettingsLayout,
-    triggers: &mut Vec<(DropdownId, RectF)>,
     ui_to_phys: Affine,
     x: f32,
     mut y: f32,
@@ -3405,25 +3440,21 @@ fn draw_shortcuts_tab(
         y,
         width,
         t.settings_local_section,
-        &ShortcutSlot::PIN_AND_PICKER_SLOTS,
+        &ShortcutSlot::PIN_ACTIONS,
     );
 
-    draw_choice_card(
+    draw_slot_section(
         scene,
         text_engine,
         view,
         pal,
         layout,
-        triggers,
         ui_to_phys,
         x,
-        y + SECTION_GAP,
+        y + 16.0,
         width,
-        t.pin_mouse,
-        &[
-            (DropdownId::PinDoubleLeft, t.pin_left, t.pin_left_desc),
-            (DropdownId::PinMiddle, t.pin_middle, t.pin_middle_desc),
-        ],
+        t.settings_picker_section,
+        &[ShortcutSlot::LocalCopyColor],
     )
 }
 
@@ -4153,6 +4184,7 @@ fn draw_dropdown_row_with_enabled(
     let toggle = match dd_id {
         DockVisibility => Some((v.show_in_dock, 1)),
         UpdateChannel => Some((v.include_prereleases, 0)),
+        WindowSnap => Some((v.window_snap, 0)),
         ShowCaptureCursor => Some((v.show_capture_cursor, 0)),
         SystemAudio => Some((v.capture_system_audio, 0)),
         Microphone => Some((v.capture_microphone, 0)),
@@ -4517,7 +4549,17 @@ fn draw_slot_section(
     title: &str,
     slots: &[ShortcutSlot],
 ) -> f32 {
-    let card_h = slots.len() as f32 * ROW_SHORTCUT_H;
+    // Keep extra gestures migrated from earlier versions on their action's row.
+    let shortcuts = view.values.shortcuts;
+    let separate_line = |slot| {
+        width < 500.0 && shortcuts.get(slot).modifiers != schim_core::ShortcutModifiers::NONE
+    };
+    let row_height = |slot| {
+        let lines = shortcuts.pin_gestures(slot).len().max(1)
+            + usize::from(slot.is_pin_action() && separate_line(slot));
+        lines as f32 * ROW_SHORTCUT_H
+    };
+    let card_h = slots.iter().copied().map(row_height).sum();
     let card_y = draw_section_card(
         scene,
         text_engine,
@@ -4531,8 +4573,10 @@ fn draw_slot_section(
     );
     let row_title_style = TextStyle::new(FONT_ROW_TITLE, WEIGHT_REGULAR, pal.text_primary);
 
+    let mut next_y = card_y;
     for (i, &slot) in slots.iter().enumerate() {
-        let row_y = card_y + i as f32 * ROW_SHORTCUT_H;
+        let row_y = next_y;
+        next_y += row_height(slot);
         if i > 0 {
             draw_row_sep(scene, pal, ui_to_phys, x, row_y, width);
         }
@@ -4546,7 +4590,11 @@ fn draw_slot_section(
         let cap_y = row_y + (ROW_SHORTCUT_H - KEYCAP_H) * 0.5;
 
         let pill_rect = if is_recording {
-            let rec_label = i18n::t().settings_pill_recording;
+            let rec_label = if slot.accepts_mouse() {
+                i18n::t().settings_pill_record_mouse
+            } else {
+                i18n::t().settings_pill_recording
+            };
             let rec_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.accent_recording_fg);
             let (tw, th) = text_engine.measure_styled_text(rec_label, rec_style, None);
             let pill_w = (tw + 32.0).max(120.0);
@@ -4704,8 +4752,61 @@ fn draw_slot_section(
             RectF::new(start_x, cap_y, total_w, KEYCAP_H)
         };
 
+        let mut label_end = pill_rect.x;
+        if slot.is_pin_action() && !is_recording {
+            let gestures = shortcuts.pin_gestures(slot);
+            let style = TextStyle::new(11.0, WEIGHT_REGULAR, pal.text_control);
+            for idx in 0..gestures.len().max(1) {
+                let binding = gestures.get(idx).copied();
+                let name = binding
+                    .map(|b| b.display_platform())
+                    .unwrap_or_else(|| i18n::t().pin_mouse_add.to_owned());
+                let w = (text_engine.measure_styled_text(&name, style, None).0 + 20.).max(84.);
+                let line = idx + usize::from(separate_line(slot));
+                let mut edge = if line == 0 {
+                    pill_rect.x - 12.
+                } else {
+                    right_edge
+                };
+                let top = cap_y + ROW_SHORTCUT_H * line as f32;
+                if let Some(b) = binding {
+                    edge -= KEYCAP_H;
+                    draw_compact_button(
+                        scene,
+                        text_engine,
+                        pal,
+                        layout,
+                        ui_to_phys,
+                        RectF::new(edge, top, KEYCAP_H, KEYCAP_H),
+                        SettingsButtonKind::ClearPinMouse(slot, b),
+                        "×",
+                        false,
+                        view.hovered_button,
+                        Some(layout.body_rect),
+                    );
+                    edge -= 4.;
+                }
+                let rect = RectF::new(edge - w, top, w, KEYCAP_H);
+                draw_compact_button(
+                    scene,
+                    text_engine,
+                    pal,
+                    layout,
+                    ui_to_phys,
+                    rect,
+                    SettingsButtonKind::PinMouse(slot, binding),
+                    &name,
+                    false,
+                    view.hovered_button,
+                    Some(layout.body_rect),
+                );
+                if line == 0 {
+                    label_end = rect.x;
+                }
+            }
+        }
         let label = slot.label();
-        let max_lbl_w = (pill_rect.x - (x + CARD_PAD_X) - 16.0).max(80.0);
+        let max_lbl_w = (label_end - (x + CARD_PAD_X) - 16.0).max(80.0);
         let (_, lbl_h) = text_engine.measure_styled_text(label, row_title_style, Some(max_lbl_w));
         text_engine.draw_styled_text(
             scene,
@@ -4846,10 +4947,11 @@ fn draw_open_dropdown_menu(
             },
         );
         let max_w = (item_rect.right() - text_x - 8.0).max(40.0);
-        let (_, ih) = text_engine.measure_styled_text(&opt.label, item_style, None);
+        let label = services::fit(text_engine, &opt.label, item_style, max_w);
+        let (_, ih) = text_engine.measure_styled_text(&label, item_style, None);
         text_engine.draw_styled_text(
             scene,
-            &opt.label,
+            &label,
             PointF::new(text_x, item_rect.y + (DROPDOWN_ITEM_H - ih) * 0.5),
             item_style,
             Some(max_w),
@@ -5082,24 +5184,63 @@ fn build_dropdown_options(
                 selected: values.gpu_power_preference == pref,
             })
             .collect(),
-        DropdownId::TranslationEngine
-        | DropdownId::TranslationTarget
-        | DropdownId::ProxyProtocol => {
+        DropdownId::TranslationEngine => schim_core::translation::PROVIDERS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| DropdownOption {
+                label: p.label().into(),
+                selected: i == values.service.engine,
+                swatch: None,
+            })
+            .collect(),
+        DropdownId::ServiceProxy => {
+            use schim_core::network::ProxyMode::*;
+            [None, Some(System), Some(Direct), Some(Custom)]
+                .into_iter()
+                .map(|mode| DropdownOption {
+                    label: mode.map_or_else(
+                        || i18n::fill(t.form_global, &[&proxy_label(values.service.global_mode)]),
+                        |mode| proxy_label(mode).into(),
+                    ),
+                    selected: mode
+                        == (!values.service.inherit).then_some(values.service.proxy_mode),
+                    swatch: None,
+                })
+                .collect()
+        }
+        DropdownId::TranslationModel => {
+            let service = &values.service;
+            let mut options: Vec<_> = service
+                .models
+                .iter()
+                .skip(service.model_start)
+                .take(MODEL_PAGE)
+                .map(|m| DropdownOption {
+                    label: m.clone(),
+                    selected: m == service.model,
+                    swatch: None,
+                })
+                .collect();
+            if service.model_start > 0 {
+                options.push(DropdownOption {
+                    label: t.tr_previous.into(),
+                    selected: false,
+                    swatch: None,
+                });
+            }
+            if service.model_start + MODEL_PAGE < service.models.len() {
+                options.push(DropdownOption {
+                    label: t.tr_next.into(),
+                    selected: false,
+                    swatch: None,
+                });
+            }
+            options
+        }
+        DropdownId::TranslationTarget | DropdownId::ProxyProtocol => {
             let service = &values.service;
             let (labels, selected): (&[&str], usize) = match dd_id {
-                DropdownId::TranslationEngine => {
-                    (&[t.tr_apple, t.tr_azure, t.tr_openai], service.engine)
-                }
-                DropdownId::TranslationTarget => (
-                    &[
-                        t.tr_lang_zh,
-                        t.tr_lang_en,
-                        t.tr_lang_ja,
-                        t.tr_lang_ko,
-                        t.tr_lang_fr,
-                    ],
-                    service.target,
-                ),
+                DropdownId::TranslationTarget => (&languages(t), service.target),
                 _ => (&PROTOCOLS, service.protocol),
             };
             labels
@@ -5230,28 +5371,16 @@ fn build_dropdown_options(
                 })
                 .collect()
         }
-        DropdownId::PinDoubleLeft | DropdownId::PinMiddle => {
-            use schim_core::shortcut::PinGesture;
-            let (choices, selected): (&[PinGesture], _) = if dd_id == DropdownId::PinMiddle {
-                (&PinGesture::MIDDLE, values.shortcuts.pin_middle)
-            } else {
-                (&PinGesture::LEFT, values.shortcuts.pin_double_left)
-            };
-            choices
-                .iter()
-                .map(|action| DropdownOption {
-                    label: action.label(dd_id == DropdownId::PinMiddle, t).to_owned(),
-                    swatch: None,
-                    selected: *action == selected,
-                })
-                .collect()
-        }
-        DropdownId::ShowCaptureCursor => [true, false]
+        DropdownId::WindowSnap | DropdownId::ShowCaptureCursor => [true, false]
             .into_iter()
             .map(|enabled| DropdownOption {
                 label: bool_enabled_label(enabled).to_string(),
                 swatch: None,
-                selected: values.show_capture_cursor == enabled,
+                selected: (if dd_id == DropdownId::WindowSnap {
+                    values.window_snap
+                } else {
+                    values.show_capture_cursor
+                }) == enabled,
             })
             .collect(),
         DropdownId::AutoSaveEnabled => [true, false]
@@ -5423,6 +5552,16 @@ fn gpu_power_label(pref: GpuPowerPreference) -> &'static str {
         GpuPowerPreference::HighPerformance => t.opt_gpu_high,
         GpuPowerPreference::LowPower => t.opt_gpu_low,
     }
+}
+
+fn languages(t: &i18n::Strings) -> [&'static str; 5] {
+    [
+        t.tr_lang_zh,
+        t.tr_lang_en,
+        t.tr_lang_ja,
+        t.tr_lang_ko,
+        t.tr_lang_fr,
+    ]
 }
 
 fn proxy_label(mode: schim_core::network::ProxyMode) -> &'static str {
@@ -5625,6 +5764,7 @@ mod tests {
 
     fn sample_values<'a>(shortcuts: &'a ShortcutConfig) -> SettingsValuesView<'a> {
         SettingsValuesView {
+            feedback: Default::default(),
             language: Language::Auto,
             theme: ThemeMode::System,
             menu_bar_click: Default::default(),
@@ -5644,6 +5784,7 @@ mod tests {
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             capture_delay: 0,
             record_delay: 0,
+            window_snap: true,
             show_capture_cursor: false,
             auto_save_enabled: false,
             auto_save_dir_display: "~/Pictures/Schim/AutoSave",
@@ -6420,6 +6561,7 @@ mod tests {
         for (enabled, expected_next_idx) in [(false, 0usize), (true, 1usize)] {
             let mut values = sample_values(&shortcuts);
             values.show_capture_cursor = enabled;
+            values.window_snap = enabled;
             let view = SettingsPanelView {
                 viewport_logical: (SETTINGS_WINDOW_WIDTH, 1100.0),
                 scale_factor: 2.0,
@@ -6445,16 +6587,15 @@ mod tests {
                 status_is_error: false,
             };
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
-            let expected = SettingsButtonKind::DropdownOption(
-                DropdownId::ShowCaptureCursor,
-                expected_next_idx,
-            );
-            let (_, rect) = layout
-                .buttons
-                .iter()
-                .find(|(k, _)| *k == expected)
-                .expect("missing ShowCaptureCursor toggle");
-            assert_eq!(layout.hit_test(rect.center()), Some(expected));
+            for id in [DropdownId::WindowSnap, DropdownId::ShowCaptureCursor] {
+                let expected = SettingsButtonKind::DropdownOption(id, expected_next_idx);
+                let (_, rect) = layout
+                    .buttons
+                    .iter()
+                    .find(|(k, _)| *k == expected)
+                    .expect("missing capture toggle");
+                assert_eq!(layout.hit_test(rect.center()), Some(expected));
+            }
         }
     }
 
@@ -6586,98 +6727,25 @@ mod tests {
     #[test]
     fn timer_and_pin_controls_are_reachable() {
         use SettingsButtonKind::{DropdownOption, DropdownTrigger};
-        let mut scene = Scene::new();
-        let mut text_engine = TextEngine::new();
-        let shortcuts = ShortcutConfig {
-            pin_middle: schim_core::shortcut::PinGesture::DoubleEdit,
-            ..Default::default()
-        };
-        let mut view = SettingsPanelView {
-            viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
-            scale_factor: 1.5,
-            dark: false,
-            active_category: SettingsCategory::General,
-            values: sample_values(&shortcuts),
-            app_version: env!("CARGO_PKG_VERSION"),
-            update_status: &UpdateStatus::Idle,
-            update_notes_range: None,
-            optional_components: &[],
-            restart_needed: false,
-            dock_restart_pending: false,
-            gpu_restart_pending: false,
-            open_dropdown: None,
-            recording_slot: None,
-            hovered_button: None,
-            os_conflict_slots: &[],
-            logs: &[],
-            body_scroll_y: 0.0,
-            log_scroll_y: 0.0,
-            status_message: "",
-            status_saved: false,
-            status_is_error: false,
-        };
-
-        for locale in i18n::Locale::ALL {
-            i18n::set_locale(locale);
-            for (cat, id, count) in [
-                (SettingsCategory::Capture, DropdownId::CaptureDelay, 4),
-                (SettingsCategory::Recording, DropdownId::RecordDelay, 4),
-                (SettingsCategory::Shortcuts, DropdownId::PinDoubleLeft, 3),
-                (SettingsCategory::Shortcuts, DropdownId::PinMiddle, 5),
-            ] {
-                for size in [(820., 584.), (680., 480.)] {
-                    view.viewport_logical = size;
-                    view.dark = cat == SettingsCategory::Shortcuts;
-                    view.active_category = cat;
-                    view.open_dropdown = None;
-                    view.body_scroll_y = 0.;
-                    let first = draw_settings_panel(&mut scene, &view, &mut text_engine);
-                    if cat == SettingsCategory::Shortcuts {
-                        view.body_scroll_y = first.body_max_scroll;
-                    }
-                    let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
-                    let key = DropdownTrigger(id);
-                    let rect = layout
-                        .buttons
-                        .iter()
-                        .find(|b| b.0 == key)
-                        .expect("missing dropdown")
-                        .1;
-                    assert_eq!(layout.hit_test(rect.center()), Some(key));
-                    view.open_dropdown = Some(id);
-                    let open = draw_settings_panel(&mut scene, &view, &mut text_engine);
-                    assert_eq!(open.dropdown_items.len(), count);
-                    for (i, (_, r)) in open.dropdown_items.iter().enumerate() {
-                        assert_eq!(open.hit_test(r.center()), Some(DropdownOption(id, i)));
-                        assert!(r.bottom() <= size.1 && r.y >= 0.);
-                    }
-                    if let Ok(dir) = std::env::var("SCHIM_PREVIEW_DIR")
-                        && size.0 == 820.
-                    {
-                        let gpu = crate::GpuContext::global().unwrap();
-                        let (w, h) = (
-                            (size.0 * view.scale_factor) as u32,
-                            (size.1 * view.scale_factor) as u32,
-                        );
-                        let tex = gpu.render_scene_to_texture(&scene, w, h, None).unwrap();
-                        let rgba = crate::readback_rgba_texture(&gpu, &tex, w, h).unwrap();
-                        let frame =
-                            schim_core::RgbaFrame::new(w, h, view.scale_factor, rgba).unwrap();
-                        std::fs::write(
-                            format!("{dir}/{id:?}-{locale:?}.png"),
-                            crate::encode_png(&frame).unwrap(),
-                        )
-                        .unwrap();
-                    }
-                }
+        fn save_preview(scene: &Scene, view: &SettingsPanelView<'_>, name: &str) {
+            if let Ok(dir) = std::env::var("SCHIM_PREVIEW_DIR")
+                && view.viewport_logical.0 == SETTINGS_WINDOW_WIDTH
+            {
+                let gpu = crate::GpuContext::global().unwrap();
+                let (w, h) = (
+                    (view.viewport_logical.0 * view.scale_factor) as u32,
+                    (view.viewport_logical.1 * view.scale_factor) as u32,
+                );
+                let tex = gpu.render_scene_to_texture(scene, w, h, None).unwrap();
+                let rgba = crate::readback_rgba_texture(&gpu, &tex, w, h).unwrap();
+                let frame = schim_core::RgbaFrame::new(w, h, view.scale_factor, rgba).unwrap();
+                std::fs::write(
+                    format!("{dir}/{name}.png"),
+                    crate::encode_png(&frame).unwrap(),
+                )
+                .unwrap();
             }
         }
-    }
-
-    #[test]
-    fn service_controls_follow_engine_and_clip_to_body() {
-        use ServiceField::*;
-        use SettingsButtonKind::*;
         let mut scene = Scene::new();
         let mut text_engine = TextEngine::new();
         let shortcuts = ShortcutConfig::default();
@@ -6705,6 +6773,112 @@ mod tests {
             status_saved: false,
             status_is_error: false,
         };
+
+        for locale in i18n::Locale::ALL {
+            i18n::set_locale(locale);
+            for size in [(820., 584.), (680., 480.)] {
+                for dark in [false, true] {
+                    view.active_category = SettingsCategory::Shortcuts;
+                    view.open_dropdown = None;
+                    view.viewport_logical = size;
+                    view.dark = dark;
+                    view.body_scroll_y = 0.;
+                    let first = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    view.body_scroll_y = first.body_max_scroll;
+                    let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    let check = |kind| {
+                        let rect = layout
+                            .buttons
+                            .iter()
+                            .find(|b| b.0 == kind)
+                            .expect("missing action control")
+                            .1;
+                        assert_eq!(layout.hit_test(rect.center()), Some(kind));
+                    };
+                    for slot in ShortcutSlot::PIN_ACTIONS {
+                        let binding = shortcuts.pin_gestures(slot).first().copied();
+                        check(SettingsButtonKind::SlotPill(slot));
+                        check(SettingsButtonKind::PinMouse(slot, binding));
+                        if let Some(b) = binding {
+                            check(SettingsButtonKind::ClearPinMouse(slot, b));
+                        }
+                    }
+                    save_preview(
+                        &scene,
+                        &view,
+                        &format!("Pins-{locale:?}-{}", if dark { "dark" } else { "light" }),
+                    );
+                }
+            }
+            for (cat, id, count) in [
+                (SettingsCategory::Capture, DropdownId::CaptureDelay, 4),
+                (SettingsCategory::Recording, DropdownId::RecordDelay, 4),
+            ] {
+                for size in [(820., 584.), (680., 480.)] {
+                    view.viewport_logical = size;
+                    view.dark = false;
+                    view.active_category = cat;
+                    view.open_dropdown = None;
+                    view.body_scroll_y = 0.;
+                    let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    let key = DropdownTrigger(id);
+                    let rect = layout
+                        .buttons
+                        .iter()
+                        .find(|b| b.0 == key)
+                        .expect("missing dropdown")
+                        .1;
+                    assert_eq!(layout.hit_test(rect.center()), Some(key));
+                    view.open_dropdown = Some(id);
+                    let open = draw_settings_panel(&mut scene, &view, &mut text_engine);
+                    assert_eq!(open.dropdown_items.len(), count);
+                    for (i, (_, r)) in open.dropdown_items.iter().enumerate() {
+                        assert_eq!(open.hit_test(r.center()), Some(DropdownOption(id, i)));
+                        assert!(r.bottom() <= size.1 && r.y >= 0.);
+                    }
+                    save_preview(&scene, &view, &format!("{id:?}-{locale:?}"));
+                }
+            }
+        }
+    }
+
+    mod service_feedback;
+
+    fn service_panel(shortcuts: &ShortcutConfig) -> SettingsPanelView<'_> {
+        SettingsPanelView {
+            viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
+            scale_factor: 1.5,
+            dark: false,
+            active_category: SettingsCategory::General,
+            values: sample_values(shortcuts),
+            app_version: env!("CARGO_PKG_VERSION"),
+            update_status: &UpdateStatus::Idle,
+            update_notes_range: None,
+            optional_components: &[],
+            restart_needed: false,
+            dock_restart_pending: false,
+            gpu_restart_pending: false,
+            open_dropdown: None,
+            recording_slot: None,
+            hovered_button: None,
+            os_conflict_slots: &[],
+            logs: &[],
+            body_scroll_y: 0.0,
+            log_scroll_y: 0.0,
+            status_message: "",
+            status_saved: false,
+            status_is_error: false,
+        }
+    }
+
+    #[test]
+    fn service_controls_follow_engine_and_clip_to_body() {
+        use ServiceField::*;
+        use SettingsButtonKind::*;
+        let mut scene = Scene::new();
+        let mut text_engine = TextEngine::new();
+        let shortcuts = ShortcutConfig::default();
+        let mut view = service_panel(&shortcuts);
         for locale in i18n::Locale::ALL {
             i18n::set_locale(locale);
             view.status_message = i18n::t().form_dirty;
@@ -6723,8 +6897,9 @@ mod tests {
                         engine: i,
                         host: "127.0.0.1",
                         port: "7890",
-                        username: "example",
-                        secret_len: 12,
+                        username: schim_core::privacy::mask("example"),
+                        password_mask: "•".repeat(12),
+                        key_mask: "•".repeat(12),
                         region: "eastasia",
                         url: "https://api.openai.com/v1",
                         model: "gpt-4o-mini",

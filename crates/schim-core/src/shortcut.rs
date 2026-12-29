@@ -47,8 +47,8 @@ impl ShortcutModifiers {
 
 /// Mouse gesture usable in place of a key in a [`HotkeyBinding`].
 ///
-/// Only the after-capture action slots accept these (see [`ShortcutSlot::accepts_mouse`]);
-/// the capture overlay recognises them once the selection is confirmed.
+/// Capture actions accept gestures in place of keys. Pin actions keep the keyboard
+/// binding and can also be triggered by gestures in the current pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseGesture {
     /// Pressing the middle button (scroll wheel) once.
@@ -113,7 +113,7 @@ pub enum ShortcutKey {
     /// Return / keypad Enter.
     Enter,
     Escape,
-    /// A mouse gesture instead of a key (after-capture action slots only).
+    /// A mouse gesture instead of a key.
     Mouse(MouseGesture),
 }
 
@@ -508,14 +508,6 @@ impl ShortcutSlot {
         Self::CaptureCancel,
     ];
 
-    /// Local slots outside the after-capture actions (pin windows, colour picker).
-    pub const PIN_AND_PICKER_SLOTS: [Self; 4] = [
-        Self::LocalClosePin,
-        Self::LocalEditPin,
-        Self::LocalPassthrough,
-        Self::LocalCopyColor,
-    ];
-
     pub fn is_global(self) -> bool {
         matches!(
             self,
@@ -529,10 +521,18 @@ impl ShortcutSlot {
         )
     }
 
-    /// Whether this slot may be bound to a [`MouseGesture`]. Only the after-capture
-    /// actions can: the capture overlay is the only place that recognises gestures.
+    pub const PIN_ACTIONS: [Self; 3] = [
+        Self::LocalClosePin,
+        Self::LocalEditPin,
+        Self::LocalPassthrough,
+    ];
+
+    pub fn is_pin_action(self) -> bool {
+        Self::PIN_ACTIONS.contains(&self)
+    }
+
     pub fn accepts_mouse(self) -> bool {
-        Self::CAPTURE_ACTION_SLOTS.contains(&self)
+        self.is_pin_action() || Self::CAPTURE_ACTION_SLOTS.contains(&self)
     }
 
     /// Localised, human-readable name of the action bound to this slot.
@@ -589,10 +589,10 @@ impl fmt::Display for ShortcutError {
 
 impl std::error::Error for ShortcutError {}
 
-/// A single assignment per button prevents the first click of a double-click closing a pin.
+/// Read alpha.3's per-button choices once, before saving the action-based configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum PinGesture {
+enum LegacyPinGesture {
     Edit,
     Close,
     DoubleEdit,
@@ -600,34 +600,61 @@ pub enum PinGesture {
     #[serde(other)]
     Disabled,
 }
-impl PinGesture {
-    pub const LEFT: [Self; 3] = [Self::Edit, Self::Close, Self::Disabled];
-    pub const MIDDLE: [Self; 5] = [
-        Self::Close,
-        Self::Edit,
-        Self::DoubleClose,
-        Self::DoubleEdit,
-        Self::Disabled,
-    ];
-    pub fn label(self, middle: bool, t: &crate::i18n::Strings) -> &'static str {
-        match self {
-            Self::Edit if middle => t.gesture_single_edit,
-            Self::Close if middle => t.gesture_single_close,
-            Self::Edit => t.gesture_edit,
-            Self::Close => t.gesture_close,
-            Self::DoubleClose => t.gesture_double_close,
-            Self::DoubleEdit => t.gesture_double_edit,
-            Self::Disabled => t.gesture_disabled,
+
+/// Old configurations can have both mouse buttons assigned to the same action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct PinMouseBindings {
+    close: Vec<HotkeyBinding>,
+    edit: Vec<HotkeyBinding>,
+    passthrough: Vec<HotkeyBinding>,
+}
+
+impl Default for PinMouseBindings {
+    fn default() -> Self {
+        Self {
+            close: vec![HotkeyBinding::mouse(
+                ShortcutModifiers::NONE,
+                MouseGesture::MiddleClick,
+            )],
+            edit: vec![HotkeyBinding::mouse(
+                ShortcutModifiers::NONE,
+                MouseGesture::DoubleLeftClick,
+            )],
+            passthrough: Vec::new(),
         }
     }
-    pub fn on_press(self, double: bool) -> Option<Self> {
-        match self {
-            Self::DoubleEdit => double.then_some(Self::Edit),
-            Self::DoubleClose => double.then_some(Self::Close),
-            Self::Disabled => None,
-            action => Some(action),
+}
+
+impl PinMouseBindings {
+    fn for_action(&self, slot: ShortcutSlot) -> &[HotkeyBinding] {
+        match slot {
+            ShortcutSlot::LocalClosePin => &self.close,
+            ShortcutSlot::LocalEditPin => &self.edit,
+            ShortcutSlot::LocalPassthrough => &self.passthrough,
+            _ => &[],
         }
     }
+
+    fn for_action_mut(&mut self, slot: ShortcutSlot) -> &mut Vec<HotkeyBinding> {
+        match slot {
+            ShortcutSlot::LocalClosePin => &mut self.close,
+            ShortcutSlot::LocalEditPin => &mut self.edit,
+            ShortcutSlot::LocalPassthrough => &mut self.passthrough,
+            _ => unreachable!("only pin actions have mouse alternatives"),
+        }
+    }
+}
+
+fn overlaps(a: HotkeyBinding, b: HotkeyBinding) -> bool {
+    a == b
+        || (a.modifiers == b.modifiers
+            && [a, b].iter().all(|binding| {
+                matches!(
+                    binding.mouse_gesture(),
+                    Some(MouseGesture::MiddleClick | MouseGesture::DoubleMiddleClick)
+                )
+            }))
 }
 
 /// Persisted custom shortcut map stored under `[shortcuts]` in `config.toml`.
@@ -643,8 +670,11 @@ pub struct ShortcutConfig {
     pub global_toggle_cursor: HotkeyBinding,
     pub local_pin: HotkeyBinding,
     pub local_close_pin: HotkeyBinding,
-    pub pin_double_left: PinGesture,
-    pub pin_middle: PinGesture,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_double_left: Option<LegacyPinGesture>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_middle: Option<LegacyPinGesture>,
+    pin_mouse: PinMouseBindings,
     pub local_edit_pin: HotkeyBinding,
     pub local_ocr: HotkeyBinding,
     pub local_passthrough: HotkeyBinding,
@@ -704,8 +734,9 @@ impl Default for ShortcutConfig {
             ),
             local_pin: HotkeyBinding::key_only(ShortcutKey::Char('T')),
             local_close_pin: HotkeyBinding::key_only(ShortcutKey::Char('X')),
-            pin_double_left: PinGesture::Edit,
-            pin_middle: PinGesture::Close,
+            pin_double_left: None,
+            pin_middle: None,
+            pin_mouse: PinMouseBindings::default(),
             local_edit_pin: HotkeyBinding::key_only(ShortcutKey::Char('E')),
             local_ocr: HotkeyBinding::key_only(ShortcutKey::Char('O')),
             local_passthrough: HotkeyBinding::key_only(ShortcutKey::Char('P')),
@@ -720,6 +751,99 @@ impl Default for ShortcutConfig {
 }
 
 impl ShortcutConfig {
+    pub fn pin_gestures(&self, slot: ShortcutSlot) -> &[HotkeyBinding] {
+        self.pin_mouse.for_action(slot)
+    }
+
+    pub fn pin_action_for(&self, binding: HotkeyBinding) -> Option<ShortcutSlot> {
+        ShortcutSlot::PIN_ACTIONS
+            .into_iter()
+            .find(|&slot| self.get(slot) == binding || self.pin_gestures(slot).contains(&binding))
+    }
+
+    pub fn clear_pin_gesture(&mut self, slot: ShortcutSlot, binding: HotkeyBinding) {
+        if slot.is_pin_action() {
+            self.pin_mouse
+                .for_action_mut(slot)
+                .retain(|&b| b != binding);
+        }
+    }
+
+    /// Change just the selected gesture. A failed recording leaves all bindings intact.
+    pub fn set_pin_gesture(
+        &mut self,
+        slot: ShortcutSlot,
+        old: Option<HotkeyBinding>,
+        binding: HotkeyBinding,
+    ) -> Result<(), ShortcutError> {
+        if !slot.is_pin_action() || !binding.key.is_mouse() {
+            return Err(ShortcutError::MouseNotSupported);
+        }
+        for peer in ShortcutSlot::PIN_ACTIONS {
+            for &other in self.pin_gestures(peer) {
+                if peer == slot && (Some(other) == old || other == binding) {
+                    continue;
+                }
+                if overlaps(other, binding) {
+                    return Err(ShortcutError::Conflict { existing: peer });
+                }
+            }
+        }
+        let gestures = self.pin_mouse.for_action_mut(slot);
+        if !gestures.contains(&binding) {
+            if let Some(existing) = gestures.iter_mut().find(|b| Some(**b) == old) {
+                *existing = binding;
+            } else {
+                gestures.push(binding);
+            }
+        }
+        Ok(())
+    }
+
+    fn sanitize_pin_gestures(&mut self) {
+        use LegacyPinGesture::*;
+        if self.pin_double_left.is_some() || self.pin_middle.is_some() {
+            self.pin_mouse.close.clear();
+            self.pin_mouse.edit.clear();
+            let left = self.pin_double_left.take().unwrap_or(Edit);
+            let middle = self.pin_middle.take().unwrap_or(Close);
+            for (action, gesture) in [
+                (left, MouseGesture::DoubleLeftClick),
+                (
+                    middle,
+                    if matches!(middle, DoubleEdit | DoubleClose) {
+                        MouseGesture::DoubleMiddleClick
+                    } else {
+                        MouseGesture::MiddleClick
+                    },
+                ),
+            ] {
+                if gesture == MouseGesture::DoubleLeftClick
+                    && matches!(action, DoubleEdit | DoubleClose)
+                {
+                    continue;
+                }
+                let target = match action {
+                    Edit | DoubleEdit => &mut self.pin_mouse.edit,
+                    Close | DoubleClose => &mut self.pin_mouse.close,
+                    Disabled => continue,
+                };
+                target.push(HotkeyBinding::mouse(ShortcutModifiers::NONE, gesture));
+            }
+        }
+        // Reject hand-written keyboard entries and ambiguous single/double pairs.
+        let mut used = Vec::new();
+        for slot in ShortcutSlot::PIN_ACTIONS {
+            self.pin_mouse.for_action_mut(slot).retain(|&binding| {
+                if !binding.key.is_mouse() || used.iter().any(|&b| overlaps(b, binding)) {
+                    return false;
+                }
+                used.push(binding);
+                true
+            });
+        }
+    }
+
     pub fn get(&self, slot: ShortcutSlot) -> HotkeyBinding {
         match slot {
             ShortcutSlot::GlobalCapture => self.global_capture,
@@ -779,14 +903,13 @@ impl ShortcutConfig {
         let defaults = Self::default();
         let mut reset = Vec::new();
         for slot in ShortcutSlot::ALL {
-            if self.get(slot).key.is_mouse() && !slot.accepts_mouse() {
+            if self.get(slot).key.is_mouse() && !ShortcutSlot::CAPTURE_ACTION_SLOTS.contains(&slot)
+            {
                 self.set_unchecked(slot, defaults.get(slot));
                 reset.push(slot);
             }
         }
-        if !PinGesture::LEFT.contains(&self.pin_double_left) {
-            self.pin_double_left = PinGesture::Disabled;
-        }
+        self.sanitize_pin_gestures();
         // Prefer user bindings from earlier versions over newly added defaults.
         for slot in [
             ShortcutSlot::LocalClosePin,
@@ -822,6 +945,9 @@ impl ShortcutConfig {
         slot: ShortcutSlot,
         binding: HotkeyBinding,
     ) -> Result<(), ShortcutError> {
+        if binding.key.is_mouse() && slot.is_pin_action() {
+            return self.set_pin_gesture(slot, self.pin_gestures(slot).first().copied(), binding);
+        }
         if binding.key.is_mouse() && !slot.accepts_mouse() {
             return Err(ShortcutError::MouseNotSupported);
         }
@@ -845,14 +971,7 @@ impl ShortcutConfig {
             let other = self.get(peer);
             // A single middle click fires immediately. Never let it consume the
             // first half of an assigned double click with the same modifiers.
-            let middle_conflict = other.modifiers == binding.modifiers
-                && [other, binding].iter().all(|b| {
-                    matches!(
-                        b.mouse_gesture(),
-                        Some(MouseGesture::MiddleClick | MouseGesture::DoubleMiddleClick)
-                    )
-                });
-            if peer != slot && (other == binding || middle_conflict) {
+            if peer != slot && overlaps(other, binding) {
                 return Err(ShortcutError::Conflict { existing: peer });
             }
         }
@@ -867,33 +986,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pin_menu_actions_have_distinct_labels_in_each_language() {
-        for locale in crate::i18n::Locale::ALL {
-            for (middle, actions) in [
-                (true, PinGesture::MIDDLE.as_slice()),
-                (false, PinGesture::LEFT.as_slice()),
-            ] {
-                let labels: std::collections::HashSet<_> = actions
-                    .iter()
-                    .map(|action| action.label(middle, locale.strings()))
-                    .collect();
-                assert_eq!(labels.len(), actions.len(), "{locale:?} {labels:?}");
-            }
+    fn legacy_pin_actions_preserve_both_gestures_and_user_key() {
+        let mut cfg: ShortcutConfig = toml::from_str(
+            r#"
+pin_double_left = "edit"
+pin_middle = "double-edit"
+local_edit_pin = "Y"
+"#,
+        )
+        .unwrap();
+        cfg.sanitize();
+        let edit = ShortcutSlot::LocalEditPin;
+        for token in ["Y", "DoubleClickLeft", "DoubleClickMiddle"] {
+            assert_eq!(cfg.pin_action_for(token.parse().unwrap()), Some(edit));
         }
+        assert_eq!(cfg.pin_action_for("MouseMiddle".parse().unwrap()), None);
+        let saved = toml::to_string(&cfg).unwrap();
+        assert!(!saved.contains("pin_middle"));
+        assert_eq!(toml::from_str::<ShortcutConfig>(&saved).unwrap(), cfg);
+        let mut disabled: ShortcutConfig =
+            toml::from_str("pin_middle = 'disabled'\npin_double_left = 'disabled'").unwrap();
+        disabled.sanitize();
+        assert!(
+            ShortcutSlot::PIN_ACTIONS
+                .iter()
+                .all(|&s| disabled.pin_gestures(s).is_empty())
+        );
+    }
+
+    #[test]
+    fn pin_mouse_recording_is_atomic_and_preserves_keyboard() {
+        use ShortcutSlot::*;
+        let mut cfg = ShortcutConfig::default();
+        let initial = cfg.clone();
+        let double = "DoubleClickMiddle".parse().unwrap();
+        assert_eq!(
+            cfg.try_set(LocalEditPin, double),
+            Err(ShortcutError::Conflict {
+                existing: LocalClosePin
+            })
+        );
+        assert_eq!(cfg, initial);
+        cfg.clear_pin_gesture(LocalClosePin, "MouseMiddle".parse().unwrap());
+        cfg.try_set(LocalEditPin, double).unwrap();
+        assert_eq!(cfg.pin_action_for(double), Some(LocalEditPin));
+        assert_eq!(cfg.pin_action_for("MouseMiddle".parse().unwrap()), None);
+        assert_eq!(cfg.pin_action_for("E".parse().unwrap()), Some(LocalEditPin));
+        assert_eq!(
+            cfg.pin_action_for("X".parse().unwrap()),
+            Some(LocalClosePin)
+        );
+        let alt = "Alt+MouseMiddle".parse().unwrap();
+        cfg.try_set(LocalPassthrough, alt).unwrap();
+        assert_eq!(cfg.pin_action_for(alt), Some(LocalPassthrough));
+        assert!(cfg.try_set(LocalClosePin, alt).is_err());
+        assert!(
+            cfg.try_set(LocalClosePin, "MouseMiddle".parse().unwrap())
+                .is_err()
+        );
     }
 
     #[test]
     fn pin_and_capture_gestures_are_independent() {
         let mut cfg = ShortcutConfig::default();
-        assert_eq!(cfg.pin_middle.on_press(false), Some(PinGesture::Close));
-        cfg.pin_middle = PinGesture::DoubleEdit;
-        assert_eq!(cfg.pin_middle.on_press(false), None);
-        assert_eq!(cfg.pin_middle.on_press(true), Some(PinGesture::Edit));
-        assert_eq!(
-            PinGesture::DoubleClose.on_press(true),
-            Some(PinGesture::Close)
-        );
-        assert_eq!(PinGesture::Disabled.on_press(true), None);
         let double = "DoubleClickMiddle".parse().unwrap();
         cfg.try_set(ShortcutSlot::CaptureEdit, double).unwrap();
         assert_eq!(
@@ -1035,10 +1190,10 @@ global_ocr = "Alt+Shift+X""#,
     }
 
     #[test]
-    fn mouse_gestures_only_bind_to_capture_actions() {
+    fn mouse_gestures_only_bind_to_capture_and_pin_actions() {
         let mut cfg = ShortcutConfig::default();
         let dbl_left: HotkeyBinding = "DoubleClickLeft".parse().unwrap();
-        let middle: HotkeyBinding = "MouseMiddle".parse().unwrap();
+        let middle: HotkeyBinding = "Alt+MouseMiddle".parse().unwrap();
 
         for slot in ShortcutSlot::ALL {
             let expected_ok = slot.accepts_mouse();

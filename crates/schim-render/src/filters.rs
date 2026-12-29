@@ -254,6 +254,28 @@ impl FilterPipelineCache {
         }
     }
 
+    /// A settings alert holds one blurred background while it animates. This
+    /// does not allocate a document, annotation, vello override or cache entry.
+    pub fn blur_backdrop(
+        &self,
+        scene: &vello::Scene,
+        width: u32,
+        height: u32,
+        scale: f32,
+    ) -> Result<BaseLayer, RenderError> {
+        let source = self.gpu.scene_layer(scene, width, height, scale)?;
+        let area = WorkArea {
+            x: 0,
+            y: 0,
+            right: source.width(),
+            bottom: source.height(),
+        };
+        Ok(BaseLayer::from_texture(
+            self.run_kawase_blur_pass(&source, 3., area),
+            scale,
+        ))
+    }
+
     /// Drops every cached pass and unregisters every vello image override.
     /// Run before releasing the GPU context so no texture outlives it in this cache.
     pub fn clear(&mut self) {

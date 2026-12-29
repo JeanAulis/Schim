@@ -9,7 +9,9 @@ use crate::{
     ClipboardProvider, MediaRecorder, OcrProvider, PalError, RegionCapturer, ScreenCapturer,
 };
 
+pub use crate::credentials;
 pub use crate::network;
+pub use crate::network::{download_file_with_progress, fetch_text_url};
 
 /// Failure modes of the macOS system offline translation bridge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,11 +35,11 @@ mod imp {
         MacVisionOcr as PlatformOcr, NativeImeSession as PlatformImeSession, RecordingFrame,
         choose_directory_dialog, choose_save_file_dialog, configure_capture_overlay_window,
         configure_recording_done_hud, current_app_bundle_path, current_bundle_short_version,
-        download_file_with_progress, fetch_text_url, focus_regular_window,
-        has_screen_capture_permission, install_dmg_into_app_bundle, install_optional_component,
-        is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
-        open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
-        schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
+        focus_regular_window, has_screen_capture_permission, install_dmg_into_app_bundle,
+        install_optional_component, is_update_target_writable, open_file_in_default_app,
+        open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
+        probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
+        show_warning_alert,
     };
 }
 
@@ -62,9 +64,8 @@ mod imp {
     };
     #[cfg(not(windows))]
     pub use crate::stubs::{
-        current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-        fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable,
-        schedule_relaunch_app,
+        current_app_bundle_path, current_bundle_short_version, install_dmg_into_app_bundle,
+        is_update_target_writable, schedule_relaunch_app,
     };
     #[cfg(windows)]
     pub use crate::windows::dialogs::{
@@ -73,8 +74,7 @@ mod imp {
     };
     #[cfg(windows)]
     pub use crate::windows::update::{
-        current_app_bundle_path, download_file_with_progress, fetch_text_url,
-        is_update_target_writable, schedule_relaunch_app,
+        current_app_bundle_path, is_update_target_writable, schedule_relaunch_app,
     };
     #[cfg(windows)]
     pub use crate::windows::{
@@ -92,13 +92,28 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use crate::macos::window::{FreezeLayer, pointer_display, show_capture_input_window};
+pub use crate::macos::hotkey::CaptureStartupKeys;
+#[cfg(target_os = "macos")]
+pub use crate::macos::window::reduce_motion;
+#[cfg(windows)]
+pub use crate::windows::reduce_motion;
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn reduce_motion() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::macos::window::{
+    CaptureFocus, FreezeLayer, pointer_location, show_capture_input_window,
+};
 
 #[cfg(windows)]
-pub use crate::windows::{FreezeLayer, pointer_display};
+pub use crate::windows::{FreezeLayer, pointer_location};
 
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn pointer_display(_: &schim_core::MonitorTopology) -> Option<DisplayId> {
+pub fn pointer_location(
+    _: &schim_core::MonitorTopology,
+) -> Option<(DisplayId, schim_core::PointF)> {
     None
 }
 
@@ -132,11 +147,11 @@ pub use imp::{
     PlatformRecorder, PlatformRegionCapturer, PlatformScrollFrameOverlay, PlatformStatusBar,
     PlatformStatusToast, RecordingFrame, choose_directory_dialog, choose_save_file_dialog,
     configure_capture_overlay_window, configure_recording_done_hud, current_app_bundle_path,
-    current_bundle_short_version, download_file_with_progress, fetch_text_url,
-    focus_regular_window, has_screen_capture_permission, install_optional_component,
-    is_update_target_writable, open_file_in_default_app, open_screen_recording_settings,
-    open_url_in_browser, place_and_configure_pin_window, probe_optional_component,
-    schedule_relaunch_app, show_optional_component_prompt, show_warning_alert,
+    current_bundle_short_version, focus_regular_window, has_screen_capture_permission,
+    install_optional_component, is_update_target_writable, open_file_in_default_app,
+    open_screen_recording_settings, open_url_in_browser, place_and_configure_pin_window,
+    probe_optional_component, schedule_relaunch_app, show_optional_component_prompt,
+    show_warning_alert,
 };
 
 /// The user's preferred UI languages, most preferred first, as BCP 47 or POSIX
@@ -233,57 +248,6 @@ pub fn translate_local(
         let _ = (rows, target, cancel);
         Err(LocalTranslationError::Unavailable)
     }
-}
-
-pub(crate) fn translation_curl_for(
-    policy: &schim_core::network::NetworkProxy,
-    bypass_loopback: bool,
-) -> Result<std::process::Command, PalError> {
-    #[cfg(windows)]
-    let mut cmd = {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new(
-            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
-                .join("System32")
-                .join("curl.exe"),
-        );
-        cmd.creation_flags(0x08000000);
-        cmd
-    };
-    #[cfg(not(windows))]
-    let mut cmd = std::process::Command::new("/usr/bin/curl");
-    crate::network::configure_curl(&mut cmd, policy)?;
-    if bypass_loopback && policy.mode != schim_core::network::ProxyMode::Direct {
-        cmd.args(["--noproxy", "localhost,127.0.0.1,::1"]);
-    }
-    Ok(cmd)
-}
-
-/// Launch a translation request with a single policy snapshot.
-pub fn translation_curl(
-    bypass_loopback: bool,
-    data: &str,
-) -> Result<std::process::Child, PalError> {
-    use std::process::Stdio;
-    let mut policy = crate::network::proxy();
-    if bypass_loopback {
-        policy.mode = schim_core::network::ProxyMode::Direct;
-    }
-    let mut cmd = translation_curl_for(&policy, bypass_loopback)?;
-    cmd.args([
-        "-gs",
-        "--max-time",
-        "35",
-        "--max-filesize",
-        "4194304",
-        "-H",
-        "Content-Type: application/json",
-        "-w",
-        "%{http_code}",
-    ])
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
-    crate::network::spawn_curl(&mut cmd, &policy, None, data)
 }
 
 /// Asks Windows to show its OCR language-pack guidance; other targets have no such prompt.
@@ -554,43 +518,5 @@ mod platform_isolation_tests {
             translate_local(&rows, "en", &std::sync::atomic::AtomicBool::new(false)),
             Err(LocalTranslationError::Unavailable)
         );
-    }
-
-    #[test]
-    fn translation_curl_keeps_q_first_and_loopback_exemption() {
-        use schim_core::network::{NetworkProxy, ProxyMode};
-        fn curl_args(cmd: &std::process::Command) -> Vec<String> {
-            cmd.get_args()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect()
-        }
-        fn has_bypass(args: &[String]) -> bool {
-            args.windows(2)
-                .any(|pair| pair[0] == "--noproxy" && pair[1].as_str() == "localhost,127.0.0.1,::1")
-        }
-
-        let system = NetworkProxy::default();
-        let args = curl_args(&translation_curl_for(&system, false).unwrap());
-        assert_eq!(args[0].as_str(), "-q");
-        assert!(!args.iter().any(|a| a.as_str() == "--noproxy"));
-        let args = curl_args(&translation_curl_for(&system, true).unwrap());
-        assert_eq!(args[0].as_str(), "-q");
-        assert!(has_bypass(&args));
-
-        let custom = NetworkProxy::custom("http://127.0.0.1:8080").unwrap();
-        let args = curl_args(&translation_curl_for(&custom, false).unwrap());
-        assert_eq!(args[0].as_str(), "-q");
-        assert!(!has_bypass(&args));
-        assert!(!args.iter().any(|a| a.as_str() == "localhost,127.0.0.1,::1"));
-        let args = curl_args(&translation_curl_for(&custom, true).unwrap());
-        assert_eq!(args[0].as_str(), "-q");
-        assert!(has_bypass(&args));
-
-        let mut direct = NetworkProxy::custom("http://127.0.0.1:8080").unwrap();
-        direct.mode = ProxyMode::Direct;
-        let args = curl_args(&translation_curl_for(&direct, true).unwrap());
-        assert_eq!(args[0].as_str(), "-q");
-        assert_eq!(args.join(" ").as_str(), "-q --noproxy *");
-        assert!(!has_bypass(&args));
     }
 }
