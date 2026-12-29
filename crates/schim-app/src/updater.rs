@@ -25,7 +25,9 @@ use schim_pal::PalError;
 use schim_pal::paths::post_update_record_path;
 use schim_pal::platform::{
     current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-    fetch_text_url, is_update_target_writable, schedule_relaunch_app as pal_schedule_relaunch_app,
+    fetch_text_url, is_update_target_writable,
+    network::{self, Purpose},
+    schedule_relaunch_app as pal_schedule_relaunch_app,
 };
 
 /// Message sent from background update threads back to `SchimApp`.
@@ -107,13 +109,24 @@ fn save_post_update_record_to(path: &Path, record: &PostUpdateRecord) -> Result<
     fs::write(path, serialized).map_err(|e| format!("failed to write update record: {e}"))
 }
 
+fn parse_release_response(
+    body: &str,
+    kind: Purpose,
+    locale: Locale,
+) -> Result<Vec<schim_core::ReleaseInfo>, String> {
+    parse_github_releases_json(body).map_err(|_| {
+        tracing::warn!(?kind, stage = "parse", "invalid release response");
+        locale.strings().update_err_response.into()
+    })
+}
+
 fn fetch_notes(
     previous: &AppVersion,
     updated: &AppVersion,
     locale: Locale,
     fetch: impl FnOnce() -> Result<String, String>,
 ) -> Result<Vec<VersionReleaseNote>, String> {
-    let releases = parse_github_releases_json(&fetch()?).map_err(|err| err.to_string())?;
+    let releases = parse_release_response(&fetch()?, Purpose::Notes, locale)?;
     Ok(collect_release_notes(&releases, previous, updated, locale))
 }
 
@@ -138,7 +151,7 @@ where
                 .unwrap_or_else(|| GITHUB_RELEASES_API_URL.to_string());
             let user_agent = format!("Schim/{}", current_runtime_version());
             let result = fetch_notes(&previous, &updated, locale, || {
-                fetch_secure_text(&api_url, &user_agent, 25)
+                fetch_secure_text(Purpose::Notes, &api_url, &user_agent, 25)
             });
             on_event(UpdateEvent::ReleaseNotes { request_id, result });
         })
@@ -229,7 +242,7 @@ where
             );
 
             let user_agent = format!("Schim/{current}");
-            let body = match fetch_secure_text(&api_url, &user_agent, 25) {
+            let body = match fetch_secure_text(Purpose::Update, &api_url, &user_agent, 25) {
                 Ok(text) => text,
                 Err(err) => {
                     tracing::warn!(error = %err, silent, "update check request failed");
@@ -241,14 +254,10 @@ where
                 }
             };
 
-            let releases = match parse_github_releases_json(&body) {
+            let releases = match parse_release_response(&body, Purpose::Update, i18n::locale()) {
                 Ok(list) => list,
-                Err(err) => {
-                    tracing::warn!(error = %err, silent, "failed to parse releases JSON");
-                    on_event(UpdateEvent::CheckFailed {
-                        silent,
-                        message: err.to_string(),
-                    });
+                Err(message) => {
+                    on_event(UpdateEvent::CheckFailed { silent, message });
                     return;
                 }
             };
@@ -386,6 +395,7 @@ where
         total_bytes: update.dmg_size,
     });
     let completed = download_file_with_progress(
+        Purpose::Package,
         dmg_url,
         &tmp_dmg,
         &user_agent,
@@ -459,7 +469,7 @@ fn resolve_expected_sha256(
 ) -> Result<String, String> {
     if let Some(sums_url) = &update.sha256sums_url {
         validate_download_url(sums_url)?;
-        match fetch_secure_text(sums_url, user_agent, 25) {
+        match fetch_secure_text(Purpose::Checksum, sums_url, user_agent, 25) {
             Ok(text) => {
                 if let Some(hash) = parse_sha256sums(&text, dmg_name) {
                     return Ok(hash);
@@ -480,22 +490,22 @@ fn resolve_expected_sha256(
     Err(i18n::t().update_err_no_checksum.to_string())
 }
 
-fn fetch_secure_text(url: &str, user_agent: &str, max_secs: u32) -> Result<String, String> {
+fn fetch_secure_text(
+    kind: Purpose,
+    url: &str,
+    user_agent: &str,
+    max_secs: u32,
+) -> Result<String, String> {
     validate_download_url(url)?;
-    fetch_text_url(url, user_agent, max_secs).map_err(pal_err_message)
+    fetch_text_url(kind, url, user_agent, max_secs).map_err(pal_err_message)
 }
 
 fn validate_download_url(url: &str) -> Result<(), String> {
-    if url.starts_with("https://") {
+    // Allow only an exact loopback authority for the local test override.
+    if network::secure_url(url, std::env::var_os("SCHIM_UPDATE_API_URL").is_some()) {
         return Ok(());
     }
-    // Allow local loopback override only when `SCHIM_UPDATE_API_URL` is explicitly set for testing.
-    if std::env::var_os("SCHIM_UPDATE_API_URL").is_some()
-        && (url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost"))
-    {
-        return Ok(());
-    }
-    Err(format!("refusing insecure download URL: {url}"))
+    Err("refusing insecure download URL".into())
 }
 
 fn pal_err_message(err: PalError) -> String {
@@ -835,6 +845,25 @@ mod tests {
     fn rejects_plain_http_download_urls_by_default() {
         assert!(validate_download_url("https://github.com/JeanAulis/Schim/releases").is_ok());
         assert!(validate_download_url("http://example.com/Schim.dmg").is_err());
+    }
+
+    #[test]
+    fn untrusted_release_errors_never_reach_the_ui_or_diagnostic_message() {
+        for body in [
+            r#"{"message":"reflected-body-sentinel"}"#,
+            r#"["reflected-body-sentinel"#,
+        ] {
+            let error = parse_github_releases_json(body).unwrap_err();
+            assert!(!format!("{error:?}").contains("reflected-body-sentinel"));
+            for kind in [Purpose::Update, Purpose::Notes] {
+                for locale in Locale::ALL {
+                    assert_eq!(
+                        parse_release_response(body, kind, locale).unwrap_err(),
+                        locale.strings().update_err_response
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -62,9 +62,15 @@ pub fn install_optional_component(
     }
     install(&destination(rel)?, sha, cancel, |stage| {
         // The downloader enforces nonzero totals. Component sizes are estimates.
-        crate::platform::download_file_with_progress(url, stage, agent, 0, cancel, &|bytes, _| {
-            progress(bytes, size)
-        })
+        crate::platform::download_file_with_progress(
+            crate::network::Purpose::Component,
+            url,
+            stage,
+            agent,
+            0,
+            cancel,
+            &|bytes, _| progress(bytes, size),
+        )
     })
 }
 

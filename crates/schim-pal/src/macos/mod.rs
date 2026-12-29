@@ -9,6 +9,7 @@ pub mod ocr;
 pub mod permissions;
 pub mod recorder;
 pub mod translation;
+pub(crate) mod transport;
 pub mod tray;
 pub mod updater;
 pub mod window;
@@ -30,8 +31,8 @@ pub use permissions::{
 pub use recorder::MacMediaRecorder;
 pub use tray::{MacStatusBar, preferred_languages};
 pub use updater::{
-    current_app_bundle_path, current_bundle_short_version, download_file_with_progress,
-    fetch_text_url, install_dmg_into_app_bundle, is_update_target_writable, schedule_relaunch_app,
+    current_app_bundle_path, current_bundle_short_version, install_dmg_into_app_bundle,
+    is_update_target_writable, schedule_relaunch_app,
 };
 pub use window::{
     MacScrollFrameOverlay, MacStatusToast, RecordingFrame, appkit_view_and_window,

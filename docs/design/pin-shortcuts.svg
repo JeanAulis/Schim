@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 930" width="1000" height="930" role="img" aria-labelledby="title desc">
+  <title id="title">贴图快捷键 · 按动作录入，按窗口响应</title>
+  <desc id="desc">选择动作，按键或点击鼠标。取消和冲突均不改配置。示例中，先解除中键单击关闭，双击中键才进入编辑，键盘 E 仍可用。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#536b88"/></marker>
+    <style>
+      text{font:16px "PingFang SC","Microsoft YaHei",sans-serif;fill:#1e354e;text-anchor:middle}
+      .title{font-size:25px;font-weight:600;text-anchor:start}
+      .sub{text-anchor:start;fill:#526980}
+      .node{fill:#edf3ff;stroke:#adc8f5}
+      .good{fill:#dff7ef;stroke:#82d2b0}
+      .warn{fill:#fff2df;stroke:#efc78b}
+      .path{fill:none;stroke:#536b88;stroke-width:1.7;marker-end:url(#arrow)}
+      .hint{font-size:14px;fill:#526980}
+      .lane{stroke:#acc0d6;stroke-width:1.5;stroke-dasharray:5 5}
+    </style>
+  </defs>
+  <rect width="1000" height="930" rx="24" fill="#f2f6fa"/>
+  <rect x="20" y="20" width="960" height="375" rx="18" fill="#fff"/>
+  <text class="title" x="50" y="66">01　设置快捷键</text>
+  <text class="sub" x="50" y="99">设置 → 快捷键 → 贴图　　同一行可保留键盘和鼠标绑定。</text>
+  <rect class="node" x="50" y="191" width="142" height="64" rx="12"/>
+  <text x="121" y="229">选「编辑贴图」</text>
+  <path class="path" d="M192 223H240"/>
+  <rect class="node" x="242" y="191" width="170" height="64" rx="12"/>
+  <text x="327" y="218">录入按键或手势</text>
+  <text class="hint" x="327" y="240">中键等待双击判定</text>
+  <path class="path" d="M412 223H480"/>
+  <path class="node" d="M481 223L575 161 669 223 575 285Z"/>
+  <text x="575" y="229">有冲突吗？</text>
+  <path class="path" d="M669 223H744"/>
+  <text class="hint" x="706" y="210">无</text>
+  <rect class="good" x="746" y="191" width="200" height="64" rx="12"/>
+  <text x="846" y="218">保存并同步</text>
+  <text class="hint" x="846" y="240">所有已打开的普通贴图</text>
+  <path class="path" d="M575 285V334H744"/>
+  <text class="hint" x="647" y="321">有，保留原值</text>
+  <rect class="warn" x="746" y="304" width="200" height="60" rx="12"/>
+  <text x="846" y="330">提示占用动作</text>
+  <text class="hint" x="846" y="351">解除冲突后重新录入</text>
+  <path class="path" d="M327 255V305"/>
+  <text class="hint" x="393" y="285">Esc 或失焦</text>
+  <rect x="242" y="307" width="170" height="56" rx="12" fill="#edf1f5"/>
+  <text x="327" y="341">取消，保留原值</text>
+  <rect x="20" y="413" width="960" height="497" rx="18" fill="#fff"/>
+  <text class="title" x="50" y="460">02　双击中键编辑贴图</text>
+  <text class="sub" x="50" y="494">先移除「关闭当前贴图」的中键单击，再为「编辑贴图」录入中键双击。E 仍可用。</text>
+  <g class="node">
+    <rect x="55" y="520" width="150" height="44" rx="10"/><rect x="295" y="520" width="150" height="44" rx="10"/>
+    <rect x="535" y="520" width="150" height="44" rx="10"/><rect x="775" y="520" width="150" height="44" rx="10"/>
+  </g>
+  <text x="130" y="548">用户</text><text x="370" y="548">当前贴图</text><text x="610" y="548">手势识别</text><text x="850" y="548">快捷键配置</text>
+  <rect x="53" y="690" width="890" height="141" rx="12" fill="#ecfaf5"/>
+  <path class="lane" d="M130 564V831M370 564V831M610 564V831M850 564V831"/>
+  <path class="path" d="M130 608H370"/><text x="250" y="598">第一次按下</text>
+  <path class="path" d="M370 628H610"/><text x="490" y="618">记录时间和位置</text>
+  <path class="path" d="M370 669H850"/><text x="610" y="659">单击无绑定，贴图保持打开</text>
+  <path class="path" d="M130 728H370"/><text x="250" y="718">第二次按下</text>
+  <path class="path" d="M370 750H610"/><text x="490" y="740">时间、距离、修饰键匹配</text>
+  <path class="path" d="M610 769H850"/><text x="730" y="759">查找双击绑定</text>
+  <path class="path" d="M850 811H370"/><text x="610" y="801">当前贴图切换一次编辑状态</text>
+  <text class="sub" x="55" y="871">超时、拖动、失焦或绑定变更时，丢弃之前的首击。其他贴图不执行动作。</text>
+</svg>

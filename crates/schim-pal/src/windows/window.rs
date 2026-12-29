@@ -26,6 +26,15 @@ use windows_sys::{
 use super::capture::monitors;
 use crate::PalError;
 
+pub fn reduce_motion() -> bool {
+    let mut animate = 1_i32;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes exactly one BOOL and retains no pointer.
+    let ok = unsafe {
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0)
+    };
+    ok != 0 && animate == 0
+}
+
 fn error(api: &str) -> PalError {
     PalError::WindowFailed(format!("{api}: {}", io::Error::last_os_error()))
 }

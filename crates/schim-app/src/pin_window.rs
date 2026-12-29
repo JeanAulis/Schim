@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use schim_core::shortcut::PinGesture;
 use schim_core::{
     AnnotationNode, AutoSaveCaptureKind, ColorRgba, ControlHandleKind, FilterMode, LogicalRect,
     MonitorInfo, NodeId, PointF, RectF, RgbaFrame, SchimDocument, ScreenshotExportOptions,
     ShortcutConfig, TextStyle, ToolKind, ToolStrokeWidths, WheelStepAccumulator,
 };
 use schim_core::{ClickButton, ClickTracker, DOUBLE_CLICK_SLOP};
+use schim_core::{HotkeyBinding, MouseGesture, ShortcutSlot};
 use schim_pal::platform::{default_clipboard, place_and_configure_pin_window};
 use schim_render::{
     BaseDraw, BaseLayer, FilterPipelineCache, GpuContext, PIN_TOOLBAR_MIN_WIDTH, PinActionKind,
@@ -31,7 +31,7 @@ use crate::editor_helpers::{
 };
 use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest};
-use crate::settings_window::key_event_to_binding;
+use crate::settings_window::{key_event_to_binding, shortcut_modifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEventOutcome {
@@ -234,7 +234,10 @@ impl PinWindow {
         self.save_dir = save_dir;
         self.screenshot_export = screenshot_export;
         self.auto_save_enabled = auto_save_enabled;
-        self.shortcuts = shortcuts;
+        if self.shortcuts != shortcuts {
+            self.clicks.reset();
+            self.shortcuts = shortcuts;
+        }
     }
 
     pub fn take_auto_save_job(&mut self) -> Option<AutoSaveJob> {
@@ -330,11 +333,20 @@ impl PinWindow {
     }
 
     pub fn set_modifiers(&mut self, mods: ModifiersState) {
-        self.modifiers = mods;
+        if self.modifiers != mods {
+            self.clicks.reset();
+            self.modifiers = mods;
+        }
+    }
+
+    pub fn focus_lost(&mut self) {
+        self.clicks.reset();
+        self.modifiers = ModifiersState::empty();
     }
 
     pub fn set_hovered(&mut self, hovered: bool) -> PinEventOutcome {
         if !hovered {
+            self.clicks.reset();
             self.tooltip.set_hovered(None, Instant::now());
         }
         if self.is_hovered != hovered {
@@ -514,11 +526,34 @@ impl PinWindow {
         if state == ElementState::Released {
             self.clicks.release(self.cursor_view);
         }
-        if button == MouseButton::Middle && state == ElementState::Pressed {
-            let double = self
-                .clicks
-                .press(ClickButton::Middle, Instant::now(), self.cursor_view);
-            return self.apply_pin_gesture(self.shortcuts.pin_middle.on_press(double));
+        if state == ElementState::Pressed
+            && matches!(button, MouseButton::Middle | MouseButton::Right)
+        {
+            let pt = self.cursor_view;
+            if self.ime_edit.is_some()
+                || self.ocr_mode
+                || !matches!(self.drag_mode, PinDragMode::None)
+                || (self.is_editing && self.layout.toolbar.contains(pt))
+                || (!self.is_editing && self.layout.hit_test_action(pt).is_some())
+            {
+                self.clicks.reset();
+                return PinEventOutcome::None;
+            }
+            let click = if button == MouseButton::Middle {
+                ClickButton::Middle
+            } else {
+                ClickButton::Right
+            };
+            let double = self.clicks.press(click, Instant::now(), pt);
+            let gesture = match (click, double) {
+                (ClickButton::Middle, false) => MouseGesture::MiddleClick,
+                (ClickButton::Middle, true) => MouseGesture::DoubleMiddleClick,
+                (ClickButton::Right, true) => MouseGesture::DoubleRightClick,
+                _ => return PinEventOutcome::None,
+            };
+            if let Some(action) = self.pin_gesture(gesture) {
+                return self.apply_pin_action(action);
+            }
         }
         if button != MouseButton::Left {
             return PinEventOutcome::None;
@@ -538,6 +573,7 @@ impl PinWindow {
 
                 // 1. Live-Text OCR selection takes priority when enabled
                 if self.ocr_mode {
+                    self.clicks.reset();
                     if self.is_editing
                         && let Some(btn) = self.layout.toolbar.hit_test(pt_view)
                     {
@@ -551,6 +587,7 @@ impl PinWindow {
                 // 2. Viewing mode interactions
                 if !self.is_editing {
                     if let Some(act) = self.layout.hit_test_action(pt_view) {
+                        self.clicks.reset();
                         return match act {
                             PinActionKind::EditToggle => {
                                 self.enter_editing_mode();
@@ -571,9 +608,10 @@ impl PinWindow {
                             PinActionKind::Close => PinEventOutcome::CloseSelf,
                         };
                     }
-                    if is_double_click && self.shortcuts.pin_double_left != PinGesture::Disabled {
-                        return self
-                            .apply_pin_gesture(self.shortcuts.pin_double_left.on_press(true));
+                    if is_double_click
+                        && let Some(action) = self.pin_gesture(MouseGesture::DoubleLeftClick)
+                    {
+                        return self.apply_pin_action(action);
                     }
                     let _ = self.window.drag_window();
                     return PinEventOutcome::None;
@@ -581,9 +619,11 @@ impl PinWindow {
 
                 // 3. Editing mode toolbar hit-test
                 if let Some(btn) = self.layout.toolbar.hit_test(pt_view) {
+                    self.clicks.reset();
                     return self.handle_toolbar_button(btn, gpu, filters, text_engine);
                 }
                 if self.layout.toolbar.contains(pt_view) {
+                    self.clicks.reset();
                     return PinEventOutcome::None;
                 }
 
@@ -739,23 +779,13 @@ impl PinWindow {
         }
 
         let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers);
-        if pressed_binding == Some(self.shortcuts.local_close_pin) {
-            return PinEventOutcome::CloseSelf;
-        }
-        if pressed_binding == Some(self.shortcuts.local_edit_pin) {
-            if self.is_editing {
-                self.exit_editing_mode();
-            } else {
-                self.enter_editing_mode();
-            }
-            return PinEventOutcome::Redraw;
+        if let Some(action) =
+            pressed_binding.and_then(|binding| self.shortcuts.pin_action_for(binding))
+        {
+            return self.apply_pin_action(action);
         }
         if pressed_binding == Some(self.shortcuts.local_ocr) {
             self.toggle_ocr_mode();
-            return PinEventOutcome::Redraw;
-        }
-        if pressed_binding == Some(self.shortcuts.local_passthrough) {
-            self.set_mouse_passthrough(!self.mouse_passthrough);
             return PinEventOutcome::Redraw;
         }
 
@@ -912,10 +942,22 @@ impl PinWindow {
         }
     }
 
-    fn apply_pin_gesture(&mut self, action: Option<PinGesture>) -> PinEventOutcome {
+    fn pin_gesture(&self, gesture: MouseGesture) -> Option<ShortcutSlot> {
+        self.shortcuts.pin_action_for(HotkeyBinding::mouse(
+            shortcut_modifiers(self.modifiers),
+            gesture,
+        ))
+    }
+
+    fn apply_pin_action(&mut self, action: ShortcutSlot) -> PinEventOutcome {
+        self.clicks.reset();
         match action {
-            Some(PinGesture::Close) => PinEventOutcome::CloseSelf,
-            Some(PinGesture::Edit) => {
+            ShortcutSlot::LocalClosePin => PinEventOutcome::CloseSelf,
+            ShortcutSlot::LocalPassthrough => {
+                self.set_mouse_passthrough(!self.mouse_passthrough);
+                PinEventOutcome::Redraw
+            }
+            ShortcutSlot::LocalEditPin => {
                 if self.is_editing {
                     self.exit_editing_mode();
                 } else {

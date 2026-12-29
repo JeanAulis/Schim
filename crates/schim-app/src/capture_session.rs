@@ -1,6 +1,8 @@
 //! Capture overlay state machine: window snapping, 11x11 loupe, vector editing,
 //! Live-Text OCR selection, Pin handoff, and Screen Recording launch.
 
+mod window_snap;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -73,6 +75,19 @@ pub enum SessionAction {
     SaveAsFailed(String),
 }
 
+#[cfg(target_os = "macos")]
+impl SessionAction {
+    /// A scheduled recording leaves time for the user to work in the source
+    /// app. The other handoffs immediately create a new Schim window.
+    pub(crate) fn transfers_focus(&self, record_delay: u8) -> bool {
+        match self {
+            Self::PinDocument { .. } | Self::BeginScrollCapture { .. } => true,
+            Self::BeginRecording { .. } => record_delay == 0,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum DragMode {
     None,
@@ -124,11 +139,12 @@ pub struct CaptureSession {
     base_frame: Arc<RgbaFrame>,
     /// The same screenshot on the GPU, composited under the vello overlay every frame.
     base_layer: BaseLayer,
+    capture_id: u64,
     windows_local: Vec<WindowRectInfo>,
 
     selection_rect: Option<RectF>,
     selection_confirmed: bool,
-    hovered_window: Option<WindowRectInfo>,
+    hovered_window: Option<usize>,
 
     active_tool: ToolKind,
     filter_mode: FilterMode,
@@ -182,6 +198,7 @@ impl CaptureSession {
         window: Arc<Window>,
         frame: Arc<RgbaFrame>,
         all_windows: &[WindowRectInfo],
+        initial_cursor: Option<PointF>,
         default_color: ColorRgba,
         stroke_width: f32,
         color_format: ColorFormat,
@@ -204,26 +221,18 @@ impl CaptureSession {
         let base_layer = BaseLayer::from_frame(gpu, &frame);
         let uploaded = trace.elapsed_us();
 
-        let ox = monitor.logical_rect.x;
-        let oy = monitor.logical_rect.y;
-        let windows_local = all_windows
-            .iter()
-            .filter_map(|w| {
-                let clipped = w.logical_rect.intersect(&monitor.logical_rect)?;
-                if clipped.width < 12.0 || clipped.height < 12.0 {
-                    return None;
-                }
-                let mut local = w.clone();
-                local.logical_rect = LogicalRect::new(
-                    clipped.x - ox,
-                    clipped.y - oy,
-                    clipped.width,
-                    clipped.height,
-                );
-                Some(local)
-            })
-            .collect();
+        let windows_local = window_snap::clip(all_windows, monitor.logical_rect);
+        let hovered_window = initial_cursor.and_then(|pt| window_snap::hit(&windows_local, pt));
 
+        if initial_cursor.is_some() {
+            tracing::debug!(
+                capture = trace.id,
+                display = monitor.id.0,
+                candidates = windows_local.len(),
+                hit = hovered_window.is_some(),
+                "initial window preview"
+            );
+        }
         let mut session = Self {
             monitor,
             window,
@@ -233,10 +242,11 @@ impl CaptureSession {
             doc,
             base_frame: frame,
             base_layer,
+            capture_id: trace.id,
             windows_local,
             selection_rect: None,
             selection_confirmed: false,
-            hovered_window: None,
+            hovered_window,
             active_tool: ToolKind::Select,
             filter_mode: FilterMode::default(),
             active_color: default_color,
@@ -245,7 +255,7 @@ impl CaptureSession {
             stroke_hud_until: None,
             color_format,
             ocr_accurate,
-            cursor_logical: PointF::new(0.0, 0.0),
+            cursor_logical: initial_cursor.unwrap_or_default(),
             toolbar_layout: ToolbarLayout::default(),
             drag_mode: DragMode::None,
             ime_edit: None,
@@ -355,7 +365,7 @@ impl CaptureSession {
             filters: &resolved_filters,
             selection_rect: self.selection_rect,
             selection_confirmed: self.selection_confirmed && !self.quick_ocr_busy(),
-            hovered_window: self.hovered_window.as_ref(),
+            hovered_window: self.hovered_window.map(|i| &self.windows_local[i]),
             active_tool: self.active_tool,
             filter_mode: self.filter_mode,
             active_color: self.active_color,
@@ -481,8 +491,46 @@ impl CaptureSession {
         self.base_layer.id()
     }
 
+    /// Resolve before dispatch so redraw, OCR and recording use the same display.
+    pub fn enter_target(
+        sessions: &std::collections::HashMap<winit::window::WindowId, Self>,
+        focused: winit::window::WindowId,
+    ) -> winit::window::WindowId {
+        use window_snap::Focus;
+        if sessions
+            .get(&focused)
+            .is_some_and(|s| !s.modifiers.is_empty())
+        {
+            return focused;
+        }
+        window_snap::enter_target(
+            focused,
+            sessions.iter().map(|(&id, s)| {
+                let state = if s.selection_confirmed || !matches!(s.drag_mode, DragMode::None) {
+                    Focus::Editing
+                } else if s.hovered_window.is_some() {
+                    Focus::Preview
+                } else {
+                    Focus::Empty
+                };
+                (id, state)
+            }),
+        )
+    }
+
     pub fn set_modifiers(&mut self, mods: ModifiersState) {
         self.modifiers = mods;
+    }
+
+    pub fn on_cursor_left(&mut self) -> SessionAction {
+        if !self.selection_confirmed
+            && matches!(self.drag_mode, DragMode::None)
+            && self.hovered_window.take().is_some()
+        {
+            SessionAction::Redraw
+        } else {
+            SessionAction::None
+        }
     }
 
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
@@ -561,19 +609,7 @@ impl CaptureSession {
         match &mut self.drag_mode {
             DragMode::None => {
                 if !self.selection_confirmed {
-                    self.hovered_window = self
-                        .windows_local
-                        .iter()
-                        .find(|w| {
-                            RectF::new(
-                                w.logical_rect.x as f32,
-                                w.logical_rect.y as f32,
-                                w.logical_rect.width as f32,
-                                w.logical_rect.height as f32,
-                            )
-                            .contains(pt)
-                        })
-                        .cloned();
+                    self.hovered_window = window_snap::hit(&self.windows_local, pt);
                 }
                 SessionAction::Redraw
             }
@@ -930,53 +966,18 @@ impl CaptureSession {
                 let mode = std::mem::replace(&mut self.drag_mode, DragMode::None);
                 match mode {
                     DragMode::Selecting { anchor } => {
-                        let dragged = RectF::from_points(anchor, pt);
-                        let chosen = if dragged.width >= 6.0 && dragged.height >= 6.0 {
-                            Some(dragged)
-                        } else {
-                            self.hovered_window.as_ref().map(|win| {
-                                RectF::new(
-                                    win.logical_rect.x as f32,
-                                    win.logical_rect.y as f32,
-                                    win.logical_rect.width as f32,
-                                    win.logical_rect.height as f32,
-                                )
-                            })
-                        };
-
-                        if let Some(sel) = chosen {
-                            self.selection_rect = Some(sel);
-                            self.selection_confirmed = true;
-                            self.sync_crop_rect(sel);
-
-                            match self.intent {
-                                CaptureIntent::Translate => {
-                                    return self.start_translation();
-                                }
-                                CaptureIntent::QuickOcr => {
-                                    self.quick_error = None;
-                                    self.request_ocr();
-                                    return SessionAction::Redraw;
-                                }
-                                CaptureIntent::StartRecording(fmt) => {
-                                    let n = sel.normalized();
-                                    return SessionAction::BeginRecording {
-                                        monitor: self.monitor.clone(),
-                                        region_local: LogicalRect::new(
-                                            f64::from(n.x),
-                                            f64::from(n.y),
-                                            f64::from(n.width),
-                                            f64::from(n.height),
-                                        ),
-                                        format: fmt,
-                                    };
-                                }
-                                CaptureIntent::Standard => {}
-                            }
+                        let candidate = self.hovered_window.map(|i| &self.windows_local[i]);
+                        if let Some((sel, snapped)) = window_snap::resolve(anchor, pt, candidate) {
+                            self.confirm_selection(sel, snapped)
                         } else {
                             self.selection_rect = None;
+                            self.hovered_window = window_snap::hit(&self.windows_local, pt);
+                            tracing::debug!(
+                                capture = self.capture_id,
+                                "selection below threshold without window"
+                            );
+                            SessionAction::Redraw
                         }
-                        SessionAction::Redraw
                     }
                     DragMode::OcrSelecting { anchor } => {
                         if let Some(ocr_doc) = &self.doc.ocr_cache {
@@ -1103,6 +1104,7 @@ impl CaptureSession {
             self.tr
                 .invalidate(&mut self.doc, &mut self.ocr_pending, true);
             self.selection_confirmed = false;
+            self.hovered_window = window_snap::hit(&self.windows_local, self.cursor_logical);
             self.selection_rect = None;
             self.doc.selected_node = None;
             return SessionAction::Redraw;
@@ -1233,6 +1235,8 @@ impl CaptureSession {
                 tracing::info!(color = %formatted, "copied picked pixel color");
             }
             return SessionAction::CloseAll;
+        } else if !event.repeat && matches!(logical_key, Key::Named(NamedKey::Enter)) {
+            return self.confirm_hovered();
         }
 
         let cmd = crate::settings_window::primary_modifier(self.modifiers);
@@ -1615,6 +1619,56 @@ impl CaptureSession {
             style,
             font_size,
         );
+    }
+
+    /// Shared by focused Return and an early confirmation queued before focus.
+    pub(crate) fn confirm_hovered(&mut self) -> SessionAction {
+        if !self.selection_confirmed
+            && self.modifiers.is_empty()
+            && matches!(self.drag_mode, DragMode::None)
+            && let Some(i) = self.hovered_window
+        {
+            self.confirm_selection(window_snap::bounds(&self.windows_local[i]), true)
+        } else {
+            SessionAction::None
+        }
+    }
+
+    fn confirm_selection(&mut self, sel: RectF, snapped: bool) -> SessionAction {
+        self.selection_rect = Some(sel);
+        self.selection_confirmed = true;
+        self.hovered_window = None;
+        self.sync_crop_rect(sel);
+        tracing::debug!(
+            capture = self.capture_id,
+            display = self.monitor.id.0,
+            snapped,
+            width = self.doc.crop_rect.width,
+            height = self.doc.crop_rect.height,
+            "selection confirmed"
+        );
+        match self.intent {
+            CaptureIntent::Translate => self.start_translation(),
+            CaptureIntent::QuickOcr => {
+                self.quick_error = None;
+                self.request_ocr();
+                SessionAction::Redraw
+            }
+            CaptureIntent::StartRecording(fmt) => {
+                let n = sel.normalized();
+                SessionAction::BeginRecording {
+                    monitor: self.monitor.clone(),
+                    region_local: LogicalRect::new(
+                        f64::from(n.x),
+                        f64::from(n.y),
+                        f64::from(n.width),
+                        f64::from(n.height),
+                    ),
+                    format: fmt,
+                }
+            }
+            CaptureIntent::Standard => SessionAction::Redraw,
+        }
     }
 
     fn sync_crop_rect(&mut self, rect: RectF) {

@@ -1,13 +1,10 @@
-//! Native macOS updater platform operations: `.app` bundle inspection, `curl` HTTPS transfers,
+//! Native macOS updater platform operations: `.app` bundle inspection,
 //! `hdiutil` DMG mounting, `codesign` verification, atomic `ditto` + `rename` swap, and relaunch.
 
-use crate::network;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use schim_core::i18n;
 
@@ -43,124 +40,6 @@ pub fn is_update_target_writable(app_bundle: &Path) -> bool {
             true
         }
         Err(_) => false,
-    }
-}
-
-fn curl(policy: &schim_core::network::NetworkProxy) -> Result<Command, PalError> {
-    let mut cmd = Command::new("/usr/bin/curl");
-    network::configure_curl(&mut cmd, policy)?;
-    Ok(cmd)
-}
-
-/// Fetches a UTF-8 text response using macOS `/usr/bin/curl`.
-pub fn fetch_text_url(url: &str, user_agent: &str, max_secs: u32) -> Result<String, PalError> {
-    let policy = network::proxy();
-    let mut cmd = curl(&policy)?;
-    cmd.args([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-    ])
-    .arg(max_secs.to_string())
-    .args(["-H", "Cache-Control: no-cache"])
-    .args(["-H", "Accept: application/vnd.github+json"])
-    .args(["-H", &format!("User-Agent: {user_agent}")])
-    .arg(url)
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    let output = network::spawn_curl(&mut cmd, &policy, None, "")?
-        .wait_with_output()
-        .map_err(|e| PalError::UpdateFailed(format!("failed to run curl: {e}")))?;
-
-    if !output.status.success() {
-        return Err(network::transfer_error(
-            output.status.code(),
-            &policy,
-            &output.stderr,
-        ));
-    }
-    String::from_utf8(output.stdout)
-        .map_err(|e| PalError::UpdateFailed(format!("non-UTF-8 response: {e}")))
-}
-
-/// Downloads `url` to `dest_path` using macOS `/usr/bin/curl`, reporting periodic progress.
-/// Returns `Ok(false)` if cancelled via `cancel`.
-pub fn download_file_with_progress(
-    url: &str,
-    dest_path: &Path,
-    user_agent: &str,
-    total_bytes: u64,
-    cancel: &AtomicBool,
-    on_progress: &dyn Fn(u64, u64),
-) -> Result<bool, PalError> {
-    let policy = network::proxy();
-    let mut cmd = curl(&policy)?;
-    cmd.args([
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        "600",
-    ])
-    .args(["-H", &format!("User-Agent: {user_agent}")])
-    .arg("-o")
-    .arg(dest_path)
-    .arg(url)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped());
-    let mut child = network::spawn_curl(&mut cmd, &policy, None, "")?;
-
-    let mut last_reported = 0u64;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(false);
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if status.success() {
-                    let final_size = fs::metadata(dest_path)
-                        .map(|m| m.len())
-                        .unwrap_or(total_bytes);
-                    on_progress(final_size, total_bytes.max(final_size));
-                    return Ok(true);
-                }
-                let output = child
-                    .wait_with_output()
-                    .map_err(|e| PalError::UpdateFailed(e.to_string()))?;
-                return Err(network::transfer_error(
-                    status.code(),
-                    &policy,
-                    &output.stderr,
-                ));
-            }
-            Ok(None) => {
-                if let Ok(meta) = fs::metadata(dest_path) {
-                    let cur = meta.len();
-                    if cur != last_reported {
-                        last_reported = cur;
-                        on_progress(cur, total_bytes);
-                    }
-                }
-                thread::sleep(Duration::from_millis(120));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(PalError::UpdateFailed(format!(
-                    "error waiting for download process: {e}"
-                )));
-            }
-        }
     }
 }
 

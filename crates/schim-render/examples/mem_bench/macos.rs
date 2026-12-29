@@ -57,6 +57,7 @@ fn report_scratch(gpu: &GpuContext) {
 
 fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
     SettingsValuesView {
+        feedback: Default::default(),
         language: Language::default(),
         theme: ThemeMode::default(),
         menu_bar_click: Default::default(),
@@ -76,6 +77,7 @@ fn settings_values(shortcuts: &ShortcutConfig) -> SettingsValuesView<'_> {
         jpeg_quality: schim_core::DEFAULT_JPEG_QUALITY,
         capture_delay: 0,
         record_delay: 0,
+        window_snap: true,
         show_capture_cursor: false,
         auto_save_enabled: false,
         auto_save_dir_display: "~/Pictures/Schim/AutoSave",

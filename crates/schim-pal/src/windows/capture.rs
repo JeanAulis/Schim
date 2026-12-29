@@ -332,8 +332,10 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> i32 {
             return 1;
         }
     }
-    let mut title = [0u16; 256];
-    let len = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+    let mut affinity = WDA_NONE;
+    if unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) } != 0 && affinity != WDA_NONE {
+        return 1;
+    }
     let owner_name = process_name(pid);
     // Split a window spanning monitors before converting from pixels to logical offsets.
     for d in &state.displays {
@@ -348,7 +350,7 @@ unsafe extern "system" fn visit_window(hwnd: HWND, data: LPARAM) -> i32 {
         state.windows.push(WindowRectInfo {
             window_id: hwnd as usize as u32,
             owner_pid: pid as i32,
-            title: String::from_utf16_lossy(&title[..len as usize]),
+            title: String::new(),
             owner_name: owner_name.clone(),
             logical_rect: LogicalRect::new(
                 d.info.logical_rect.x + f64::from(l - d.bounds.left) / scale,
@@ -409,13 +411,22 @@ impl Drop for Cursor {
     }
 }
 
-pub fn pointer_display(topology: &MonitorTopology) -> Option<DisplayId> {
+pub fn pointer_location(topology: &MonitorTopology) -> Option<(DisplayId, schim_core::PointF)> {
     let mut pt = Default::default();
     if unsafe { GetCursorPos(&mut pt) } == 0 {
         return None;
     }
     let id = DisplayId(unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) } as usize as u32);
-    topology.monitor_by_id(id).map(|m| m.id)
+    let m = topology.monitor_by_id(id)?;
+    // Monitor origins are desktop pixels. Scale only the monitor-local offset.
+    let s = f64::from(m.scale_factor);
+    Some((
+        m.id,
+        schim_core::PointF::new(
+            ((f64::from(pt.x) - m.logical_rect.x) / s) as f32,
+            ((f64::from(pt.y) - m.logical_rect.y) / s) as f32,
+        ),
+    ))
 }
 
 fn capture(

@@ -2242,7 +2242,6 @@ dependencies = [
 name = "schim-app"
 version = "1.0.0-alpha.3"
 dependencies = [
- "keyring",
  "libc",
  "png",
  "rxing",
@@ -2264,6 +2263,7 @@ version = "1.0.0-alpha.3"
 dependencies = [
  "lz4_flex",
  "qoi",
+ "regex",
  "serde",
  "thiserror 2.0.21",
  "toml",
@@ -2283,6 +2283,7 @@ name = "schim-pal"
 version = "1.0.0-alpha.3"
 dependencies = [
  "block2 0.6.2",
+ "getrandom",
  "keyring",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

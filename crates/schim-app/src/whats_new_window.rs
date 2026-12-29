@@ -120,8 +120,8 @@ impl WhatsNewWindow {
         self.window.request_redraw();
     }
 
-    pub fn set_failed(&mut self) {
-        self.state = WhatsNewState::Failed;
+    pub fn set_failed(&mut self, reason: String) {
+        self.state = WhatsNewState::Failed(reason);
         self.scroll_y = 0.0;
         self.window.request_redraw();
     }

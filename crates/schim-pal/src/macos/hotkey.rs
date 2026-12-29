@@ -3,16 +3,23 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
+use std::sync::Arc;
 
+use block2::RcBlock;
+use objc2::{rc::Retained, runtime::ProtocolObject};
+use objc2_app_kit::{NSWorkspace, NSWorkspaceDidActivateApplicationNotification};
+use objc2_foundation::{NSNotification, NSObjectProtocol};
 use schim_core::{HotkeyBinding, ShortcutConfig, ShortcutKey, ShortcutModifiers, ShortcutSlot};
 
-use crate::{PalError, SystemAction};
+use crate::{CaptureStartup, CaptureTrace, PalError, SystemAction};
 
 const K_EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
 const K_EVENT_HOTKEY_PRESSED: u32 = 6;
 const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOTKEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 const SCHIM_HOTKEY_SIG: u32 = u32::from_be_bytes(*b"SCHM");
+const CAPTURE_CANCEL: u32 = u32::from_be_bytes(*b"SCES");
+const CAPTURE_CONFIRM: u32 = u32::from_be_bytes(*b"SCEN");
 
 // HIToolbox/Events.h modifier masks
 const CMD_KEY: u32 = 1 << 8;
@@ -173,6 +180,32 @@ struct HotkeyContext {
     callback: Box<dyn Fn(SystemAction) + Send + Sync>,
 }
 
+impl EventHotKeyID {
+    fn action(self) -> Option<SystemAction> {
+        match self.signature {
+            CAPTURE_CANCEL => Some(SystemAction::CaptureStartup(
+                self.id,
+                CaptureStartup::Cancel,
+            )),
+            CAPTURE_CONFIRM => Some(SystemAction::CaptureStartup(
+                self.id,
+                CaptureStartup::Confirm,
+            )),
+            SCHIM_HOTKEY_SIG => match self.id {
+                1 => Some(SystemAction::StartCapture),
+                2 => Some(SystemAction::StartOcrCapture),
+                6 => Some(SystemAction::StartTranslation),
+                3 => Some(SystemAction::StartRecording),
+                7 => Some(SystemAction::CloseAllPins),
+                4 => Some(SystemAction::UnlockAllPins),
+                5 => Some(SystemAction::ToggleCaptureCursor),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 extern "C" fn hotkey_handler(
     _next: EventHandlerCallRef,
     event: EventRef,
@@ -196,21 +229,11 @@ extern "C" fn hotkey_handler(
             (&mut hk_id as *mut EventHotKeyID).cast::<c_void>(),
         )
     };
-    if status == 0 && hk_id.signature == SCHIM_HOTKEY_SIG {
-        let action = match hk_id.id {
-            1 => Some(SystemAction::StartCapture),
-            2 => Some(SystemAction::StartOcrCapture),
-            6 => Some(SystemAction::StartTranslation),
-            3 => Some(SystemAction::StartRecording),
-            7 => Some(SystemAction::CloseAllPins),
-            4 => Some(SystemAction::UnlockAllPins),
-            5 => Some(SystemAction::ToggleCaptureCursor),
-            _ => None,
-        };
-        if let Some(act) = action {
-            let ctx = unsafe { &*(user_data as *const HotkeyContext) };
-            (ctx.callback)(act);
-        }
+    if status == 0
+        && let Some(act) = hk_id.action()
+    {
+        let ctx = unsafe { &*(user_data as *const HotkeyContext) };
+        (ctx.callback)(act);
     }
     0
 }
@@ -219,7 +242,7 @@ extern "C" fn hotkey_handler(
 pub struct MacGlobalHotkeys {
     handler_ref: EventHandlerRef,
     hotkey_refs: Vec<EventHotKeyRef>,
-    ctx_ptr: *mut HotkeyContext,
+    ctx: Arc<HotkeyContext>,
 }
 
 impl MacGlobalHotkeys {
@@ -237,10 +260,9 @@ impl MacGlobalHotkeys {
     where
         F: Fn(SystemAction) + Send + Sync + 'static,
     {
-        let ctx = Box::new(HotkeyContext {
+        let ctx = Arc::new(HotkeyContext {
             callback: Box::new(on_action),
         });
-        let ctx_ptr = Box::into_raw(ctx);
 
         let spec = EventTypeSpec {
             event_class: K_EVENT_CLASS_KEYBOARD,
@@ -254,12 +276,12 @@ impl MacGlobalHotkeys {
                 hotkey_handler,
                 1,
                 &spec,
-                ctx_ptr.cast::<c_void>(),
+                // The allocation lives until after RemoveEventHandler in Drop.
+                Arc::as_ptr(&ctx).cast_mut().cast::<c_void>(),
                 &mut handler_ref,
             )
         };
         if status != 0 {
-            unsafe { drop(Box::from_raw(ctx_ptr)) };
             return Err(PalError::HotkeyFailed(format!(
                 "InstallEventHandler failed with OSStatus {status}"
             )));
@@ -268,10 +290,65 @@ impl MacGlobalHotkeys {
         let mut hotkeys = Self {
             handler_ref,
             hotkey_refs: Vec::new(),
-            ctx_ptr,
+            ctx,
         };
         let failed = hotkeys.reload(config);
         Ok((hotkeys, failed))
+    }
+
+    /// Only while the passive selection windows are up. This avoids forwarding
+    /// Escape or Return to the source app without monitoring its keyboard.
+    pub fn capture_startup_keys(&self, trace: CaptureTrace) -> CaptureStartupKeys {
+        let id = trace.id as u32;
+        let ctx = Arc::clone(&self.ctx);
+        let changed = RcBlock::new(move |_: ptr::NonNull<NSNotification>| {
+            (ctx.callback)(SystemAction::CaptureStartup(
+                id,
+                CaptureStartup::ForegroundChanged,
+            ));
+        });
+        // No AppKit work on the notification thread. The Send + Sync callback
+        // only queues an event for the main thread, tagged with this capture.
+        let observer = unsafe {
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(NSWorkspaceDidActivateApplicationNotification),
+                    None,
+                    None,
+                    &changed,
+                )
+        };
+        let mut keys = CaptureStartupKeys {
+            observer,
+            refs: Vec::with_capacity(2),
+            trace,
+        };
+        let target = unsafe { GetApplicationEventTarget() };
+        for (key, signature) in [
+            (ShortcutKey::Escape, CAPTURE_CANCEL),
+            (ShortcutKey::Enter, CAPTURE_CONFIRM),
+        ] {
+            let Some(code) = shortcut_key_to_carbon_vk(key) else {
+                continue;
+            };
+            let mut handle = ptr::null_mut();
+            let event = EventHotKeyID { signature, id };
+            // kEventHotKeyExclusive fails if another app already owns the shortcut.
+            let status = unsafe { RegisterEventHotKey(code, 0, event, target, 1, &mut handle) };
+            if status == 0 && !handle.is_null() {
+                keys.refs.push(handle);
+            } else {
+                tracing::warn!(capture = trace.id, status, action = ?event.action(), "capture startup shortcut unavailable");
+            }
+        }
+        tracing::debug!(
+            capture = trace.id,
+            registered = keys.registered(),
+            elapsed_us = trace.elapsed_us(),
+            "capture startup shortcuts ready"
+        );
+        keys
     }
 
     /// Unregisters existing global hotkeys and immediately registers all bindings in `config`.
@@ -341,11 +418,64 @@ impl Drop for MacGlobalHotkeys {
             }
             self.handler_ref = ptr::null_mut();
         }
-        if !self.ctx_ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ctx_ptr));
-            }
-            self.ctx_ptr = ptr::null_mut();
+    }
+}
+
+/// Main-thread guard. No changes to the saved shortcuts or the normal Carbon
+/// registrations, even on cancellation, worker failure or application exit.
+pub struct CaptureStartupKeys {
+    observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+    refs: Vec<EventHotKeyRef>,
+    trace: CaptureTrace,
+}
+
+impl CaptureStartupKeys {
+    pub fn registered(&self) -> usize {
+        self.refs.len()
+    }
+}
+
+impl Drop for CaptureStartupKeys {
+    fn drop(&mut self) {
+        unsafe {
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .removeObserver(self.observer.as_ref());
         }
+        for handle in self.refs.drain(..) {
+            let status = unsafe { UnregisterEventHotKey(handle) };
+            if status != 0 {
+                tracing::warn!(
+                    capture = self.trace.id,
+                    status,
+                    "capture startup shortcut release failed"
+                );
+            }
+        }
+        tracing::debug!(
+            capture = self.trace.id,
+            elapsed_us = self.trace.elapsed_us(),
+            "capture startup shortcuts released"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_commands_do_not_alias_configured_shortcuts() {
+        let action = |signature| EventHotKeyID { signature, id: 1 }.action();
+        assert_eq!(action(SCHIM_HOTKEY_SIG), Some(SystemAction::StartCapture));
+        assert_eq!(
+            action(CAPTURE_CANCEL),
+            Some(SystemAction::CaptureStartup(1, CaptureStartup::Cancel))
+        );
+        assert_eq!(
+            action(CAPTURE_CONFIRM),
+            Some(SystemAction::CaptureStartup(1, CaptureStartup::Confirm))
+        );
+        assert_eq!(action(0), None);
     }
 }

@@ -1,9 +1,11 @@
 //! User configuration persistence via `schim_pal::paths::config_file_path()`.
 
+pub mod services;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
-use schim_core::i18n::{self, fill};
+use schim_core::i18n;
 use schim_core::settings::MenuBarClick;
 use schim_core::{
     AutoSaveCleanupMode, AutoSaveRetention, ColorFormat, ColorRgba, DEFAULT_JPEG_QUALITY,
@@ -90,7 +92,13 @@ pub struct AppConfig {
     pub show_in_dock: bool,
     /// `wgpu` adapter power preference (`"high-performance"` or `"low-power"`).
     pub gpu_power_preference: GpuPowerPreference,
+    /// The active service remains in the historical slot, other entries are inactive.
     pub translation: crate::translate::Config,
+    pub translation_services: Vec<crate::translate::Config>,
+    pub service_config_version: u8,
+    /// A failed migration must not allow automatic saves to destroy the original.
+    #[serde(skip)]
+    pub storage_error: bool,
     pub network_proxy: schim_core::network::NetworkProxy,
     /// Silently check GitHub Releases on launch.
     pub auto_check_updates: bool,
@@ -119,6 +127,8 @@ pub struct AppConfig {
     /// Whether standard screenshots include the OS mouse cursor (scrolling capture always hides it).
     #[serde(default)]
     pub show_capture_cursor: bool,
+    /// Preserve the single-click window selection of earlier versions.
+    pub window_snap: bool,
     #[serde(default = "default_save_dir")]
     pub save_directory: PathBuf,
     #[serde(default = "default_recording_dir")]
@@ -150,6 +160,9 @@ impl Default for AppConfig {
             show_in_dock: false,
             gpu_power_preference: GpuPowerPreference::HighPerformance,
             translation: Default::default(),
+            translation_services: Vec::new(),
+            service_config_version: 1,
+            storage_error: false,
             network_proxy: Default::default(),
             auto_check_updates: true,
             update_check_frequency: schim_core::UpdateCheckFrequency::OnLaunch,
@@ -165,6 +178,7 @@ impl Default for AppConfig {
             screenshot_format: ScreenshotFormat::Png,
             jpeg_quality: DEFAULT_JPEG_QUALITY,
             show_capture_cursor: false,
+            window_snap: true,
             save_directory: default_save_dir(),
             recording_directory: default_recording_dir(),
             capture_delay: 0,
@@ -188,6 +202,7 @@ pub enum ConfigChange {
     Undo,
     Reload,
     Edit,
+    ServicesSaved,
     ResetPage(SettingsCategory),
     ResetAll,
 }
@@ -210,7 +225,10 @@ impl AppConfig {
                 self.include_prereleases = source.include_prereleases;
             }
             SettingsCategory::Proxy => self.network_proxy = source.network_proxy,
-            SettingsCategory::Translation => self.translation = source.translation,
+            SettingsCategory::Translation => {
+                self.translation = source.translation;
+                self.translation_services = source.translation_services;
+            }
             SettingsCategory::Capture => {
                 self.default_color = source.default_color;
                 self.stroke_width = source.stroke_width;
@@ -223,6 +241,7 @@ impl AppConfig {
                 self.jpeg_quality = source.jpeg_quality;
                 self.capture_delay = source.capture_delay;
                 self.show_capture_cursor = source.show_capture_cursor;
+                self.window_snap = source.window_snap;
                 self.auto_save = source.auto_save;
             }
             SettingsCategory::Recording => {
@@ -251,41 +270,24 @@ impl AppConfig {
     }
 
     pub fn load_or_default() -> Self {
-        let path = Self::config_path();
-        if let Ok(raw) = fs::read_to_string(&path)
-            && let Ok(mut parsed) = toml::from_str::<Self>(&raw)
-        {
-            parsed.import_translation(&raw);
-            parsed.sanitize();
-            // A global policy explicitly saved by the user always wins, even System.
-            if let Some(proxy) = crate::translate::legacy_proxy(&raw) {
-                parsed.network_proxy = proxy;
-                parsed.save_best_effort();
-            }
-            return parsed;
-        }
-        Self {
-            translation: crate::translate::Config::load(),
-            ..Self::default()
-        }
+        services::load(&Self::config_path(), false).unwrap_or_else(|_| Self::blocked())
     }
 
-    fn import_translation(&mut self, raw: &str) {
-        if toml::from_str::<toml::Table>(raw).is_ok_and(|t| !t.contains_key("translation")) {
-            self.translation = crate::translate::Config::load();
-        }
+    fn blocked() -> Self {
+        // Fail closed. Do not initiate requests or auto-save over a broken
+        // migration. The explicit manual frequency also disables the scheduler.
+        let mut cfg = Self {
+            storage_error: true,
+            auto_check_updates: false,
+            update_check_frequency: schim_core::UpdateCheckFrequency::Manual,
+            ..Self::default()
+        };
+        cfg.network_proxy.mode = schim_core::network::ProxyMode::Custom;
+        cfg
     }
 
     pub fn load_strict() -> Result<Self, String> {
-        let path = Self::config_path();
-        let t = i18n::t();
-        let raw = fs::read_to_string(&path)
-            .map_err(|e| fill(t.config_read_failed, &[&path.display(), &e]))?;
-        let mut parsed =
-            toml::from_str::<Self>(&raw).map_err(|e| fill(t.config_parse_failed, &[&e]))?;
-        parsed.import_translation(&raw);
-        parsed.sanitize();
-        Ok(parsed)
+        services::load(&Self::config_path(), true).map_err(str::to_owned)
     }
 
     /// Clamps numeric fields into safe runtime ranges after loading from disk.
@@ -293,11 +295,14 @@ impl AppConfig {
         if self.menu_bar_click == MenuBarClick::Unknown {
             self.menu_bar_click = MenuBarClick::default();
         }
-        if self.translation.target >= crate::translate::LANG.len() {
-            self.translation.target = 0;
-        }
-        if self.translation.engine > 2 {
-            self.translation.engine = 0;
+        for service in std::iter::once(&mut self.translation).chain(&mut self.translation_services)
+        {
+            if service.target >= crate::translate::LANG.len() {
+                service.target = 0;
+            }
+            if service.engine >= schim_core::translation::PROVIDERS.len() {
+                service.engine = 0;
+            }
         }
         if !schim_core::settings::DELAYS.contains(&self.capture_delay) {
             self.capture_delay = 0;
@@ -357,16 +362,15 @@ impl AppConfig {
     }
 
     pub fn backup(&self, dir: &std::path::Path) -> std::io::Result<PathBuf> {
-        let source = Self::config_path();
-        if !source.try_exists()? {
-            self.save()?;
-        }
+        // Never copy raw, externally edited TOML or legacy plaintext into a backup.
+        let serialized = self.serialized()?;
         let stamp = schim_pal::platform::local_timestamp_now()
             .replace(['-', ':'], "")
             .replace(' ', "-");
         let target = dir.join(format!("schim-config-{stamp}.toml"));
-        fs::File::create_new(&target)?;
-        if let Err(err) = fs::copy(source, &target) {
+        let mut file = fs::File::create_new(&target)?;
+        if let Err(err) = file.write_all(serialized.as_bytes()) {
+            drop(file);
             let _ = fs::remove_file(&target);
             return Err(err);
         }
@@ -378,18 +382,67 @@ impl AppConfig {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+        let result = self.save_to(&Self::config_path());
+        if let Err(ref e) = result {
+            tracing::error!(reason=?e.kind(), "settings save failed");
+        } else {
+            tracing::debug!(mode=?self.network_proxy.mode, provider=self.translation.engine, "settings saved");
         }
-        let serialized = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(path, serialized)
+        result
     }
+
+    fn serialized(&self) -> std::io::Result<String> {
+        if self.storage_error || !self.safe_to_persist() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                i18n::t().storage_blocked,
+            ));
+        }
+        toml::to_string_pretty(self).map_err(|_| std::io::Error::other(i18n::t().tr_save_failed))
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        atomic_write(path, &self.serialized()?)
+    }
+}
+
+/// Write on the same filesystem and replace only after the new file is durable.
+fn atomic_write(path: &std::path::Path, data: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let nonce = schim_pal::platform::credentials::new_id()
+        .map_err(|_| std::io::Error::other(i18n::t().tr_save_failed))?;
+    let temp = path.with_extension(format!("{nonce}.tmp"));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(data.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_migration_never_schedules_updates_or_writes_defaults() {
+        let cfg = AppConfig::blocked();
+        assert_eq!(cfg.update_check_frequency.min_interval_secs(), None);
+        assert!(!cfg.auto_check_updates);
+        assert!(cfg.serialized().is_err());
+        assert_eq!(
+            cfg.network_proxy.mode,
+            schim_core::network::ProxyMode::Custom
+        );
+        assert!(cfg.network_proxy.address().is_empty());
+    }
 
     #[test]
     fn countdown_defaults_and_resets_are_isolated() {
@@ -627,6 +680,19 @@ mod tests {
         assert!(parsed.capture_microphone);
         assert!(!parsed.copy_recording_to_clipboard);
         assert_eq!(parsed.logging, cfg.logging);
+    }
+
+    #[test]
+    fn window_snap_migrates_and_resets_only_with_capture() {
+        let mut cfg: AppConfig = toml::from_str("jpeg_quality = 72").unwrap();
+        assert!(cfg.window_snap);
+        cfg.window_snap = false;
+        let mut cfg: AppConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+        assert!(!cfg.window_snap);
+        cfg.restore_page(SettingsCategory::General, AppConfig::default());
+        assert!(!cfg.window_snap);
+        cfg.restore_page(SettingsCategory::Capture, AppConfig::default());
+        assert!(cfg.window_snap);
     }
 
     #[test]

@@ -1,4 +1,6 @@
+mod providers;
 use crate::{ColorRgba as Color, OcrDocument, RectF, RgbaFrame};
+pub use providers::{Directory, PROVIDERS, Provider};
 
 #[derive(Clone, Debug)]
 pub struct Block {
