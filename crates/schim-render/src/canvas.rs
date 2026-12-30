@@ -40,6 +40,7 @@ pub struct CaptureOverlayView<'a> {
     pub ocr_selected_rects: &'a [RectF],
     /// Label the toolbar button under the cursor (the hover delay has elapsed).
     pub show_tooltip: bool,
+    pub toolbar_controls: crate::toolbar::ToolbarControls,
     /// Briefly show a floating thickness pill next to the cursor after adjusting width.
     pub show_stroke_hud: bool,
     /// Bindings named in toolbar tooltips.
@@ -414,15 +415,7 @@ pub fn draw_capture_overlay(
     if view.ocr_mode
         && let Some(ocr_doc) = &view.doc.ocr_cache
     {
-        draw_ocr_overlay(
-            scene,
-            ocr_doc,
-            view.ocr_selected_rects,
-            text_engine,
-            logical_to_phys,
-            logical_to_phys,
-            view.viewport_logical,
-        );
+        draw_ocr_overlay(scene, ocr_doc, view.ocr_selected_rects, logical_to_phys);
     }
 
     let mask_color = Color::from_rgba8(0, 0, 0, 120);
@@ -437,6 +430,7 @@ pub fn draw_capture_overlay(
         })
     });
 
+    let mut dimension_badge = RectF::default();
     if let Some(sel) = active_rect {
         let clamped_x0 = sel.x.clamp(0.0, vw);
         let clamped_y0 = sel.y.clamp(0.0, vh);
@@ -496,8 +490,14 @@ pub fn draw_capture_overlay(
             }
         }
 
-        let phys_w = (cw * view.scale_factor).round() as u32;
-        let phys_h = (ch * view.scale_factor).round() as u32;
+        let (phys_w, phys_h) = if view.selection_confirmed {
+            (view.doc.crop_rect.width, view.doc.crop_rect.height)
+        } else {
+            (
+                (cw * view.scale_factor).round() as u32,
+                (ch * view.scale_factor).round() as u32,
+            )
+        };
         let size_label = if let (None, Some(win)) = (view.selection_rect, view.hovered_window) {
             if win.owner_name.is_empty() {
                 format!("{} × {}", phys_w, phys_h)
@@ -512,15 +512,11 @@ pub fn draw_capture_overlay(
         } else {
             clamped_y0 + 8.0
         };
-        let pill_x = (clamped_x0 + 2.0).min((vw - 180.0).max(4.0));
-        let (tw, _) = text_engine.measure_text(&size_label, 12.0, None);
-        let pill_rect = RoundedRect::new(
-            f64::from(pill_x),
-            f64::from(pill_y),
-            f64::from(pill_x + tw + 16.0),
-            f64::from(pill_y + 22.0),
-            6.0,
-        );
+        let label = text_engine.build_layout(&size_label, 12., ColorRgba::WHITE, None);
+        let width = label.full_width().ceil() + 16.;
+        let pill_x = (clamped_x0 + 2.).min((vw - width - 4.).max(4.));
+        dimension_badge = RectF::new(pill_x, pill_y, width, 22.);
+        let pill_rect = RoundedRect::from_rect(to_kurbo_rect(dimension_badge), 6.);
         scene.fill(
             Fill::NonZero,
             logical_to_phys,
@@ -528,13 +524,10 @@ pub fn draw_capture_overlay(
             None,
             &pill_rect,
         );
-        text_engine.draw_text(
+        TextEngine::paint(
             scene,
-            &size_label,
-            PointF::new(pill_x + 8.0, pill_y + 4.0),
-            12.0,
-            ColorRgba::WHITE,
-            None,
+            &label,
+            PointF::new(pill_x + 8., pill_y + 11. - label.height() / 2.),
             logical_to_phys,
         );
     } else {
@@ -555,7 +548,7 @@ pub fn draw_capture_overlay(
     if view.selection_confirmed
         && let Some(sel) = view.selection_rect
     {
-        let state = ToolbarState::new(
+        let mut state = ToolbarState::new(
             view.doc,
             view.active_tool,
             view.filter_mode,
@@ -564,6 +557,7 @@ pub fn draw_capture_overlay(
             view.ocr_mode,
             Some(view.cursor_logical),
         );
+        state.controls = view.toolbar_controls;
         let layout = draw_capture_toolbar(
             scene,
             (vw, vh),
@@ -572,6 +566,19 @@ pub fn draw_capture_overlay(
             text_engine,
             logical_to_phys,
         );
+        if view.ocr_mode
+            && let Some(ocr_doc) = &view.doc.ocr_cache
+        {
+            crate::overlays::draw_ocr_hint(
+                scene,
+                text_engine,
+                logical_to_phys,
+                (vw, vh),
+                crate::overlays::live_hint(ocr_doc),
+                view.toolbar_controls.dark,
+                &[dimension_badge, layout.bar_rect],
+            );
+        }
         if !view.ocr_mode
             && !layout.contains(view.cursor_logical)
             && let Some(radius) =
@@ -594,20 +601,19 @@ pub fn draw_capture_overlay(
                 logical_to_phys,
             );
         }
-        if view.show_tooltip
-            && let Some(button) = layout
-                .buttons
-                .iter()
-                .find(|b| b.rect.contains(view.cursor_logical))
-            && let Some(text) =
-                toolbar_tooltip(button.kind, ToolbarSurface::Capture, view.shortcuts)
+        if let Some(button) = layout.tooltip_target(
+            view.toolbar_controls.focus,
+            view.show_tooltip.then_some(view.cursor_logical),
+        ) && let Some(text) =
+            toolbar_tooltip(button.kind, ToolbarSurface::Capture, view.shortcuts)
         {
             draw_tooltip(
                 scene,
                 text_engine,
                 &text,
-                button.rect,
+                layout.tooltip_anchor(button.rect),
                 (vw, vh),
+                view.toolbar_controls.dark,
                 logical_to_phys,
             );
         }

@@ -50,8 +50,17 @@ impl TextStyle {
     }
 }
 
+struct ToolbarLabel {
+    text: &'static str,
+    color: ColorRgba,
+    layout: Layout<[u8; 4]>,
+}
+
 /// Reusable text shaper supporting macOS CJK + Latin + shortcut symbol font fallback.
 pub struct TextEngine {
+    // Only the static primary action, lazily shaped after selection. Never cache
+    // document strings, arbitrary search results, or one entry per zoom level.
+    toolbar_label: Option<Box<ToolbarLabel>>,
     translations:
         std::collections::HashMap<(String, u32, u32, u32, ColorRgba), (Layout<[u8; 4]>, f32)>,
     font_cx: FontContext,
@@ -67,10 +76,31 @@ impl Default for TextEngine {
 impl TextEngine {
     pub fn new() -> Self {
         Self {
+            toolbar_label: None,
             translations: Default::default(),
             font_cx: FontContext::new(),
             layout_cx: LayoutContext::new(),
         }
+    }
+
+    pub(crate) fn toolbar_label(
+        &mut self,
+        text: &'static str,
+        color: ColorRgba,
+    ) -> &Layout<[u8; 4]> {
+        if self
+            .toolbar_label
+            .as_ref()
+            .is_none_or(|l| (l.text, l.color) != (text, color))
+        {
+            let layout = self.build_styled_layout(text, TextStyle::new(12., 600, color), None);
+            self.toolbar_label = Some(Box::new(ToolbarLabel {
+                text,
+                color,
+                layout,
+            }));
+        }
+        &self.toolbar_label.as_ref().unwrap().layout
     }
 
     pub fn build_layout(

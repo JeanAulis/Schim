@@ -20,15 +20,13 @@ use crate::toolbar::{
 };
 use crate::tooltip::{ToolbarSurface, draw_tooltip, pin_action_tooltip, toolbar_tooltip};
 
-/// Draws recognized OCR line bounding highlights, active drag-selection highlights, and hint pill.
+/// Draw the recognized lines in document space. Place the live hint separately
+/// in window coordinates, after masking and toolbar layout.
 pub fn draw_ocr_overlay(
     scene: &mut Scene,
     ocr_doc: &OcrDocument,
     selected_rects: &[RectF],
-    text_engine: &mut TextEngine,
     doc_to_phys: Affine,
-    ui_logical_to_phys: Affine,
-    viewport_logical: (f32, f32),
 ) {
     let line_fill = Color::from_rgba8(56, 189, 248, 30);
     let line_stroke = Color::from_rgba8(56, 189, 248, 125);
@@ -43,55 +41,49 @@ pub fn draw_ocr_overlay(
         let kr = to_kurbo_rect(*r);
         scene.fill(Fill::NonZero, doc_to_phys, sel_fill, None, &kr);
     }
+}
 
-    let hint = if ocr_doc.is_empty() {
+pub(crate) fn live_hint(ocr_doc: &OcrDocument) -> &'static str {
+    if ocr_doc.is_empty() {
         i18n::t().ocr_hint_empty
     } else {
         i18n::t().ocr_hint_live
-    };
-    draw_ocr_hint(
-        scene,
-        text_engine,
-        ui_logical_to_phys,
-        viewport_logical,
-        hint,
-    );
+    }
 }
 
 pub fn draw_ocr_hint(
     scene: &mut Scene,
     text_engine: &mut TextEngine,
-    ui_logical_to_phys: Affine,
-    viewport_logical: (f32, f32),
+    tr: Affine,
+    viewport: (f32, f32),
     hint: &str,
+    dark: bool,
+    avoid: &[RectF],
 ) {
-    let (tw, _) = text_engine.measure_text(hint, 11.0, None);
-    let pill_w = tw + 16.0;
-    let px = (viewport_logical.0 - pill_w - 10.0).max(8.0);
-    let py = 8.0f32;
-    let pill = RoundedRect::new(
-        f64::from(px),
-        f64::from(py),
-        f64::from(px + pill_w),
-        f64::from(py + 22.0),
-        6.0,
-    );
-    scene.fill(
-        Fill::NonZero,
-        ui_logical_to_phys,
-        Color::from_rgba8(24, 24, 27, 225),
-        None,
-        &pill,
-    );
-    text_engine.draw_text(
-        scene,
-        hint,
-        PointF::new(px + 8.0, py + 4.0),
-        11.0,
-        ColorRgba::WHITE,
-        None,
-        ui_logical_to_phys,
-    );
+    let pal = crate::theme::Palette::resolve(dark);
+    let max_width = (viewport.0 - 32.).max(1.);
+    let label = text_engine.build_layout(hint, 11., pal.text_primary, Some(max_width));
+    let width = label.width().ceil() + 16.;
+    let height = label.height().ceil() + 10.;
+    if height > viewport.1 - 12. || width > viewport.0 - 12. {
+        return;
+    }
+    let x = viewport.0 - width - 6.;
+    let mut y = 6.;
+    for _ in 0..=avoid.len() {
+        let next = avoid.iter().find(|r| {
+            r.width > 0. && r.right() + 6. > x && r.bottom() + 6. > y && r.y - 6. < y + height
+        });
+        let Some(r) = next else {
+            break;
+        };
+        y = r.bottom() + 6.;
+    }
+    if y + height > viewport.1 - 6. {
+        return;
+    }
+    crate::toolbar::panel(scene, RectF::new(x, y, width, height), pal, tr);
+    TextEngine::paint(scene, &label, PointF::new(x + 8., y + 5.), tr);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +135,7 @@ pub struct PinWindowView<'a> {
     pub hidden_text_node: Option<NodeId>,
     /// Label the button under the cursor (the hover delay has elapsed).
     pub show_tooltip: bool,
+    pub toolbar_controls: crate::toolbar::ToolbarControls,
     /// Bindings named in tooltips.
     pub shortcuts: &'a ShortcutConfig,
 }
@@ -195,14 +188,15 @@ pub fn draw_pin_window(
     if view.ocr_mode
         && let Some(ocr_doc) = &view.doc.ocr_cache
     {
-        draw_ocr_overlay(
+        draw_ocr_overlay(scene, ocr_doc, view.ocr_selected_rects, doc_to_pin_phys);
+        draw_ocr_hint(
             scene,
-            ocr_doc,
-            view.ocr_selected_rects,
             text_engine,
-            doc_to_pin_phys,
             ui_to_phys,
             view.image_logical,
+            live_hint(ocr_doc),
+            view.toolbar_controls.dark,
+            &[],
         );
     }
     scene.pop_layer();
@@ -230,11 +224,20 @@ pub fn draw_pin_window(
     let mut layout = PinOverlayLayout::default();
 
     if view.is_hovered && !view.is_editing && !view.ocr_mode {
-        layout.action_buttons = draw_pin_action_bar(scene, img_w, view.hover_point, ui_to_phys);
+        layout.action_buttons = draw_pin_action_bar(
+            scene,
+            (
+                img_w.min(view.viewport_logical.0),
+                img_h.min(view.viewport_logical.1),
+            ),
+            view.hover_point,
+            view.toolbar_controls.dark,
+            ui_to_phys,
+        );
     }
 
     if view.is_editing {
-        let state = ToolbarState::new(
+        let mut state = ToolbarState::new(
             view.doc,
             view.active_tool,
             view.filter_mode,
@@ -243,6 +246,7 @@ pub fn draw_pin_window(
             view.ocr_mode,
             view.hover_point,
         );
+        state.controls = view.toolbar_controls;
         layout.toolbar = draw_pin_editing_toolbar(
             scene,
             PointF::new(0.0, img_h + 6.0),
@@ -253,33 +257,27 @@ pub fn draw_pin_window(
         );
     }
 
-    if view.show_tooltip
-        && let Some(hover) = view.hover_point
-    {
-        let action = layout
-            .action_buttons
-            .iter()
-            .find(|(_, r)| r.contains(hover))
-            .map(|&(kind, rect)| (pin_action_tooltip(kind, view.shortcuts), rect));
-        let tool = || {
-            let button = layout
-                .toolbar
-                .buttons
-                .iter()
-                .find(|b| b.rect.contains(hover))?;
-            let text = toolbar_tooltip(button.kind, ToolbarSurface::Pin, view.shortcuts)?;
-            Some((text, button.rect))
-        };
-        if let Some((text, anchor)) = action.or_else(tool) {
-            draw_tooltip(
-                scene,
-                text_engine,
-                &text,
-                anchor,
-                view.viewport_logical,
-                ui_to_phys,
-            );
-        }
+    let hover = view.hover_point.filter(|_| view.show_tooltip);
+    let action = hover
+        .and_then(|pt| layout.action_buttons.iter().find(|(_, r)| r.contains(pt)))
+        .map(|&(kind, rect)| (pin_action_tooltip(kind, view.shortcuts), rect));
+    let tool = || {
+        let button = layout
+            .toolbar
+            .tooltip_target(view.toolbar_controls.focus, hover)?;
+        let text = toolbar_tooltip(button.kind, ToolbarSurface::Pin, view.shortcuts)?;
+        Some((text, layout.toolbar.tooltip_anchor(button.rect)))
+    };
+    if let Some((text, anchor)) = action.or_else(tool) {
+        draw_tooltip(
+            scene,
+            text_engine,
+            &text,
+            anchor,
+            view.viewport_logical,
+            view.toolbar_controls.dark,
+            ui_to_phys,
+        );
     }
 
     layout

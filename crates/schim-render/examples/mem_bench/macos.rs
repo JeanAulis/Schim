@@ -337,6 +337,7 @@ pub fn run() {
                         ocr_mode: false,
                         ocr_selected_rects: &[],
                         show_tooltip: false,
+                        toolbar_controls: Default::default(),
                         show_stroke_hud: false,
                         shortcuts: &ShortcutConfig::default(),
                     };
@@ -420,6 +421,7 @@ pub fn run() {
                     stroke_width: 3.0,
                     hidden_text_node: None,
                     show_tooltip: false,
+                    toolbar_controls: Default::default(),
                     shortcuts: &ShortcutConfig::default(),
                 };
                 draw_pin_window(&mut pin_scene, &view, &mut te);

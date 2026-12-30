@@ -317,7 +317,7 @@ catalog! {
     opt_lang_en => { zh: "English", en: "English" },
 
     pref_appearance => { zh: "外观", en: "Appearance" },
-    pref_appearance_desc => { zh: "设置窗口浅色或深色外观，切换后立即生效", en: "Light or dark appearance for Settings, applies immediately" },
+    pref_appearance_desc => { zh: "设置和浮动工具栏的外观，切换后立即生效", en: "Applies immediately to Settings and floating controls" },
     opt_theme_system => { zh: "跟随系统 (Auto)", en: "Follow System (Auto)" },
     opt_theme_light => { zh: "浅色", en: "Light" },
     opt_theme_dark => { zh: "深色", en: "Dark" },
@@ -677,6 +677,11 @@ catalog! {
     tip_undo => { zh: "撤销  {}", en: "Undo  {}" },
     tip_redo => { zh: "重做  {}", en: "Redo  {}" },
     tip_pin => { zh: "贴到屏幕  {}", en: "Pin to Screen  {}" },
+    toolbar_copy => { zh: "复制", en: "Copy" },
+    toolbar_done => { zh: "完成", en: "Done" },
+    toolbar_more => { zh: "更多操作", en: "More actions" },
+    tip_original_pixels => { zh: "{} · 读取未遮挡的原图", en: "{} · Reads the original, including masked areas" },
+    tip_pin_unlock => { zh: "{} · 按 {} 解除穿透", en: "{} · Press {} to unlock" },
     tip_ocr => { zh: "识字 (OCR)  {}", en: "Live Text (OCR)  {}" },
     tip_translate => { zh: "翻译", en: "Translate" },
     tip_record_mp4 => { zh: "录制 MP4", en: "Record MP4" },
@@ -685,7 +690,7 @@ catalog! {
     tip_save => { zh: "保存  {}", en: "Save  {}" },
     tip_save_as => { zh: "另存为…  {}", en: "Save As…  {}" },
     tip_save_as_no_key => { zh: "另存为…", en: "Save As…" },
-    tip_confirm => { zh: "复制并完成  {}", en: "Copy and Finish  {}" },
+    tip_confirm => { zh: "复制并退出  {}", en: "Copy and close  {}" },
     tip_cancel => { zh: "取消  {}", en: "Cancel  {}" },
     tip_copy => { zh: "复制  {}", en: "Copy  {}" },
     tip_done_editing => { zh: "完成编辑  {}", en: "Done Editing  {}" },
@@ -694,6 +699,7 @@ catalog! {
     tip_pin_close => { zh: "关闭贴图  {}", en: "Close Pin  {}" },
 
     // ── Translation ─────────────────────────────────────────────────────────
+    tr_original_notice => { zh: "识别会读取被遮挡的原文，云翻译会将文字发给所选服务", en: "OCR reads masked text too. Cloud translation sends it to the selected provider." },
     tr_recognizing => { zh: "识别中…", en: "Recognizing…" },
     tr_no_text => { zh: "未识别到文字，请重新框选", en: "No text found. Select again." },
     tr_translating => { zh: "翻译中…", en: "Translating…" },
@@ -772,7 +778,7 @@ catalog! {
     quick_ocr_failed => { zh: "文字识别失败 · 请重新框选 · Esc 退出", en: "OCR failed · Select again · Esc to exit" },
     quick_ocr_copy_failed => { zh: "复制文字失败 · 请重新框选 · Esc 退出", en: "Copy failed · Select again · Esc to exit" },
     ocr_hint_empty => { zh: "未识别到文字 · Esc 退出识字", en: "No text found · Esc to exit" },
-    ocr_hint_live => { zh: "实况选词：拖拽框选局部文字自动复制 · Esc 退出识字", en: "Live Text: drag over text to copy it · Esc to exit" },
+    ocr_hint_live => { zh: "识别原图，含遮挡处 · 拖选后自动复制 · Esc 退出", en: "OCR reads masked text too · Drag to copy · Esc to exit" },
 
     // ── Recording HUD ───────────────────────────────────────────────────────
     hud_stop => { zh: "■ 停止", en: "■ Stop" },

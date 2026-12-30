@@ -19,6 +19,7 @@ mod logging;
 mod ocr_job;
 #[cfg(target_os = "macos")]
 mod ocr_worker;
+mod toolbar_input;
 mod translate;
 mod translation_ui;
 #[cfg(not(target_os = "macos"))]
@@ -1980,6 +1981,7 @@ impl SchimApp {
             }
         }
         let old_lang = self.config.language;
+        let appearance_changed = old_lang != new_cfg.language || self.config.theme != new_cfg.theme;
         let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts
             || matches!(
                 change,
@@ -2035,6 +2037,9 @@ impl SchimApp {
         }
         let export_opts = self.config.screenshot_export_options();
         for session in self.capture_sessions.values_mut() {
+            if appearance_changed || shortcuts_changed {
+                session.refresh_controls();
+            }
             session.set_runtime_prefs(
                 self.config.color_format,
                 self.config.ocr_accuracy.is_accurate(),
@@ -2045,6 +2050,9 @@ impl SchimApp {
             );
         }
         for pin in self.pins.values_mut() {
+            if appearance_changed || shortcuts_changed {
+                pin.refresh_controls();
+            }
             pin.set_runtime_prefs(
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
@@ -3320,7 +3328,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             if let Some(session) = self.capture_sessions.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
-                        session.render(&gpu, filters, &mut self.text_engine);
+                        session.render(&gpu, filters, &mut self.text_engine, self.config.theme);
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        session.on_theme_changed(theme);
                     }
                     WindowEvent::Resized(size) => {
                         session.resize(&gpu, size.width, size.height);
@@ -3362,7 +3373,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        pin.render(&gpu, filters, te);
+                        pin.render(&gpu, filters, te, self.config.theme);
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        pin.on_theme_changed(theme);
                     }
                     WindowEvent::Resized(size) => {
                         pin.resize_surface(&gpu, size.width, size.height);

@@ -53,6 +53,7 @@ pub(crate) enum Icon {
     LogDoc,
     Message,
     Search,
+    More,
     Update,
     Brand,
     ChevronDown,
@@ -367,6 +368,13 @@ impl Icon {
                     ]
                 }
             }
+            Self::More => {
+                const {
+                    &[solid(
+                        "M3 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0 M17 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
+                    )]
+                }
+            }
             Self::Search => {
                 const {
                     &[line(
@@ -469,7 +477,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 43] = [
+    const ALL: [Icon; 44] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -503,6 +511,7 @@ mod tests {
         Icon::Keyboard,
         Icon::LogDoc,
         Icon::Search,
+        Icon::More,
         Icon::Update,
         Icon::Brand,
         Icon::Message,

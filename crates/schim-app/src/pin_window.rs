@@ -32,6 +32,7 @@ use crate::editor_helpers::{
 use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest};
 use crate::settings_window::{key_event_to_binding, shortcut_modifiers};
+use crate::toolbar_input::{Navigation, ToolbarInput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinEventOutcome {
@@ -92,6 +93,7 @@ pub struct PinWindow {
     ocr_accurate: bool,
     cursor_view: PointF,
     layout: PinOverlayLayout,
+    toolbar_input: ToolbarInput,
     drag_mode: PinDragMode,
     ime_edit: Option<ActiveImeEdit>,
     modifiers: ModifiersState,
@@ -192,6 +194,7 @@ impl PinWindow {
             ocr_accurate,
             cursor_view: PointF::new(0.0, 0.0),
             layout: PinOverlayLayout::default(),
+            toolbar_input: ToolbarInput::default(),
             drag_mode: PinDragMode::None,
             ime_edit: None,
             modifiers: ModifiersState::empty(),
@@ -260,11 +263,23 @@ impl PinWindow {
         gpu.resize_surface(&mut self.win_surface, phys_w, phys_h);
     }
 
+    pub fn refresh_controls(&self) {
+        if self.is_editing || self.is_hovered || self.ocr_mode {
+            self.window.request_redraw();
+        }
+    }
+
+    pub fn on_theme_changed(&mut self, theme: winit::window::Theme) {
+        self.toolbar_input.appearance.changed(theme);
+        self.refresh_controls();
+    }
+
     pub fn render(
         &mut self,
         gpu: &GpuContext,
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
+        theme: schim_core::ThemeMode,
     ) {
         // Filters run on the pin's GPU layer, so the compressed CPU frame stays compressed.
         let resolved_filters = if self.has_filter_nodes() {
@@ -300,11 +315,19 @@ impl PinWindow {
             active_color: self.active_color,
             stroke_width: self.active_stroke_width(),
             hidden_text_node,
+            toolbar_controls: self.toolbar_input.view(
+                theme,
+                &self.window,
+                self.is_editing || self.is_hovered || self.ocr_mode,
+            ),
             show_tooltip: self.is_hovered && self.tooltip.is_visible(),
             shortcuts: &self.shortcuts,
         };
 
         self.layout = draw_pin_window(&mut self.scene, &view, text_engine);
+        if self.toolbar_input.sync(&self.layout.toolbar) {
+            self.window.request_redraw();
+        }
         let (dest, src) =
             pin_base_dest_phys(&view, self.base_layer.width(), self.base_layer.height());
         let base = BaseDraw {
@@ -340,6 +363,9 @@ impl PinWindow {
     }
 
     pub fn focus_lost(&mut self) {
+        if self.toolbar_input.dismiss() {
+            self.refresh_controls();
+        }
         self.clicks.reset();
         self.modifiers = ModifiersState::empty();
     }
@@ -358,6 +384,7 @@ impl PinWindow {
     }
 
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> PinEventOutcome {
+        let lost_focus = self.toolbar_input.controls.focus.take().is_some();
         let outcome = self.handle_cursor_moved(phys_x, phys_y);
         let hovered = match self.drag_mode {
             PinDragMode::None => Some(self.layout.hover_target(self.cursor_view))
@@ -366,7 +393,7 @@ impl PinWindow {
         };
         let hid_tooltip = self.tooltip.set_hovered(hovered, Instant::now());
         match outcome {
-            PinEventOutcome::None if hid_tooltip => PinEventOutcome::Redraw,
+            PinEventOutcome::None if hid_tooltip || lost_focus => PinEventOutcome::Redraw,
             outcome => outcome,
         }
     }
@@ -445,6 +472,9 @@ impl PinWindow {
     }
 
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta) -> PinEventOutcome {
+        if self.toolbar_input.controls.expanded {
+            return PinEventOutcome::None;
+        }
         // Keep Pin canvas wheel gestures intact (zoom, Alt+wheel opacity); only adjust
         // stroke width when scrolling directly over the editing toolbar for a thickness tool.
         if self.is_editing
@@ -508,7 +538,20 @@ impl PinWindow {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> PinEventOutcome {
-        let hid_tooltip = state == ElementState::Pressed && self.tooltip.dismiss();
+        let mut hid_tooltip = false;
+        if state == ElementState::Pressed {
+            hid_tooltip = self.tooltip.dismiss();
+            hid_tooltip |= self.toolbar_input.controls.focus.take().is_some();
+            if self.toolbar_input.outside_press(
+                &self.layout.toolbar,
+                self.cursor_view,
+                button == MouseButton::Left,
+            ) {
+                self.clicks.reset();
+                return PinEventOutcome::Redraw;
+            }
+            hid_tooltip |= self.toolbar_input.controls.expanded;
+        }
         match self.handle_mouse_input(state, button, gpu, filters, text_engine) {
             PinEventOutcome::None if hid_tooltip => PinEventOutcome::Redraw,
             outcome => outcome,
@@ -779,12 +822,36 @@ impl PinWindow {
         }
 
         let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers);
-        if let Some(action) =
-            pressed_binding.and_then(|binding| self.shortcuts.pin_action_for(binding))
-        {
+        let shortcut = pressed_binding.and_then(|binding| self.shortcuts.pin_action_for(binding));
+        if self.is_editing && matches!(self.drag_mode, PinDragMode::None) {
+            let bound = shortcut.is_some() || pressed_binding == Some(self.shortcuts.local_ocr);
+            match self.toolbar_input.key(
+                logical_key,
+                self.modifiers,
+                event.repeat,
+                bound,
+                &self.layout.toolbar,
+            ) {
+                Navigation::Pass => {}
+                Navigation::Redraw => {
+                    self.tooltip.dismiss();
+                    return PinEventOutcome::Redraw;
+                }
+                Navigation::Activate(kind) => {
+                    self.tooltip.dismiss();
+                    return match self.handle_toolbar_button(kind, gpu, filters, text_engine) {
+                        PinEventOutcome::None => PinEventOutcome::Redraw,
+                        action => action,
+                    };
+                }
+            }
+        }
+        if let Some(action) = shortcut {
+            self.toolbar_input.dismiss();
             return self.apply_pin_action(action);
         }
         if pressed_binding == Some(self.shortcuts.local_ocr) {
+            self.toolbar_input.dismiss();
             self.toggle_ocr_mode();
             return PinEventOutcome::Redraw;
         }
@@ -862,7 +929,15 @@ impl PinWindow {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> PinEventOutcome {
+        if btn != ToolbarButtonKind::More {
+            self.toolbar_input.dismiss();
+        }
+        self.clicks.reset();
         match btn {
+            ToolbarButtonKind::More => {
+                self.toolbar_input.toggle();
+                PinEventOutcome::Redraw
+            }
             ToolbarButtonKind::Watermark => {
                 self.exit_ocr_mode();
                 self.active_tool = ToolKind::Select;
@@ -877,13 +952,11 @@ impl PinWindow {
                 self.exit_ocr_mode();
                 self.active_tool = t;
                 self.wheel_accum.reset();
-                self.sync_window_size();
                 PinEventOutcome::Redraw
             }
             ToolbarButtonKind::FilterMode(mode) => {
                 self.filter_mode = mode;
                 self.wheel_accum.reset();
-                self.sync_window_size();
                 PinEventOutcome::Redraw
             }
             ToolbarButtonKind::ColorSwatch(c) => {
@@ -982,6 +1055,7 @@ impl PinWindow {
         if let Some(ime) = self.ime_edit.take() {
             commit_ime_edit(ime, &mut self.doc);
         }
+        self.toolbar_input.dismiss();
         self.is_editing = false;
         self.doc.selected_node = None;
         self.sync_window_size();

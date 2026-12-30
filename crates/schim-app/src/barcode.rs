@@ -1,10 +1,10 @@
 //! On-demand, local decoding. Dropping the panel disconnects its result channel.
-use crate::translation_ui::{draw_text, layout_overlay_bar};
+use crate::translation_ui::layout_overlay_bar;
 use schim_core::{PhysicalRect, PointF, RectF, RgbaFrame, i18n};
 use schim_render::{
     Scene, TextEngine,
     kurbo::Affine,
-    toolbar::{bar_background, draw_text_action_background},
+    toolbar::{bar_background, draw_action_label, draw_text_action_background},
 };
 use std::sync::{Arc, Mutex, mpsc};
 use winit::window::Window;
@@ -141,6 +141,7 @@ impl Scan {
         toolbar: RectF,
         crop: RectF,
         p: PointF,
+        dark: bool,
     ) {
         if let State::Waiting(rx) = &self.state {
             match rx.try_recv() {
@@ -185,20 +186,19 @@ impl Scan {
             .reduce(RectF::union)
             .map(|r| r.expanded(4.));
         if let Some(bounds) = self.bounds {
-            bar_background(scene, bounds, 10., tr);
+            bar_background(scene, bounds, dark, tr);
         }
         for (i, (&rect, label)) in self.hits.iter().zip(items).enumerate() {
-            if i > 0 {
-                draw_text_action_background(
-                    scene,
-                    rect,
-                    false,
-                    rect.contains(p),
-                    i + 1 == self.hits.len(),
-                    tr,
-                );
-            }
-            draw_text(scene, te, scale, rect, label, bar.font);
+            let fg = draw_text_action_background(
+                scene,
+                rect,
+                false,
+                i > 0 && rect.contains(p),
+                i + 1 == self.hits.len(),
+                dark,
+                tr,
+            );
+            draw_action_label(scene, te, tr, rect, label, bar.font, fg);
         }
     }
 }
@@ -253,6 +253,7 @@ mod tests {
                 toolbar,
                 RectF::new(0., 0., width, 480.),
                 PointF::new(0., 0.),
+                width == 720.,
             );
             let bar = scan.bounds.unwrap();
             assert!(bar.x >= 0. && bar.right() <= width && bar.bottom() <= toolbar.y);

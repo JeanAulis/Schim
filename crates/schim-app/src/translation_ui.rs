@@ -1,14 +1,13 @@
 use crate::translate::{self, LANG};
 use schim_core::{
-    ColorRgba, PointF, RectF, SchimDocument,
+    PointF, RectF, SchimDocument,
     i18n::{self, Strings},
     translation::Block,
 };
 use schim_render::{
     Scene, TextEngine,
-    kurbo::{Affine, RoundedRect},
-    peniko::Fill,
-    toolbar::{bar_background, draw_text_action_background},
+    kurbo::Affine,
+    toolbar::{bar_background, draw_action_label, draw_text_action_background},
 };
 use std::sync::{
     Arc,
@@ -25,39 +24,8 @@ const LABEL_MIN_WIDTH: f32 = 36.0;
 const LABEL_MIN_HEIGHT: f32 = 32.0;
 const BAR_GAP: f32 = 3.0;
 const BAR_MARGIN: f32 = 6.0;
-pub(super) fn draw_text(
-    scene: &mut Scene,
-    te: &mut TextEngine,
-    scale: f32,
-    r: RectF,
-    text: &str,
-    font: f32,
-) {
-    let tr = Affine::scale(scale.into());
-    let width = (r.width - LABEL_PAD_X).max(1.);
-    let (w, h) = te.measure_text(text, font, Some(width));
-    let clip = RoundedRect::new(
-        r.x.into(),
-        r.y.into(),
-        r.right().into(),
-        r.bottom().into(),
-        6.,
-    );
-    scene.push_clip_layer(Fill::NonZero, tr, &clip);
-    te.draw_text(
-        scene,
-        text,
-        PointF::new(
-            r.x + ((r.width - w) * 0.5).max(0.),
-            r.y + ((r.height - h) * 0.5).max(0.),
-        ),
-        font,
-        ColorRgba::WHITE,
-        Some(width),
-        tr,
-    );
-    scene.pop_layer();
-}
+#[cfg(test)]
+use schim_core::ColorRgba;
 
 fn item_width(te: &mut TextEngine, text: &str, font: f32) -> f32 {
     (te.measure_text(text, font, None).0 + LABEL_PAD_X)
@@ -166,6 +134,56 @@ pub(super) fn layout_overlay_bar(
         row_y += row_height + gap;
     }
     OverlayBarLayout { rects, font }
+}
+
+/// Outside the command list so that the notice can neither shift action
+/// indices nor become a clipboard target. Keep the crop dimensions visible.
+fn place_notice(
+    te: &mut TextEngine,
+    text: &str,
+    bar: RectF,
+    crop: RectF,
+    toolbar: RectF,
+    viewport: (f32, f32),
+) -> Option<RectF> {
+    let width = (te.measure_text(text, 11., None).0.ceil() + LABEL_PAD_X + 2.)
+        .min(viewport.0 - 2. * BAR_MARGIN);
+    if width < 100. {
+        return None;
+    }
+    let height = te
+        .measure_text(text, 11., Some(width - LABEL_PAD_X))
+        .1
+        .ceil()
+        + 10.;
+    let x = (bar.center().x - width * 0.5).clamp(
+        BAR_MARGIN,
+        (viewport.0 - BAR_MARGIN - width).max(BAR_MARGIN),
+    );
+    let badge_y = if crop.y > 30. {
+        crop.y - 28.
+    } else {
+        crop.y + 8.
+    };
+    [
+        bar.y - height - 5.,
+        bar.bottom() + 5.,
+        badge_y - height - 6.,
+        badge_y + 28.,
+        toolbar.y - height - 6.,
+        toolbar.bottom() + 6.,
+        BAR_MARGIN,
+        viewport.1 - height - BAR_MARGIN,
+    ]
+    .into_iter()
+    .find(|&y| {
+        y >= BAR_MARGIN
+            && y + height <= viewport.1 - BAR_MARGIN
+            && (y + height <= bar.y - 4. || y >= bar.bottom() + 4.)
+            && (y + height <= badge_y - 4. || y >= badge_y + 26.)
+            && (toolbar.height <= 0. || y + height <= toolbar.y - 4. || y >= toolbar.bottom() + 4.)
+    })
+    .map(|y| RectF::new(x, y, width, height))
 }
 
 fn place_compare_card(
@@ -286,6 +304,7 @@ pub struct Overlay {
     compare: bool,
     hits: Vec<RectF>,
     bar: Option<RectF>,
+    notice: Option<RectF>,
     card: Option<RectF>,
     copy_result: Option<(usize, bool)>,
 }
@@ -401,7 +420,10 @@ impl Overlay {
         }
     }
     pub fn contains(&self, p: PointF) -> bool {
-        self.bar.is_some_and(|r| r.contains(p)) || self.card.is_some_and(|r| r.contains(p))
+        [self.bar, self.card, self.notice]
+            .into_iter()
+            .flatten()
+            .any(|r| r.contains(p))
     }
 
     pub fn back(&mut self) -> bool {
@@ -538,6 +560,7 @@ impl Overlay {
         toolbar: RectF,
         doc: &SchimDocument,
         p: PointF,
+        dark: bool,
     ) {
         if self
             .copy_result
@@ -546,6 +569,7 @@ impl Overlay {
             self.copy_result = None
         }
         self.bar = None;
+        self.notice = None;
         self.card = None;
         self.hits.clear();
         if self.status.is_none() && self.blocks.is_empty() {
@@ -569,8 +593,13 @@ impl Overlay {
                 right - left + 8.,
                 last.bottom() - first.y + 8.,
             );
-            bar_background(scene, bounds, 10., tr);
+            bar_background(scene, bounds, dark, tr);
             self.bar = Some(bounds);
+            self.notice = place_notice(te, t.tr_original_notice, bounds, crop, toolbar, viewport);
+            if let Some(rect) = self.notice {
+                let fg = bar_background(scene, rect, dark, tr);
+                draw_action_label(scene, te, tr, rect, t.tr_original_notice, 11., fg);
+            }
         }
         for (i, r) in layout.rects.iter().enumerate() {
             let active = if self.choosing {
@@ -579,12 +608,13 @@ impl Overlay {
                 self.status.is_none() && i == 1 && self.compare
             };
             let hover = r.contains(p) && (self.status.is_none() || self.choosing || i != 0);
-            draw_text_action_background(
+            let fg = draw_text_action_background(
                 scene,
                 *r,
                 active,
                 hover,
                 !self.choosing && i + 1 == items.len(),
+                dark,
                 tr,
             );
             let label = match self.copy_result {
@@ -597,7 +627,7 @@ impl Overlay {
                 }
                 _ => items[i],
             };
-            draw_text(scene, te, s, *r, label, layout.font);
+            draw_action_label(scene, te, tr, *r, label, layout.font, fg);
             self.hits.push(*r);
         }
         if !self.choosing && self.compare && self.status.is_none() {
@@ -607,10 +637,12 @@ impl Overlay {
                 .find(|b| b.rect.contains(p))
                 .unwrap_or(&self.blocks[0]);
             let text = format!("{}\n\n{}", b.source, b.text);
-            if let Some(card) = place_compare_card(te, &text, viewport, toolbar, &layout.rects) {
+            let mut occupied = layout.rects;
+            occupied.extend(self.notice);
+            if let Some(card) = place_compare_card(te, &text, viewport, toolbar, &occupied) {
                 self.card = Some(card);
-                bar_background(scene, card, 9., tr);
-                draw_text(scene, te, s, card, &text, LABEL_FONT);
+                let fg = bar_background(scene, card, dark, tr);
+                draw_action_label(scene, te, tr, card, &text, LABEL_FONT, fg);
             }
         }
     }
@@ -772,6 +804,7 @@ mod i18n_layout_tests {
             toolbar,
             &doc,
             PointF::new(1., 1.),
+            false,
         );
         let t = i18n::t();
         let items = overlay.overlay_items(t, doc.translation.is_empty());
@@ -877,6 +910,44 @@ mod i18n_layout_tests {
         let (_tx, rx) = mpsc::channel::<Result<Vec<Block>, TranslateError>>();
         overlay.rx = Some(rx);
         assert_eq!(overlay.overlay_items(zh, false), [zh.tr_auth, zh.tr_close]);
+    }
+
+    #[test]
+    fn translation_notice_has_no_action_index_and_avoids_controls() {
+        let mut te = TextEngine::new();
+        for locale in Locale::ALL {
+            let t = locale.strings();
+            let labels = [
+                t.tr_show_source,
+                t.tr_compare,
+                t.tr_copy_source,
+                t.tr_copy_translation,
+                t.tr_target,
+                t.tr_close,
+            ];
+            for (vw, vh) in [(320., 400.), (680., 480.), (900., 584.)] {
+                for crop in [
+                    RectF::new(0., 0., vw, vh),
+                    RectF::new(60., 145., vw - 120., vh - 260.),
+                ] {
+                    let toolbar = RectF::new(6., vh - 96., vw - 12., 83.);
+                    let layout = layout_overlay_bar(&mut te, &labels, crop, toolbar, (vw, vh));
+                    let bar = layout
+                        .rects
+                        .iter()
+                        .copied()
+                        .reduce(RectF::union)
+                        .unwrap()
+                        .expanded(4.);
+                    let notice =
+                        place_notice(&mut te, t.tr_original_notice, bar, crop, toolbar, (vw, vh))
+                            .unwrap();
+                    assert_eq!(layout.rects.len(), labels.len());
+                    assert!(!rects_overlap(&notice, &bar) && !rects_overlap(&notice, &toolbar));
+                    assert!(notice.x >= 0. && notice.right() <= vw && notice.bottom() <= vh);
+                }
+            }
+        }
     }
 
     #[test]

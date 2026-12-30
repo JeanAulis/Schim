@@ -6827,6 +6827,7 @@ mod tests {
         }
     }
 
+    mod editor;
     mod grouped;
     mod service_feedback;
 
