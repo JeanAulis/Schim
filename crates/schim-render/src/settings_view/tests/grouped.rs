@@ -28,9 +28,8 @@ fn grouped_settings_preserve_order_hit_targets_and_window_sizes() {
     let mut scene = Scene::new();
     let mut te = TextEngine::new();
     let shortcuts = ShortcutConfig::default();
-    let previous = i18n::locale();
     for locale in i18n::Locale::ALL {
-        i18n::set_locale(locale);
+        let _locale = crate::test_locale(locale);
         for dark in [false, true] {
             for (width, height, side, top) in [(820., 584., 176., 52.), (680., 480., 156., 46.)] {
                 let mut view = service_panel(&shortcuts);
@@ -128,7 +127,6 @@ fn grouped_settings_preserve_order_hit_targets_and_window_sizes() {
             }
         }
     }
-    i18n::set_locale(previous);
 }
 
 #[test]
@@ -260,9 +258,8 @@ fn request_filter_and_invalid_proxy_stay_visible_in_compact_windows() {
         .collect();
     let mut requests = RequestFilter::default();
     requests.open(&logs);
-    let previous = i18n::locale();
     for locale in i18n::Locale::ALL {
-        i18n::set_locale(locale);
+        let _locale = crate::test_locale(locale);
         let t = locale.strings();
         for dark in [false, true] {
             let mut view = service_panel(&shortcuts);
@@ -338,7 +335,6 @@ fn request_filter_and_invalid_proxy_stay_visible_in_compact_windows() {
             preview(&scene, &view, "Validation");
         }
     }
-    i18n::set_locale(previous);
 }
 
 #[test]

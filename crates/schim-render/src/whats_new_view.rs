@@ -653,7 +653,7 @@ mod tests {
         ];
 
         for locale in i18n::Locale::ALL {
-            i18n::set_locale(locale);
+            let _locale = crate::test_locale(locale);
             for dark in [true, false] {
                 for state in [
                     WhatsNewState::Loading,

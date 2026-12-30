@@ -43,14 +43,13 @@ fn editor_controls_never_change_export_or_move_the_pin() {
     let mut te = TextEngine::new();
     let mut scene = Scene::new();
     let shortcuts = ShortcutConfig::default();
-    let previous = i18n::locale();
     for (locale, dark, scale) in [
         (i18n::Locale::ZhHans, false, 1.),
         (i18n::Locale::En, true, 1.25),
         (i18n::Locale::ZhHans, true, 1.5),
         (i18n::Locale::En, false, 2.),
     ] {
-        i18n::set_locale(locale);
+        let _locale = crate::test_locale(locale);
         let save = |name: &str, w: f32, image: &RgbaFrame| {
             let mode = if dark { "dark" } else { "light" };
             std::fs::write(
@@ -300,7 +299,6 @@ fn editor_controls_never_change_export_or_move_the_pin() {
             filters.release_layer(base.id());
         }
     }
-    i18n::set_locale(previous);
 }
 
 #[test]
@@ -316,9 +314,8 @@ fn recording_and_scroll_previews_keep_the_thumbnail_clear() {
     let mut te = TextEngine::new();
     let mut scene = Scene::new();
     let shortcuts = ShortcutConfig::default();
-    let previous = i18n::locale();
     for locale in i18n::Locale::ALL {
-        i18n::set_locale(locale);
+        let _locale = crate::test_locale(locale);
         for dark in [false, true] {
             let scale = 2.;
             let save = |name: &str, image: &RgbaFrame| {
@@ -430,5 +427,4 @@ fn recording_and_scroll_previews_keep_the_thumbnail_clear() {
             }
         }
     }
-    i18n::set_locale(previous);
 }

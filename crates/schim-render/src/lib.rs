@@ -51,6 +51,34 @@ pub use whats_new_view::{
     whats_new_window_bg,
 };
 
+/// The catalog is process-wide. Keep other bilingual tests from changing
+/// language halfway through a frame, and restore the old one on unwind.
+#[cfg(test)]
+fn test_locale(locale: schim_core::i18n::Locale) -> impl Drop {
+    use schim_core::i18n;
+    use std::sync::{Mutex, MutexGuard};
+
+    static LANGUAGE: Mutex<()> = Mutex::new(());
+    struct Guard {
+        previous: i18n::Locale,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            i18n::set_locale(self.previous);
+        }
+    }
+
+    let lock = LANGUAGE.lock().unwrap_or_else(|err| err.into_inner());
+    let previous = i18n::locale();
+    i18n::set_locale(locale);
+    Guard {
+        previous,
+        _lock: lock,
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum RenderError {
     #[error("GPU initialization failed: {0}")]

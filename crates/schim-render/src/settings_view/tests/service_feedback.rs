@@ -59,7 +59,7 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
         .map(|g| crate::FilterPipelineCache::new(g.clone()));
     let mut backdrop = None;
     for locale in i18n::Locale::ALL {
-        i18n::set_locale(locale);
+        let _locale = crate::test_locale(locale);
         let t = locale.strings();
         let error = format!("{} (HTTP 407)", t.proxy_auth_failed);
         for dark in [false, true] {

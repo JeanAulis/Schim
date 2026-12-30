@@ -6012,7 +6012,7 @@ mod tests {
         let shortcuts = ShortcutConfig::default();
 
         for locale in i18n::Locale::ALL {
-            i18n::set_locale(locale);
+            let _locale = crate::test_locale(locale);
             for dark in [true, false] {
                 for cat in SettingsCategory::ALL {
                     let view = SettingsPanelView {
@@ -6763,7 +6763,7 @@ mod tests {
         };
 
         for locale in i18n::Locale::ALL {
-            i18n::set_locale(locale);
+            let _locale = crate::test_locale(locale);
             for size in [(820., 584.), (680., 480.)] {
                 for dark in [false, true] {
                     view.active_category = SettingsCategory::Shortcuts;
@@ -6872,7 +6872,7 @@ mod tests {
         let shortcuts = ShortcutConfig::default();
         let mut view = service_panel(&shortcuts);
         for locale in i18n::Locale::ALL {
-            i18n::set_locale(locale);
+            let _locale = crate::test_locale(locale);
             view.status_message = i18n::t().form_dirty;
             for cat in [SettingsCategory::Translation, SettingsCategory::Proxy] {
                 view.active_category = cat;
