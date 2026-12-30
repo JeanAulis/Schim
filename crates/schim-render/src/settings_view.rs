@@ -4,7 +4,9 @@ use schim_core::i18n;
 mod feedback;
 mod navigation;
 mod presets;
+mod requests;
 use presets::{draw_annotation_defaults, draw_destination_link};
+pub use requests::RequestFilter;
 mod services;
 pub use feedback::{DialogView, FeedbackView, draw_settings_with_feedback};
 pub use navigation::{Destination, SettingsNavigation, SettingsSearch};
@@ -26,6 +28,7 @@ use vello::peniko::{Color, Fill};
 use crate::canvas::{to_kurbo_rect, to_peniko};
 use crate::icons::{Icon, draw_icon};
 use crate::text::{TextEngine, TextStyle};
+use crate::theme::Palette;
 
 // ── Window Geometry ──────────────────────────────────────────────────────────
 
@@ -90,234 +93,6 @@ const WEIGHT_REGULAR: u16 = 400;
 const WEIGHT_MEDIUM: u16 = 500;
 const WEIGHT_SEMIBOLD: u16 = 600;
 
-// ── Theme Palettes (Dark & Light) ────────────────────────────────────────────
-
-#[derive(Clone, Copy)]
-struct Palette {
-    bg_sidebar: Color,
-    bg_window: Color,
-    bg_card: Color,
-    bg_log_well: Color,
-    bg_log_zebra: Color,
-
-    bg_sidebar_active: Color,
-    text_active: ColorRgba,
-    switch_off: Color,
-    bg_sidebar_hover: Color,
-
-    bg_control: Color,
-    bg_control_hover: Color,
-    border_control: Color,
-
-    bg_keycap: Color,
-    bg_keycap_hover: Color,
-    bg_keycap_shadow: Color,
-    border_keycap: Color,
-
-    bg_menu: Color,
-    bg_menu_hover: Color,
-    bg_menu_shadow_step: Color,
-
-    border_structural: Color,
-    border_card: Color,
-    border_divider: Color,
-    border_menu: Color,
-    swatch_ring: Color,
-
-    accent_fill: Color,
-    accent_fill_hover: Color,
-    accent_recording_bg: Color,
-    accent_recording_fg: ColorRgba,
-    accent_focus_border: Color,
-    accent_mark: Color,
-
-    badge_bg: Color,
-    badge_fg: ColorRgba,
-    badge_pending_bg: Color,
-    badge_pending_fg: ColorRgba,
-    sidebar_pending_dot: Color,
-
-    banner_bg: Color,
-    banner_border: Color,
-    banner_fg: ColorRgba,
-
-    conflict_bg: Color,
-    conflict_border: Color,
-    scrollbar_thumb: Color,
-
-    text_heading: ColorRgba,
-    text_primary: ColorRgba,
-    text_control: ColorRgba,
-    text_on_accent: ColorRgba,
-    text_sidebar_idle: ColorRgba,
-    text_sidebar_hover: ColorRgba,
-    text_section: ColorRgba,
-    text_muted: ColorRgba,
-    text_status_err: ColorRgba,
-
-    log_text_msg: ColorRgba,
-    log_lvl_err: ColorRgba,
-    log_lvl_warn: ColorRgba,
-    log_lvl_info: ColorRgba,
-    log_lvl_debug: ColorRgba,
-
-    icon_active: Color,
-    icon_idle: Color,
-    icon_hover: Color,
-}
-
-impl Palette {
-    const DARK: Self = Self {
-        bg_sidebar: Color::from_rgba8(25, 27, 29, 255),
-        bg_window: Color::from_rgba8(32, 33, 35, 255),
-        bg_card: Color::from_rgba8(41, 43, 46, 255),
-        bg_log_well: Color::from_rgba8(17, 17, 20, 255),
-        bg_log_zebra: Color::from_rgba8(255, 255, 255, 9),
-
-        text_active: ColorRgba::new(255, 177, 153, 255),
-        switch_off: Color::from_rgba8(152, 158, 164, 255),
-        bg_sidebar_active: Color::from_rgba8(81, 51, 46, 255),
-        bg_sidebar_hover: Color::from_rgba8(255, 255, 255, 11),
-
-        bg_control: Color::from_rgba8(52, 55, 59, 255),
-        bg_control_hover: Color::from_rgba8(64, 68, 73, 255),
-        border_control: Color::TRANSPARENT,
-
-        bg_keycap: Color::from_rgba8(52, 55, 59, 255),
-        bg_keycap_hover: Color::from_rgba8(57, 57, 65, 255),
-        bg_keycap_shadow: Color::from_rgba8(0, 0, 0, 100),
-        border_keycap: Color::from_rgba8(255, 255, 255, 16),
-
-        bg_menu: Color::from_rgba8(38, 38, 44, 255),
-        bg_menu_hover: Color::from_rgba8(255, 255, 255, 20),
-        bg_menu_shadow_step: Color::from_rgba8(0, 0, 0, 44),
-
-        border_structural: Color::from_rgba8(255, 255, 255, 15),
-        border_card: Color::from_rgba8(255, 255, 255, 14),
-        border_divider: Color::from_rgba8(255, 255, 255, 13),
-        border_menu: Color::from_rgba8(255, 255, 255, 28),
-        swatch_ring: Color::from_rgba8(255, 255, 255, 48),
-
-        accent_fill: Color::from_rgba8(255, 152, 125, 255),
-        accent_fill_hover: Color::from_rgba8(255, 168, 143, 255),
-        accent_recording_bg: Color::from_rgba8(81, 51, 46, 255),
-        accent_recording_fg: ColorRgba::new(255, 177, 153, 255),
-        accent_focus_border: Color::from_rgba8(121, 178, 250, 255),
-        accent_mark: Color::from_rgba8(255, 177, 153, 255),
-
-        badge_bg: Color::from_rgba8(255, 255, 255, 15),
-        badge_fg: ColorRgba::new(156, 156, 166, 255),
-        badge_pending_bg: Color::from_rgba8(196, 150, 82, 34),
-        badge_pending_fg: ColorRgba::new(214, 186, 142, 255),
-        sidebar_pending_dot: Color::from_rgba8(255, 152, 125, 255),
-
-        banner_bg: Color::from_rgba8(35, 33, 31, 255),
-        banner_border: Color::from_rgba8(206, 170, 116, 48),
-        banner_fg: ColorRgba::new(222, 214, 200, 255),
-
-        conflict_bg: Color::from_rgba8(185, 72, 72, 34),
-        conflict_border: Color::from_rgba8(216, 98, 98, 120),
-        scrollbar_thumb: Color::from_rgba8(255, 255, 255, 44),
-
-        text_heading: ColorRgba::new(246, 246, 244, 255),
-        text_primary: ColorRgba::new(246, 246, 244, 255),
-        text_control: ColorRgba::new(232, 232, 237, 255),
-        text_on_accent: ColorRgba::new(50, 21, 12, 255),
-        text_sidebar_idle: ColorRgba::new(209, 213, 213, 255),
-        text_sidebar_hover: ColorRgba::new(214, 214, 222, 255),
-        text_section: ColorRgba::new(179, 185, 191, 255),
-        text_muted: ColorRgba::new(179, 185, 191, 255),
-        text_status_err: ColorRgba::new(255, 166, 150, 255),
-
-        log_text_msg: ColorRgba::new(208, 208, 216, 255),
-        log_lvl_err: ColorRgba::new(255, 166, 150, 255),
-        log_lvl_warn: ColorRgba::new(244, 192, 120, 255),
-        log_lvl_info: ColorRgba::new(206, 208, 211, 255),
-        log_lvl_debug: ColorRgba::new(179, 185, 191, 255),
-
-        icon_active: Color::from_rgba8(255, 177, 153, 255),
-        icon_idle: Color::from_rgba8(179, 185, 191, 255),
-        icon_hover: Color::from_rgba8(192, 192, 202, 255),
-    };
-
-    const LIGHT: Self = Self {
-        bg_sidebar: Color::from_rgba8(240, 240, 237, 255),
-        bg_window: Color::from_rgba8(248, 248, 246, 255),
-        bg_card: Color::from_rgba8(255, 255, 255, 255),
-        bg_log_well: Color::from_rgba8(250, 249, 247, 255),
-        bg_log_zebra: Color::from_rgba8(0, 0, 0, 9),
-
-        text_active: ColorRgba::new(150, 49, 30, 255),
-        switch_off: Color::from_rgba8(131, 136, 138, 255),
-        bg_sidebar_active: Color::from_rgba8(250, 227, 218, 255),
-        bg_sidebar_hover: Color::from_rgba8(0, 0, 0, 10),
-
-        bg_control: Color::from_rgba8(245, 246, 243, 255),
-        bg_control_hover: Color::from_rgba8(231, 233, 228, 255),
-        border_control: Color::from_rgba8(212, 214, 209, 255),
-
-        bg_keycap: Color::from_rgba8(245, 246, 243, 255),
-        bg_keycap_hover: Color::from_rgba8(234, 233, 229, 255),
-        bg_keycap_shadow: Color::from_rgba8(0, 0, 0, 18),
-        border_keycap: Color::from_rgba8(0, 0, 0, 24),
-
-        bg_menu: Color::from_rgba8(255, 255, 255, 255),
-        bg_menu_hover: Color::from_rgba8(0, 0, 0, 15),
-        bg_menu_shadow_step: Color::from_rgba8(0, 0, 0, 11),
-
-        border_structural: Color::from_rgba8(0, 0, 0, 20),
-        border_card: Color::from_rgba8(0, 0, 0, 21),
-        border_divider: Color::from_rgba8(0, 0, 0, 20),
-        border_menu: Color::from_rgba8(0, 0, 0, 30),
-        swatch_ring: Color::from_rgba8(0, 0, 0, 36),
-
-        accent_fill: Color::from_rgba8(184, 63, 39, 255),
-        accent_fill_hover: Color::from_rgba8(162, 50, 30, 255),
-        accent_recording_bg: Color::from_rgba8(250, 227, 218, 255),
-        accent_recording_fg: ColorRgba::new(150, 49, 30, 255),
-        accent_focus_border: Color::from_rgba8(21, 104, 191, 255),
-        accent_mark: Color::from_rgba8(150, 49, 30, 255),
-
-        badge_bg: Color::from_rgba8(0, 0, 0, 14),
-        badge_fg: ColorRgba::new(98, 98, 108, 255),
-        badge_pending_bg: Color::from_rgba8(184, 126, 36, 26),
-        badge_pending_fg: ColorRgba::new(146, 94, 22, 255),
-        sidebar_pending_dot: Color::from_rgba8(184, 63, 39, 255),
-
-        banner_bg: Color::from_rgba8(248, 243, 234, 255),
-        banner_border: Color::from_rgba8(184, 138, 64, 64),
-        banner_fg: ColorRgba::new(72, 58, 38, 255),
-
-        conflict_bg: Color::from_rgba8(204, 58, 58, 22),
-        conflict_border: Color::from_rgba8(196, 64, 64, 120),
-        scrollbar_thumb: Color::from_rgba8(0, 0, 0, 48),
-
-        text_heading: ColorRgba::new(32, 35, 35, 255),
-        text_primary: ColorRgba::new(32, 35, 35, 255),
-        text_control: ColorRgba::new(42, 42, 48, 255),
-        text_on_accent: ColorRgba::new(255, 255, 255, 255),
-        text_sidebar_idle: ColorRgba::new(66, 71, 71, 255),
-        text_sidebar_hover: ColorRgba::new(34, 34, 40, 255),
-        text_section: ColorRgba::new(92, 98, 100, 255),
-        text_muted: ColorRgba::new(92, 98, 100, 255),
-        text_status_err: ColorRgba::new(172, 48, 44, 255),
-
-        log_text_msg: ColorRgba::new(48, 48, 56, 255),
-        log_lvl_err: ColorRgba::new(172, 48, 44, 255),
-        log_lvl_warn: ColorRgba::new(133, 83, 0, 255),
-        log_lvl_info: ColorRgba::new(76, 83, 85, 255),
-        log_lvl_debug: ColorRgba::new(92, 98, 100, 255),
-
-        icon_active: Color::from_rgba8(150, 49, 30, 255),
-        icon_idle: Color::from_rgba8(92, 98, 100, 255),
-        icon_hover: Color::from_rgba8(54, 54, 62, 255),
-    };
-
-    const fn resolve(dark: bool) -> Self {
-        if dark { Self::DARK } else { Self::LIGHT }
-    }
-}
-
 /// Returns the opaque window background color matching the active Settings theme.
 pub const fn settings_window_bg(dark: bool) -> Color {
     Palette::resolve(dark).bg_window
@@ -365,6 +140,7 @@ pub enum DropdownId {
     SystemAudio,
     Microphone,
     CopyRecordingToClipboard,
+    LogRequest,
     LogLevel,
     LogToFile,
     LogMaxFileSize,
@@ -385,6 +161,7 @@ pub enum SettingsButtonKind {
     ShowUpdates,
     OpenUpdates,
     ShowFolders,
+    ViewServices,
     FindSettings,
     SearchItem(usize),
     EditField(ServiceField),
@@ -440,7 +217,7 @@ pub struct SettingsLayout {
     pub buttons: Vec<(SettingsButtonKind, RectF)>,
     /// Body actions before clipping, in reading order. Never used for pointer hits.
     pub body_actions: Vec<(SettingsButtonKind, RectF)>,
-    pub search_caret: Option<RectF>,
+    pub ime_caret: Option<RectF>,
     pub dropdown_items: Vec<(SettingsButtonKind, RectF)>,
     pub dropdown_menu_rect: Option<RectF>,
     pub field_positions: Vec<(ServiceField, RectF, Vec<(f32, usize)>)>,
@@ -722,11 +499,13 @@ pub fn draw_settings_panel(
             pad_x,
             content_start_y,
             content_w,
-            body_rect.bottom(),
         ),
     };
 
-    if let Some(target) = layout.target_rect {
+    if let Some(target) = layout.target_rect
+        && view.values.navigation.focus.is_none()
+        && view.values.service.invalid.is_none()
+    {
         let area = RectF::new(
             target.x + 1.,
             target.y + 1.,
@@ -775,6 +554,7 @@ pub fn draw_settings_panel(
     );
 
     if let Some(focus) = view.values.navigation.focus
+        && !matches!(focus,SettingsButtonKind::EditField(field) if view.values.service.focus==Some(field))
         && view.values.navigation.search.is_none()
         && let Some((_, r)) = layout.buttons.iter().find(|(k, _)| *k == focus)
     {
@@ -900,12 +680,7 @@ pub fn draw_settings_panel(
             ui_to_phys,
         );
         scene.pop_layer();
-        let danger = Palette {
-            text_on_accent: ColorRgba::WHITE,
-            accent_fill: Color::from_rgba8(198, 42, 49, 255),
-            accent_fill_hover: Color::from_rgba8(175, 30, 39, 255),
-            ..pal
-        };
+        let danger = pal.destructive();
         let btn_style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_on_accent);
         let confirm_w = (text_engine
             .measure_styled_text(confirm_label, btn_style, None)
@@ -1272,7 +1047,31 @@ fn draw_content_header(
     );
     let style = TextStyle::new(FONT_PAGE_TITLE, WEIGHT_SEMIBOLD, pal.text_heading);
     let x = main_x + view.pad_x();
-    let label = services::fit(te, title, style, right - x - 12.);
+    let badge = TextStyle::new(11., WEIGHT_MEDIUM, pal.text_status_err);
+    let (tw, th) = te.measure_styled_text(t.form_draft_badge, badge, None);
+    let dirty = view.values.service.dirty;
+    let label = services::fit(
+        te,
+        title,
+        style,
+        right - x - 12. - if dirty { tw + 26. } else { 0. },
+    );
+    if dirty {
+        let left = x + te.measure_styled_text(&label, style, None).0 + 10.;
+        let rr = RoundedRect::from_rect(
+            to_kurbo_rect(RectF::new(left, (h - 20.) / 2., tw + 14., 20.)),
+            5.,
+        );
+        scene.fill(Fill::NonZero, tr, pal.conflict_bg, None, &rr);
+        te.draw_styled_text(
+            scene,
+            t.form_draft_badge,
+            PointF::new(left + 7., (h - th) / 2.),
+            badge,
+            None,
+            tr,
+        );
+    }
     let th = te.measure_styled_text(&label, style, None).1;
     te.draw_styled_text(
         scene,
@@ -1413,11 +1212,7 @@ fn draw_footer(
         let color = if view.status_is_error {
             pal.text_status_err
         } else if view.status_saved {
-            if view.dark {
-                ColorRgba::new(83, 208, 133, 255)
-            } else {
-                ColorRgba::new(15, 123, 60, 255)
-            }
+            pal.text_success
         } else {
             pal.text_muted
         };
@@ -3618,10 +3413,151 @@ fn draw_logs_tab(
     x: f32,
     mut y: f32,
     width: f32,
-    body_bottom: f32,
 ) -> f32 {
     let t = i18n::t();
 
+    let selected = view
+        .values
+        .navigation
+        .requests
+        .and_then(RequestFilter::selected);
+    let entries = requests::entries(view.logs, selected);
+    let count = entries.clone().count();
+    let box_y = requests::draw_header(
+        scene,
+        text_engine,
+        view,
+        pal,
+        layout,
+        triggers,
+        ui_to_phys,
+        x,
+        y,
+        width,
+        count,
+        selected,
+    );
+    let avail_h = (layout.body_rect.height * 0.42).clamp(156., 370.);
+    let box_rect = RectF::new(x, box_y, width, avail_h);
+    layout.log_box_rect = clip_rect_to_bounds(box_rect, layout.body_rect);
+
+    let box_rr = RoundedRect::from_rect(to_kurbo_rect(box_rect), RADIUS_CARD);
+    scene.fill(Fill::NonZero, ui_to_phys, pal.bg_log_well, None, &box_rr);
+    scene.stroke(
+        &Stroke::new(1.0),
+        ui_to_phys,
+        pal.border_card,
+        None,
+        &box_rr,
+    );
+
+    let ts_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.text_muted).monospaced();
+    let msg_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.log_text_msg).monospaced();
+    let (_, line_h) = text_engine.measure_styled_text("00:00:00", ts_style, None);
+    let msg_x = box_rect.x + 114.0;
+    let msg_w = (box_rect.right() - msg_x - 14.0).max(1.0);
+    let (rows, total_log_h) = log_rows(text_engine, entries.clone(), msg_style, msg_w, line_h);
+    let max_log_scroll = (total_log_h - box_rect.height).max(0.0);
+    layout.log_max_scroll = max_log_scroll;
+    let log_scroll = view.log_scroll_y.clamp(0.0, max_log_scroll);
+
+    scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(box_rect));
+    if count == 0 {
+        text_engine.draw_styled_text(
+            scene,
+            if selected.is_some() {
+                t.log_no_request
+            } else {
+                t.logs_empty
+            },
+            PointF::new(box_rect.x + CARD_PAD_X, box_rect.y + 16.0),
+            TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted),
+            Some(width - 2. * CARD_PAD_X),
+            ui_to_phys,
+        );
+    } else {
+        for (idx, (entry, row)) in entries.rev().zip(rows).enumerate() {
+            let ry = box_rect.y + (row.top - log_scroll);
+            let row_h = row.height;
+            let text_offset_y = row.padding;
+            let Some(bounds) = row.visible_bounds(box_rect, log_scroll) else {
+                continue;
+            };
+            scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(bounds));
+            if idx % 2 == 1 {
+                let zebra = Rect::new(
+                    f64::from(box_rect.x + 1.0),
+                    f64::from(ry),
+                    f64::from(box_rect.right() - 1.0),
+                    f64::from(ry + row_h),
+                );
+                scene.fill(Fill::NonZero, ui_to_phys, pal.bg_log_zebra, None, &zebra);
+            }
+
+            let short_ts = entry
+                .timestamp
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or(&entry.timestamp);
+            text_engine.draw_styled_text(
+                scene,
+                short_ts,
+                PointF::new(box_rect.x + 12.0, ry + text_offset_y),
+                ts_style,
+                None,
+                ui_to_phys,
+            );
+
+            let lvl_color = match entry.level {
+                LogLevel::Error => pal.log_lvl_err,
+                LogLevel::Warn => pal.log_lvl_warn,
+                LogLevel::Info => pal.log_lvl_info,
+                LogLevel::Debug | LogLevel::Off => pal.log_lvl_debug,
+            };
+            let lvl_style = TextStyle::new(FONT_LOG, WEIGHT_MEDIUM, lvl_color).monospaced();
+            text_engine.draw_styled_text(
+                scene,
+                entry.level.short_badge(),
+                PointF::new(box_rect.x + 72.0, ry + text_offset_y),
+                lvl_style,
+                None,
+                ui_to_phys,
+            );
+
+            let message_bounds = RectF::new(msg_x, ry, msg_w, row_h);
+            scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(message_bounds));
+            text_engine.draw_styled_text(
+                scene,
+                &entry.message,
+                PointF::new(msg_x, ry + text_offset_y),
+                msg_style,
+                Some(msg_w),
+                ui_to_phys,
+            );
+            scene.pop_layer();
+            scene.pop_layer();
+        }
+    }
+    scene.pop_layer();
+
+    if max_log_scroll > 0.5 {
+        draw_scrollbar_thumb(
+            scene,
+            pal,
+            ui_to_phys,
+            RectF::new(
+                box_rect.right() - 6.0,
+                box_rect.y + 5.0,
+                3.0,
+                box_rect.height - 10.0,
+            ),
+            log_scroll,
+            max_log_scroll,
+            box_rect.height / total_log_h.max(1.0),
+        );
+    }
+
+    y = box_rect.bottom() + SECTION_GAP;
     let lvl_lbl = log_level_label(view.values.log_level);
     let file_lbl = if view.values.log_file_enabled {
         t.opt_log_file_on
@@ -3777,178 +3713,7 @@ fn draw_logs_tab(
 
     let usage = i18n::fill(t.log_usage, &[&usage_label(view.values.log_bytes)]);
     draw_section_heading(scene, text_engine, pal, ui_to_phys, x, y + 3.0, &usage);
-    let refresh = SettingsButtonKind::RefreshLogs;
-    draw_compact_button(
-        scene,
-        text_engine,
-        pal,
-        layout,
-        ui_to_phys,
-        RectF::new(x + width - 76.0, y - 1.0, 76.0, SMALL_BTN_H),
-        refresh,
-        t.btn_refresh_logs,
-        false,
-        view.hovered_button,
-        Some(layout.body_rect),
-    );
-    y += 32.0;
-
-    // Header row for log viewer
-    let header_title = i18n::fill(t.sec_log_viewer, &[&view.logs.len()]);
-    draw_section_heading(
-        scene,
-        text_engine,
-        pal,
-        ui_to_phys,
-        x,
-        y + 3.0,
-        &header_title,
-    );
-
-    let btn_style = TextStyle::new(11.0, WEIGHT_REGULAR, pal.text_control);
-    let mut bx = x + width;
-    for (kind, label) in [
-        (SettingsButtonKind::ClearLogs, t.btn_clear_logs),
-        (SettingsButtonKind::CopyLogs, t.btn_copy_logs),
-    ] {
-        let (tw, _) = text_engine.measure_styled_text(label, btn_style, None);
-        let bw = (tw + 18.0).max(52.0);
-        bx -= bw;
-        let brect = RectF::new(bx, y - 1.0, bw, SMALL_BTN_H);
-        draw_compact_button(
-            scene,
-            text_engine,
-            pal,
-            layout,
-            ui_to_phys,
-            brect,
-            kind,
-            label,
-            false,
-            view.hovered_button,
-            Some(layout.body_rect),
-        );
-        bx -= 6.0;
-    }
-
-    let box_y = y + 26.0;
-    let avail_h = (body_bottom - box_y - CONTENT_PAD_Y).max(168.0);
-    let box_rect = RectF::new(x, box_y, width, avail_h);
-    layout.log_box_rect = Some(box_rect);
-
-    let box_rr = RoundedRect::from_rect(to_kurbo_rect(box_rect), RADIUS_CARD);
-    scene.fill(Fill::NonZero, ui_to_phys, pal.bg_log_well, None, &box_rr);
-    scene.stroke(
-        &Stroke::new(1.0),
-        ui_to_phys,
-        pal.border_card,
-        None,
-        &box_rr,
-    );
-
-    let ts_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.text_muted).monospaced();
-    let msg_style = TextStyle::new(FONT_LOG, WEIGHT_REGULAR, pal.log_text_msg).monospaced();
-    let (_, line_h) = text_engine.measure_styled_text("00:00:00", ts_style, None);
-    let msg_x = box_rect.x + 114.0;
-    let msg_w = (box_rect.right() - msg_x - 14.0).max(1.0);
-    let (rows, total_log_h) = log_rows(text_engine, view.logs, msg_style, msg_w, line_h);
-    let max_log_scroll = (total_log_h - box_rect.height).max(0.0);
-    layout.log_max_scroll = max_log_scroll;
-    let log_scroll = view.log_scroll_y.clamp(0.0, max_log_scroll);
-
-    scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(box_rect));
-    if view.logs.is_empty() {
-        text_engine.draw_styled_text(
-            scene,
-            t.logs_empty,
-            PointF::new(box_rect.x + CARD_PAD_X, box_rect.y + 16.0),
-            TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, pal.text_muted),
-            None,
-            ui_to_phys,
-        );
-    } else {
-        for (idx, (entry, row)) in view.logs.iter().rev().zip(rows).enumerate() {
-            let ry = box_rect.y + (row.top - log_scroll);
-            let row_h = row.height;
-            let text_offset_y = row.padding;
-            let Some(bounds) = row.visible_bounds(box_rect, log_scroll) else {
-                continue;
-            };
-            scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(bounds));
-            if idx % 2 == 1 {
-                let zebra = Rect::new(
-                    f64::from(box_rect.x + 1.0),
-                    f64::from(ry),
-                    f64::from(box_rect.right() - 1.0),
-                    f64::from(ry + row_h),
-                );
-                scene.fill(Fill::NonZero, ui_to_phys, pal.bg_log_zebra, None, &zebra);
-            }
-
-            let short_ts = entry
-                .timestamp
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or(&entry.timestamp);
-            text_engine.draw_styled_text(
-                scene,
-                short_ts,
-                PointF::new(box_rect.x + 12.0, ry + text_offset_y),
-                ts_style,
-                None,
-                ui_to_phys,
-            );
-
-            let lvl_color = match entry.level {
-                LogLevel::Error => pal.log_lvl_err,
-                LogLevel::Warn => pal.log_lvl_warn,
-                LogLevel::Info => pal.log_lvl_info,
-                LogLevel::Debug | LogLevel::Off => pal.log_lvl_debug,
-            };
-            let lvl_style = TextStyle::new(FONT_LOG, WEIGHT_MEDIUM, lvl_color).monospaced();
-            text_engine.draw_styled_text(
-                scene,
-                entry.level.short_badge(),
-                PointF::new(box_rect.x + 72.0, ry + text_offset_y),
-                lvl_style,
-                None,
-                ui_to_phys,
-            );
-
-            let message_bounds = RectF::new(msg_x, ry, msg_w, row_h);
-            scene.push_clip_layer(Fill::NonZero, ui_to_phys, &to_kurbo_rect(message_bounds));
-            text_engine.draw_styled_text(
-                scene,
-                &entry.message,
-                PointF::new(msg_x, ry + text_offset_y),
-                msg_style,
-                Some(msg_w),
-                ui_to_phys,
-            );
-            scene.pop_layer();
-            scene.pop_layer();
-        }
-    }
-    scene.pop_layer();
-
-    if max_log_scroll > 0.5 {
-        draw_scrollbar_thumb(
-            scene,
-            pal,
-            ui_to_phys,
-            RectF::new(
-                box_rect.right() - 6.0,
-                box_rect.y + 5.0,
-                3.0,
-                box_rect.height - 10.0,
-            ),
-            log_scroll,
-            max_log_scroll,
-            box_rect.height / total_log_h.max(1.0),
-        );
-    }
-
-    box_rect.bottom()
+    y + 24.
 }
 
 struct LogRow {
@@ -3967,9 +3732,9 @@ impl LogRow {
     }
 }
 
-fn log_rows(
+fn log_rows<'a>(
     engine: &mut TextEngine,
-    logs: &[LogEntry],
+    logs: impl DoubleEndedIterator<Item = &'a LogEntry>,
     style: TextStyle,
     width: f32,
     line_h: f32,
@@ -3977,8 +3742,7 @@ fn log_rows(
     const INSET: f32 = 7.0;
     let mut top = INSET;
     let padding = ((20.0 - line_h) * 0.5).max(0.0);
-    let rows = logs
-        .iter()
+    let rows: Vec<_> = logs
         .rev()
         .map(|entry| {
             let (_, h) = engine.measure_styled_text(&entry.message, style, Some(width));
@@ -3992,7 +3756,8 @@ fn log_rows(
             row
         })
         .collect();
-    (rows, if logs.is_empty() { 0.0 } else { top + INSET })
+    let height = if rows.is_empty() { 0. } else { top + INSET };
+    (rows, height)
 }
 
 // ── Reusable Surfaces, Rows & Controls ───────────────────────────────────────
@@ -4416,6 +4181,14 @@ fn draw_dropdown_row_with_enabled(
                 options.iter().position(|&n| n == selected).unwrap_or(0),
             ))
         }
+        NetworkProxy => Some((
+            &[t.proxy_system, t.proxy_direct, t.proxy_custom],
+            match v.service.proxy_mode {
+                schim_core::network::ProxyMode::System => 0,
+                schim_core::network::ProxyMode::Direct => 1,
+                schim_core::network::ProxyMode::Custom => 2,
+            },
+        )),
         ScrollCaptureQuality => Some((
             &[
                 t.opt_scroll_quality_original,
@@ -5388,6 +5161,11 @@ fn build_dropdown_options(
                 })
                 .collect()
         }
+        DropdownId::LogRequest => values
+            .navigation
+            .requests
+            .map(RequestFilter::options)
+            .unwrap_or_default(),
         DropdownId::TranslationModel => {
             let service = &values.service;
             let mut options: Vec<_> = service
@@ -6053,7 +5831,7 @@ mod tests {
             target: String::new(),
             message,
         });
-        let (rows, total) = log_rows(&mut engine, &logs, style, 160.0, line);
+        let (rows, total) = log_rows(&mut engine, logs.iter(), style, 160.0, line);
         assert!(rows[0].height > rows[1].height);
         assert!(rows[1].height > rows[2].height);
         for pair in rows.windows(2) {
@@ -6061,9 +5839,9 @@ mod tests {
         }
         let end = rows[2].top + rows[2].height;
         assert_eq!(end + 7.0, total);
-        let (_, wide) = log_rows(&mut engine, &logs, style, 480.0, line);
+        let (_, wide) = log_rows(&mut engine, logs.iter(), style, 480.0, line);
         assert!(wide < total);
-        assert_eq!(log_rows(&mut engine, &[], style, 160.0, line).1, 0.0);
+        assert_eq!(log_rows(&mut engine, [].iter(), style, 160.0, line).1, 0.0);
     }
 
     #[test]

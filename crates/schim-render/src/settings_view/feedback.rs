@@ -153,6 +153,11 @@ pub fn draw_settings_with_feedback(
         tr,
     );
     scene.pop_layer();
+    let actions = if matches!(dialog, DialogView::Delete) {
+        pal.destructive()
+    } else {
+        pal
+    };
     let mut right = x + width - 21.;
     for (i, label) in buttons.iter().enumerate().rev() {
         let bw = (te.measure_text(label, FONT_CONTROL, None).0 + 26.).max(76.);
@@ -176,7 +181,7 @@ pub fn draw_settings_with_feedback(
         draw_compact_button(
             scene,
             te,
-            &pal,
+            &actions,
             &mut layout,
             tr,
             rect,

@@ -156,6 +156,7 @@ pub(super) struct Editor {
     is_proxy: bool,
     secret: String,
     pub(super) focus: Option<Field>,
+    preedit: String,
     cursor: usize,
     selected: bool,
     pub(super) dirty: bool,
@@ -194,6 +195,7 @@ impl Editor {
             is_proxy,
             secret: String::new(),
             focus: None,
+            preedit: String::new(),
             cursor: 0,
             selected: false,
             dirty: creating,
@@ -204,6 +206,52 @@ impl Editor {
             result: None,
         }
     }
+    /// Surface only diagnostics that point to a specific input. A transport
+    /// failure does not mean the endpoint or a stored credential is invalid.
+    fn invalid_field(&self) -> Option<Field> {
+        let (message, true) = self.result.as_ref()? else {
+            return None;
+        };
+        let t = i18n::t();
+        let msg = message.as_str();
+        if self.proxy.mode == ProxyMode::Custom
+            && (self.is_proxy || (!self.inherit && self.translation.engine != 0))
+        {
+            for (label, field) in [
+                (t.proxy_host_invalid, Field::Host),
+                (t.proxy_port_invalid, Field::Port),
+                (t.proxy_username_invalid, Field::Username),
+                (t.proxy_password_missing, Field::Password),
+                (t.proxy_bypass_invalid, Field::Bypass),
+            ] {
+                if msg == label {
+                    return Some(field);
+                }
+            }
+        }
+        if !self.is_proxy {
+            let engine = self.translation.engine;
+            if msg == t.tr_missing_key && engine != 0 {
+                return Some(Field::Key);
+            }
+            if msg == t.tr_missing_region && engine == 1 {
+                return Some(Field::Region);
+            }
+            if engine >= 2 {
+                if msg == t.tr_endpoint && self.translation.model.trim().is_empty() {
+                    return Some(Field::Model);
+                }
+                if msg == t.tr_url_invalid || msg == t.tr_endpoint {
+                    return Some(Field::Url);
+                }
+            }
+        }
+        if [t.form_secret_invalid, t.form_too_long, t.tr_controls].contains(&msg) {
+            return self.focus;
+        }
+        None
+    }
+
     pub(super) fn view(&self) -> ServiceView<'_> {
         let p = &self.proxy;
         let c = &self.translation;
@@ -238,6 +286,8 @@ impl Editor {
             key_mask: privacy::mask(&self.secret),
             password_mask: privacy::mask(&self.proxy_secret),
             focus: self.focus,
+            preedit: &self.preedit,
+            invalid: self.invalid_field(),
             cursor: self.cursor,
             select_all: self.selected,
             testing: self.test.as_ref().is_some_and(|job| !job.models),
@@ -263,7 +313,40 @@ impl Editor {
         }
     }
 
+    pub(super) fn composing(&self) -> bool {
+        !self.preedit.is_empty()
+    }
+
+    /// Use IME only for the human-readable name. Never expose credentials
+    /// to a composition view or to an input method candidate panel.
+    pub(super) fn name_ime(&mut self, ime: winit::event::Ime) -> SettingsOutcome {
+        use winit::event::Ime;
+        if self.focus != Some(Field::Name) {
+            return SettingsOutcome::None;
+        }
+        match ime {
+            Ime::Commit(text) => {
+                self.preedit.clear();
+                if !text.is_empty() {
+                    self.insert(&text, false, false);
+                }
+            }
+            Ime::Preedit(text, _) => {
+                self.paste = None;
+                self.preedit = text
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(96)
+                    .collect();
+            }
+            Ime::Disabled => self.preedit.clear(),
+            Ime::Enabled => return SettingsOutcome::None,
+        }
+        SettingsOutcome::Redraw
+    }
+
     pub(super) fn focus(&mut self, id: Option<Field>) {
+        self.preedit.clear();
         self.paste = None;
         self.confirming = false;
         self.confirming_proxy = false;
@@ -811,6 +894,15 @@ impl SettingsWindow {
             _ => None,
         }
     }
+    pub(super) fn reveal_issue(&mut self) {
+        let Some(editor) = self.editor() else { return };
+        if let Some(field) = editor.invalid_field() {
+            editor.focus(Some(field));
+            self.navigation
+                .locate(Destination::Field(self.active_category, field));
+        }
+    }
+
     pub(super) fn service_list_action(
         &mut self,
         action: SettingsButtonKind,
@@ -894,6 +986,10 @@ impl SettingsWindow {
             }
             _ => return SettingsOutcome::None,
         }
+        self.navigation.locate(Destination::Field(
+            SettingsCategory::Translation,
+            Field::Name,
+        ));
         self.body_scroll_y = 0.;
         SettingsOutcome::Redraw
     }
@@ -981,6 +1077,7 @@ impl SettingsWindow {
             tracing::warn!(?action, "service action failed");
             editor.checked = action == TestService;
             editor.result = Some((msg.into(), true));
+            self.reveal_issue();
             self.note_error(msg);
         }
         SettingsOutcome::Redraw
@@ -1209,5 +1306,59 @@ mod tests {
         e.tab(false);
         assert!(tx.send(Some("late".into())).is_err());
         assert!(e.secret.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+    #[test]
+    fn composing_name_does_not_publish_or_insert_into_sensitive_fields() {
+        use winit::event::Ime;
+        let cfg = AppConfig::default();
+        let mut editor = Editor::new(&cfg, false);
+        editor.focus(Some(Field::Name));
+        let old = editor.translation.name.clone();
+        editor.name_ime(Ime::Preedit("ming".into(), None));
+        assert!(editor.composing());
+        assert_eq!(editor.translation.name, old);
+        assert!(!editor.dirty);
+        editor.name_ime(Ime::Commit("名称".into()));
+        assert!(editor.dirty && !editor.composing());
+        assert!(editor.translation.name.ends_with("名称"));
+        editor.focus(Some(Field::Key));
+        editor.name_ime(Ime::Commit("stale".into()));
+        assert!(editor.secret.is_empty());
+    }
+
+    #[test]
+    fn invalid_draft_points_to_its_field_without_mutating_active_config() {
+        let t = i18n::t();
+        let cfg = AppConfig::default();
+        let mut editor = Editor::new(&cfg, true);
+        editor.choose(DropdownId::NetworkProxy, 2);
+        for (error, expected) in [
+            (t.proxy_port_invalid, Field::Port),
+            (t.proxy_host_invalid, Field::Host),
+            (t.proxy_username_invalid, Field::Username),
+            (t.proxy_password_missing, Field::Password),
+            (t.proxy_bypass_invalid, Field::Bypass),
+        ] {
+            editor.report_error(error);
+            assert_eq!(editor.view().invalid, Some(expected));
+        }
+        editor.report_error(t.network_timeout);
+        assert_eq!(editor.view().invalid, None);
+        assert_eq!(cfg.network_proxy.mode, ProxyMode::System);
+        editor = Editor::new(&cfg, false);
+        editor.choose(DropdownId::TranslationEngine, 1);
+        editor.report_error(t.tr_missing_region);
+        assert_eq!(editor.view().invalid, Some(Field::Region));
+        editor.choose(DropdownId::TranslationEngine, 2);
+        editor.translation.model.clear();
+        editor.report_error(t.tr_endpoint);
+        assert_eq!(editor.view().invalid, Some(Field::Model));
+        editor.report_error(t.tr_missing_key);
+        assert_eq!(editor.view().invalid, Some(Field::Key));
     }
 }

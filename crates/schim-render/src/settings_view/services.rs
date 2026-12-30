@@ -64,6 +64,8 @@ pub struct ServiceView<'a> {
     pub key_mask: String,
     pub password_mask: String,
     pub focus: Option<ServiceField>,
+    pub preedit: &'a str,
+    pub invalid: Option<ServiceField>,
     pub cursor: usize,
     pub select_all: bool,
     pub testing: bool,
@@ -95,6 +97,10 @@ fn field(
     let v = &view.values.service;
     let kind = SettingsButtonKind::EditField(id);
     let focused = v.focus == Some(id);
+    let invalid = v.invalid == Some(id);
+    if view.values.navigation.target == Some(Destination::Field(view.active_category, id)) {
+        layout.target_rect = Some(row);
+    }
     let label = TextStyle::new(FONT_ROW_TITLE, WEIGHT_REGULAR, pal.text_primary);
     let h = te.measure_styled_text(title, label, None).1;
     te.draw_styled_text(
@@ -128,9 +134,11 @@ fn field(
         &rr,
     );
     scene.stroke(
-        &Stroke::new(if focused { 1.5 } else { 1. }),
+        &Stroke::new(if invalid || focused { 1.5 } else { 1. }),
         tr,
-        if focused {
+        if invalid {
+            to_peniko(pal.text_status_err)
+        } else if focused {
             pal.accent_focus_border
         } else {
             pal.border_control
@@ -138,6 +146,20 @@ fn field(
         None,
         &rr,
     );
+    let composing = focused && id == ServiceField::Name && !v.preedit.is_empty();
+    let mut cursor = v.cursor;
+    let composed;
+    let value = if composing {
+        let selected = if v.select_all { "" } else { value };
+        let mut prefix: String = selected.chars().take(v.cursor).collect();
+        prefix.push_str(v.preedit);
+        cursor = prefix.chars().count();
+        prefix.extend(selected.chars().skip(v.cursor));
+        composed = prefix;
+        composed.as_str()
+    } else {
+        value
+    };
     let style = TextStyle::new(
         FONT_CONTROL,
         WEIGHT_REGULAR,
@@ -152,7 +174,7 @@ fn field(
     let (tw, th) = (shaped.full_width(), shaped.height());
     let prefix = &value[..value
         .char_indices()
-        .nth(v.cursor)
+        .nth(cursor)
         .map_or(value.len(), |(i, _)| i)];
     let cw = if focused && !prefix.is_empty() {
         te.measure_styled_text(prefix, style, None).0
@@ -168,7 +190,7 @@ fn field(
         tr,
         &to_kurbo_rect(RectF::new(left - 1., input.y, avail + 2., input.height)),
     );
-    if focused && v.select_all && !value.is_empty() {
+    if focused && !composing && v.select_all && !value.is_empty() {
         scene.fill(
             Fill::NonZero,
             tr,
@@ -193,7 +215,25 @@ fn field(
         }
     }
     layout.field_positions.push((id, input, positions));
-    if focused && !v.select_all {
+    if focused && id == ServiceField::Name {
+        layout.ime_caret = Some(RectF::new(x + cw, input.y + 5., 1.25, 16.));
+        if composing {
+            let width = te.measure_styled_text(v.preedit, style, None).0;
+            scene.fill(
+                Fill::NonZero,
+                tr,
+                pal.accent_mark,
+                None,
+                &to_kurbo_rect(RectF::new(
+                    x + cw - width,
+                    input.y + CONTROL_H - 4.,
+                    width,
+                    1.,
+                )),
+            );
+        }
+    }
+    if focused && (!v.select_all || composing) {
         scene.fill(
             Fill::NonZero,
             tr,
@@ -204,6 +244,228 @@ fn field(
     }
     scene.pop_layer();
     layout.body_action(kind, input);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn service_list(
+    scene: &mut Scene,
+    te: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    tr: Affine,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    use SettingsButtonKind::*;
+    let v = &view.values.service;
+    let t = i18n::t();
+    let style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, pal.text_muted);
+    let bw = (te.measure_text(t.form_add, FONT_CONTROL, None).0 + 24.).max(96.);
+    draw_section_heading(scene, te, pal, tr, x, y + 5., t.tr_list);
+    draw_compact_button(
+        scene,
+        te,
+        pal,
+        layout,
+        tr,
+        RectF::new(x + w - bw, y, bw, CONTROL_H),
+        AddService,
+        t.form_add,
+        false,
+        view.hovered_button,
+        Some(layout.body_rect),
+    );
+    y += CONTROL_H + 8.;
+    if !v.services.is_empty() {
+        let height = 58.;
+        y = draw_section_card(
+            scene,
+            te,
+            pal,
+            tr,
+            x,
+            y - SECTION_HEADER_H,
+            w,
+            "",
+            height * v.services.len() as f32,
+        );
+        for (index, c) in v.services.iter().enumerate() {
+            if index > 0 {
+                draw_row_sep(scene, pal, tr, x, y, w);
+            }
+            let mut right = x + w - CARD_PAD_X;
+            for (action, label, visible) in [
+                (
+                    DeleteService(c.id),
+                    t.form_remove,
+                    c.engine != 0 || !c.active,
+                ),
+                (EditService(c.id), t.form_edit, true),
+                (
+                    ActivateService(c.id),
+                    t.form_use,
+                    !c.active && !(cfg!(windows) && c.engine == 0),
+                ),
+            ] {
+                if !visible {
+                    continue;
+                }
+                let bw = (te.measure_text(label, FONT_CONTROL, None).0 + 20.).max(48.);
+                right -= bw;
+                draw_compact_button(
+                    scene,
+                    te,
+                    pal,
+                    layout,
+                    tr,
+                    RectF::new(right, y + (height - CONTROL_H) * 0.5, bw, CONTROL_H),
+                    action,
+                    label,
+                    false,
+                    view.hovered_button,
+                    Some(layout.body_rect),
+                );
+                right -= 6.;
+            }
+            let p = PROVIDERS[c.engine].label();
+            let name = if c.name.is_empty() { p } else { c.name };
+            let unavailable = cfg!(windows) && c.engine == 0;
+            let label = if unavailable && c.active {
+                format!("{}  ·  {name}", t.form_unavailable)
+            } else if c.active {
+                format!("{}  ·  {name}", t.form_active)
+            } else if !v.creating && c.id == v.editing_id {
+                format!("{}  ·  {name}", t.form_editing)
+            } else {
+                name.to_string()
+            };
+            let target = languages(t).get(c.target).copied().unwrap_or(t.tr_lang_zh);
+            let detail = if c.model.is_empty() { target } else { c.model };
+            let policy = if unavailable {
+                t.form_unavailable.into()
+            } else if c.engine == 0 {
+                t.form_on_device.into()
+            } else if c.loopback {
+                t.form_loopback.into()
+            } else if let Some(mode) = c.proxy {
+                format!("{} · {}", t.form_override, proxy_label(mode))
+            } else {
+                i18n::fill(t.form_global, &[&proxy_label(v.global_mode)])
+            };
+            let desc = if p == name {
+                detail.to_string()
+            } else {
+                format!("{p}  ·  {detail}")
+            };
+            let w = right - x - CARD_PAD_X - 6.;
+            let title = TextStyle::new(
+                FONT_ROW_TITLE,
+                WEIGHT_MEDIUM,
+                if unavailable {
+                    pal.text_muted
+                } else if c.active {
+                    pal.text_success
+                } else {
+                    pal.text_primary
+                },
+            );
+            let route = fit(te, &policy, style, w * 0.60);
+            let route_w = te.measure_styled_text(&route, style, None).0;
+            let description = fit(te, &desc, style, w - route_w - 15.);
+            let detail = format!("{route}  ·  {description}");
+            for (s, style, dy) in [(&label, title, 10.), (&detail, style, 30.)] {
+                let line = fit(te, s, style, w);
+                te.draw_styled_text(
+                    scene,
+                    &line,
+                    PointF::new(x + CARD_PAD_X, y + dy),
+                    style,
+                    None,
+                    tr,
+                );
+            }
+            y += height;
+        }
+    }
+    y + SECTION_GAP
+}
+
+#[allow(clippy::too_many_arguments)]
+fn proxy_summary(
+    scene: &mut Scene,
+    te: &mut TextEngine,
+    view: &SettingsPanelView<'_>,
+    pal: &Palette,
+    layout: &mut SettingsLayout,
+    tr: Affine,
+    x: f32,
+    y: f32,
+    w: f32,
+) -> f32 {
+    let t = i18n::t();
+    let label = format!(
+        "{}  ·  {}",
+        t.form_active,
+        proxy_label(view.values.service.global_mode)
+    );
+    let title = TextStyle::new(13., WEIGHT_SEMIBOLD, pal.text_primary);
+    let style = TextStyle::new(FONT_ROW_DESC, WEIGHT_REGULAR, pal.text_muted);
+    let bw = te.measure_text(t.form_proxy_link, FONT_CONTROL, None).0 + 22.;
+    let desc_w = w - bw - 3. * CARD_PAD_X;
+    let th = te.measure_styled_text(&label, title, None).1;
+    let h = th
+        + te.measure_styled_text(t.form_proxy_scope, style, Some(desc_w))
+            .1
+        + 24.;
+    let area = RectF::new(x, y, w, h);
+    let rr = RoundedRect::from_rect(to_kurbo_rect(area), RADIUS_CARD);
+    scene.fill(Fill::NonZero, tr, pal.bg_card, None, &rr);
+    scene.stroke(&Stroke::new(1.), tr, pal.border_card, None, &rr);
+    draw_icon(
+        scene,
+        Icon::Check,
+        PointF::new(x + CARD_PAD_X + 7., y + 10. + th / 2.),
+        15.,
+        to_peniko(pal.text_success),
+        tr,
+    );
+    te.draw_styled_text(
+        scene,
+        &label,
+        PointF::new(x + CARD_PAD_X + 20., y + 10.),
+        title,
+        None,
+        tr,
+    );
+    te.draw_styled_text(
+        scene,
+        t.form_proxy_scope,
+        PointF::new(x + CARD_PAD_X, y + 14. + th),
+        style,
+        Some(desc_w),
+        tr,
+    );
+    draw_compact_button(
+        scene,
+        te,
+        pal,
+        layout,
+        tr,
+        RectF::new(
+            area.right() - CARD_PAD_X - bw,
+            area.center().y - CONTROL_H / 2.,
+            bw,
+            CONTROL_H,
+        ),
+        SettingsButtonKind::ViewServices,
+        t.form_proxy_link,
+        false,
+        view.hovered_button,
+        Some(layout.body_rect),
+    );
+    area.bottom() + SECTION_GAP
 }
 
 pub(super) fn draw(
@@ -228,14 +490,10 @@ pub(super) fn draw(
     let mut rows = Vec::new();
     let mut notes = Vec::new();
     let heading;
-    let active = v.services.iter().find(|c| c.active);
     if proxy {
-        heading = format!(
-            "{}   ·   {}  {}",
-            t.proxy_server,
-            t.form_active,
-            proxy_label(v.global_mode)
-        );
+        y = proxy_summary(scene, te, view, pal, layout, tr, x, y, w);
+        heading = t.proxy_server.to_owned();
+        notes.push(t.form_proxy_test_host);
         rows.push(Choice(DropdownId::NetworkProxy, t.proxy_mode, ""));
         notes.push(match v.proxy_mode {
             ProxyMode::System => t.proxy_env,
@@ -243,44 +501,16 @@ pub(super) fn draw(
             ProxyMode::Custom => t.proxy_note,
         });
     } else {
+        y = service_list(scene, te, view, pal, layout, tr, x, y, w);
+        let name = if v.name.is_empty() {
+            provider.label()
+        } else {
+            v.name
+        };
         heading = if v.creating {
             t.form_new.to_owned()
-        } else if let Some(active) = active {
-            let active_name = if active.name.is_empty() {
-                PROVIDERS[active.engine].label()
-            } else {
-                active.name
-            };
-            let policy = if active.engine == 0 {
-                String::new()
-            } else if active.loopback {
-                format!("  ·  {}", t.form_loopback)
-            } else {
-                let source = if active.proxy.is_none() {
-                    t.form_inherit
-                } else {
-                    t.form_override
-                };
-                format!(
-                    "  ·  {source} ({})",
-                    proxy_label(active.proxy.unwrap_or(v.global_mode))
-                )
-            };
-            if active.id == v.editing_id {
-                format!("{}  {active_name}{policy}", t.form_active)
-            } else {
-                let edited = if v.name.is_empty() {
-                    provider.label()
-                } else {
-                    v.name
-                };
-                format!(
-                    "{}  {edited}  ·  {}  {active_name}{policy}",
-                    t.form_editing, t.form_active
-                )
-            }
         } else {
-            t.tr_service.into()
+            format!("{}  ·  {name}", t.form_editing)
         };
         rows.extend([
             Input(Name, t.form_name, v.name, provider.label()),
@@ -371,35 +601,30 @@ pub(super) fn draw(
             ),
         ]);
     }
-    let row_h = 42.;
-    if !proxy {
-        let bw = (te.measure_text(t.form_add, FONT_CONTROL, None).0 + 20.).max(90.);
-        draw_compact_button(
-            scene,
-            te,
-            pal,
-            layout,
-            tr,
-            RectF::new(x + w - bw, y, bw, SMALL_BTN_H),
-            AddService,
-            t.form_add,
-            false,
-            view.hovered_button,
-            Some(layout.body_rect),
-        );
-        let style = TextStyle::new(FONT_ROW_DESC, WEIGHT_MEDIUM, pal.text_section);
-        let line = fit(te, &heading, style, w - bw - 10.);
-        let h = te.measure_styled_text(&line, style, None).1;
-        te.draw_styled_text(
-            scene,
-            &line,
-            PointF::new(x + 2., y + (SMALL_BTN_H - h) * 0.5),
-            style,
-            None,
-            tr,
-        );
-        y += SMALL_BTN_H + 8. - SECTION_HEADER_H;
-    }
+    let row_h = ROW_H;
+    let heading = fit(
+        te,
+        &heading,
+        TextStyle::new(FONT_SECTION, WEIGHT_MEDIUM, pal.text_section),
+        w - 14.,
+    );
+    let err_style = TextStyle::new(FONT_ROW_DESC, WEIGHT_MEDIUM, pal.text_status_err);
+    let issue = if let Some(field) = v.invalid
+        && let Some((error, true)) = v.result
+        && rows
+            .iter()
+            .any(|item| matches!(item,Input(id,..) if *id==field))
+    {
+        Some((
+            field,
+            error,
+            te.measure_styled_text(error, err_style, Some(w - CARD_PAD_X * 2.))
+                .1
+                + 7.,
+        ))
+    } else {
+        None
+    };
     y = draw_section_card(
         scene,
         te,
@@ -408,9 +633,23 @@ pub(super) fn draw(
         x,
         y,
         w,
-        if proxy { &heading } else { "" },
-        rows.len() as f32 * row_h,
+        &heading,
+        rows.len() as f32 * row_h + issue.map_or(0., |e| e.2),
     );
+    // Optional service fields might be hidden for this provider. Searching
+    // for one never changes the engine, route or draft in order to show it.
+    if matches!(
+        view.values.navigation.target,
+        Some(
+            Destination::Field(..)
+                | Destination::Preference(
+                    _,
+                    DropdownId::ServiceProxy | DropdownId::TranslationModel
+                )
+        )
+    ) {
+        layout.target_rect = Some(RectF::new(x, y, w, row_h));
+    }
     for (i, item) in rows.into_iter().enumerate() {
         if i > 0 {
             draw_row_sep(scene, pal, tr, x, y, w);
@@ -429,7 +668,11 @@ pub(super) fn draw(
                     triggers,
                     tr,
                     row,
-                    184.,
+                    if id == DropdownId::NetworkProxy {
+                        234.
+                    } else {
+                        206.
+                    },
                     RowText {
                         title,
                         desc,
@@ -442,7 +685,18 @@ pub(super) fn draw(
                 );
             }
             Input(id, title, text, hint) => {
-                field(scene, te, pal, tr, layout, view, row, id, title, text, hint)
+                field(scene, te, pal, tr, layout, view, row, id, title, text, hint);
+                if let Some((_, message, extra)) = issue.filter(|(f, ..)| *f == id) {
+                    te.draw_styled_text(
+                        scene,
+                        message,
+                        PointF::new(x + CARD_PAD_X, row.bottom() - 3.),
+                        err_style,
+                        Some(w - CARD_PAD_X * 2.),
+                        tr,
+                    );
+                    y += extra;
+                }
             }
             Directory => {
                 let label = if v.querying {
@@ -602,7 +856,7 @@ pub(super) fn draw(
         let marker = if error {
             to_peniko(pal.text_status_err)
         } else {
-            pal.accent_mark
+            to_peniko(pal.text_success)
         };
         scene.fill(
             Fill::NonZero,
@@ -639,93 +893,7 @@ pub(super) fn draw(
         te.draw_styled_text(scene, line, PointF::new(x + 2., y), style, Some(w - 4.), tr);
         y += te.measure_styled_text(line, style, Some(w - 4.)).1 + 3.;
     }
-    if !proxy && !v.services.is_empty() {
-        let height = 58.;
-        y = draw_section_card(
-            scene,
-            te,
-            pal,
-            tr,
-            x,
-            y + SECTION_GAP,
-            w,
-            t.tr_list,
-            height * v.services.len() as f32,
-        );
-        for (index, c) in v.services.iter().enumerate() {
-            if index > 0 {
-                draw_row_sep(scene, pal, tr, x, y, w);
-            }
-            let mut right = x + w - CARD_PAD_X;
-            for (action, label, visible) in [
-                (
-                    DeleteService(c.id),
-                    t.form_remove,
-                    c.engine != 0 || !c.active,
-                ),
-                (EditService(c.id), t.form_edit, true),
-                (ActivateService(c.id), t.form_use, !c.active),
-            ] {
-                if !visible {
-                    continue;
-                }
-                let bw = (te.measure_text(label, FONT_CONTROL, None).0 + 20.).max(48.);
-                right -= bw;
-                draw_compact_button(
-                    scene,
-                    te,
-                    pal,
-                    layout,
-                    tr,
-                    RectF::new(right, y + (height - CONTROL_H) * 0.5, bw, CONTROL_H),
-                    action,
-                    label,
-                    false,
-                    view.hovered_button,
-                    Some(layout.body_rect),
-                );
-                right -= 6.;
-            }
-            let p = PROVIDERS[c.engine].label();
-            let name = if c.name.is_empty() { p } else { c.name };
-            let label = if c.active {
-                format!("{}  ·  {name}", t.form_active)
-            } else if !v.creating && c.id == v.editing_id {
-                format!("{}  ·  {name}", t.form_editing)
-            } else {
-                name.to_string()
-            };
-            let target = languages(t).get(c.target).copied().unwrap_or(t.tr_lang_zh);
-            let detail = if c.model.is_empty() { target } else { c.model };
-            let desc = if p == name {
-                detail.to_string()
-            } else {
-                format!("{p}  ·  {detail}")
-            };
-            let w = right - x - CARD_PAD_X - 6.;
-            let title = TextStyle::new(
-                FONT_ROW_TITLE,
-                WEIGHT_MEDIUM,
-                if c.active {
-                    pal.accent_recording_fg
-                } else {
-                    pal.text_primary
-                },
-            );
-            for (s, style, dy) in [(&label, title, 10.), (&desc, style, 30.)] {
-                let line = fit(te, s, style, w);
-                te.draw_styled_text(
-                    scene,
-                    &line,
-                    PointF::new(x + CARD_PAD_X, y + dy),
-                    style,
-                    None,
-                    tr,
-                );
-            }
-            y += height;
-        }
-    }
+
     y
 }
 

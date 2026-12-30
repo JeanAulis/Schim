@@ -11,6 +11,7 @@ use winit::event::Ime;
 #[derive(Default)]
 pub(super) struct Navigation {
     pub(super) updates: bool,
+    pub(super) requests: schim_render::settings_view::RequestFilter,
     pub(super) target: Option<Destination>,
     pub(super) reveal: bool,
     pub(super) focus: Option<Button>,
@@ -20,9 +21,15 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
+    pub(super) fn locate(&mut self, dest: Destination) {
+        self.target = Some(dest);
+        self.reveal = true;
+        self.focus = None;
+    }
     pub(super) fn view(&self) -> SettingsNavigation<'_> {
         SettingsNavigation {
             updates: self.updates,
+            requests: Some(&self.requests),
             target: self.target,
             search: self.search.as_ref(),
             focus: self.focus,
@@ -72,6 +79,7 @@ impl Navigation {
             if !row.contains(rect.center()){return false;}
             match target {
                 Some(Destination::Shortcut(slot))=>*kind==Button::SlotPill(slot),
+                Some(Destination::Field(_,field))=>*kind==Button::EditField(field),
                 Some(Destination::Preference(_,id))=>matches!(kind,Button::DropdownTrigger(d)|Button::DropdownOption(d,_) if *d==id),
                 _=>true,
             }
@@ -92,14 +100,12 @@ impl SettingsWindow {
         self.navigation.search = Some(search);
         self.navigation.wheel = 0.;
         self.hovered_button = None;
-        self.window.set_ime_allowed(true);
         Redraw
     }
 
     pub(super) fn close_search(&mut self) {
         self.navigation.paste = None;
         if self.navigation.search.take().is_some() {
-            self.window.set_ime_allowed(false);
             self.hovered_button = None;
         }
     }
@@ -109,8 +115,7 @@ impl SettingsWindow {
         self.navigation.updates = dest.is_updates();
         self.body_scroll_y = 0.;
         self.log_scroll_y = 0.;
-        self.navigation.target = Some(dest);
-        self.navigation.reveal = true;
+        self.navigation.locate(dest);
         if let Some(editor) = self.editor() {
             editor.focus(None);
         }
@@ -122,6 +127,10 @@ impl SettingsWindow {
             return Idle;
         }
         let Some(search) = &mut self.navigation.search else {
+            if self.active_category == SettingsCategory::Translation && self.open_dropdown.is_none()
+            {
+                return self.translation.name_ime(ime);
+            }
             return Idle;
         };
         match ime {
@@ -231,6 +240,9 @@ impl SettingsWindow {
         let PhysicalKey::Code(key) = event.physical_key else {
             return None;
         };
+        if self.active_category == SettingsCategory::Translation && self.translation.composing() {
+            return Some(Idle);
+        }
         if primary_modifier(self.modifiers) && key == KeyCode::KeyF {
             return Some(self.open_search());
         }

@@ -1,7 +1,8 @@
 //! Pure-GPU (`vello` + `parley`) scrollable "What's New" panel showing version-by-version
 //! release notes across an update range.
 
-use schim_core::{ColorRgba, PointF, RectF, VersionReleaseNote, i18n};
+use crate::theme::Palette;
+use schim_core::{PointF, RectF, VersionReleaseNote, i18n};
 use vello::Scene;
 use vello::kurbo::{Affine, Rect, RoundedRect, Stroke};
 use vello::peniko::{Color, Fill};
@@ -16,90 +17,20 @@ pub const WHATS_NEW_MIN_HEIGHT: f32 = 340.0;
 
 const HEADER_H: f32 = 66.0;
 const FOOTER_H: f32 = 50.0;
-const PAD_X: f32 = 22.0;
+const PAD_X: f32 = 20.0;
 const PAD_Y: f32 = 16.0;
 const CARD_PAD_X: f32 = 16.0;
 const CARD_PAD_Y: f32 = 14.0;
 const CARD_GAP: f32 = 12.0;
 const BTN_H: f32 = 28.0;
 
-const RADIUS_CARD: f64 = 9.0;
+const RADIUS_CARD: f64 = 10.0;
 const RADIUS_CONTROL: f64 = 6.0;
 const RADIUS_BADGE: f64 = 4.0;
 
 const WEIGHT_REGULAR: u16 = 400;
 const WEIGHT_MEDIUM: u16 = 500;
 const WEIGHT_SEMIBOLD: u16 = 600;
-
-#[derive(Clone, Copy)]
-struct Palette {
-    bg_window: Color,
-    bg_card: Color,
-    bg_control: Color,
-    bg_control_hover: Color,
-    border_structural: Color,
-    border_card: Color,
-    border_control: Color,
-    accent_fill: Color,
-    accent_fill_hover: Color,
-    badge_bg: Color,
-    badge_fg: ColorRgba,
-    scrollbar_thumb: Color,
-    text_heading: ColorRgba,
-    text_primary: ColorRgba,
-    text_control: ColorRgba,
-    text_on_accent: ColorRgba,
-    text_muted: ColorRgba,
-    text_error: ColorRgba,
-}
-
-impl Palette {
-    const DARK: Self = Self {
-        bg_window: Color::from_rgba8(24, 24, 27, 255),
-        bg_card: Color::from_rgba8(31, 31, 35, 255),
-        bg_control: Color::from_rgba8(46, 46, 52, 255),
-        bg_control_hover: Color::from_rgba8(57, 57, 65, 255),
-        border_structural: Color::from_rgba8(255, 255, 255, 15),
-        border_card: Color::from_rgba8(255, 255, 255, 14),
-        border_control: Color::TRANSPARENT,
-        accent_fill: Color::from_rgba8(47, 95, 186, 255),
-        accent_fill_hover: Color::from_rgba8(59, 109, 204, 255),
-        badge_bg: Color::from_rgba8(196, 150, 82, 34),
-        badge_fg: ColorRgba::new(214, 186, 142, 255),
-        scrollbar_thumb: Color::from_rgba8(255, 255, 255, 44),
-        text_heading: ColorRgba::new(244, 244, 246, 255),
-        text_primary: ColorRgba::new(224, 224, 232, 255),
-        text_control: ColorRgba::new(232, 232, 237, 255),
-        text_on_accent: ColorRgba::new(250, 251, 255, 255),
-        text_muted: ColorRgba::new(142, 142, 152, 255),
-        text_error: ColorRgba::new(224, 108, 108, 255),
-    };
-
-    const LIGHT: Self = Self {
-        bg_window: Color::from_rgba8(244, 243, 241, 255),
-        bg_card: Color::from_rgba8(255, 255, 255, 255),
-        bg_control: Color::from_rgba8(231, 230, 226, 255),
-        bg_control_hover: Color::from_rgba8(220, 219, 214, 255),
-        border_structural: Color::from_rgba8(0, 0, 0, 20),
-        border_card: Color::from_rgba8(0, 0, 0, 21),
-        border_control: Color::from_rgba8(0, 0, 0, 11),
-        accent_fill: Color::from_rgba8(39, 86, 178, 255),
-        accent_fill_hover: Color::from_rgba8(32, 74, 158, 255),
-        badge_bg: Color::from_rgba8(184, 126, 36, 26),
-        badge_fg: ColorRgba::new(146, 94, 22, 255),
-        scrollbar_thumb: Color::from_rgba8(0, 0, 0, 48),
-        text_heading: ColorRgba::new(28, 28, 32, 255),
-        text_primary: ColorRgba::new(42, 42, 48, 255),
-        text_control: ColorRgba::new(42, 42, 48, 255),
-        text_on_accent: ColorRgba::new(255, 255, 255, 255),
-        text_muted: ColorRgba::new(112, 112, 122, 255),
-        text_error: ColorRgba::new(196, 54, 54, 255),
-    };
-
-    const fn resolve(dark: bool) -> Self {
-        if dark { Self::DARK } else { Self::LIGHT }
-    }
-}
 
 pub const fn whats_new_window_bg(dark: bool) -> Color {
     Palette::resolve(dark).bg_window
@@ -363,7 +294,7 @@ fn draw_status_card(
     layout: &mut WhatsNewLayout,
 ) -> f32 {
     let msg_color = if is_error {
-        pal.text_error
+        pal.text_status_err
     } else {
         pal.text_muted
     };
@@ -567,7 +498,7 @@ fn draw_release_card(
 
     if note.prerelease {
         let badge_text = t.badge_prerelease;
-        let badge_style = TextStyle::new(10.0, WEIGHT_MEDIUM, pal.badge_fg);
+        let badge_style = TextStyle::new(10.0, WEIGHT_MEDIUM, pal.badge_pending_fg);
         let (bw, bh) = text_engine.measure_styled_text(badge_text, badge_style, None);
         let badge_h = 16.0f32;
         let badge_w = bw + 10.0;
@@ -578,7 +509,7 @@ fn draw_release_card(
             badge_h,
         );
         let brr = RoundedRect::from_rect(to_kurbo_rect(badge_rect), RADIUS_BADGE);
-        scene.fill(Fill::NonZero, ui_to_phys, pal.badge_bg, None, &brr);
+        scene.fill(Fill::NonZero, ui_to_phys, pal.badge_pending_bg, None, &brr);
         text_engine.draw_styled_text(
             scene,
             badge_text,

@@ -630,9 +630,15 @@ impl SchimApp {
                 } else {
                     logging::format_entries_plain(&logging::snapshot_entries())
                 };
-                let _ = default_clipboard().copy_text(&text);
+                let copied = default_clipboard().copy_text(&text).is_ok();
                 if let Some(sw) = &mut self.settings_win {
-                    sw.set_status(i18n::t().settings_status_logs_copied.to_string(), false);
+                    let t = i18n::t();
+                    let message = if copied {
+                        t.settings_status_logs_copied
+                    } else {
+                        t.tr_copy_error
+                    };
+                    sw.set_status(message.to_owned(), !copied);
                 }
             }
             SettingsOutcome::BackupRequested => {

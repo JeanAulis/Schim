@@ -9,6 +9,7 @@ pub mod overlays;
 mod scratch;
 pub mod settings_view;
 pub mod text;
+mod theme;
 pub mod toolbar;
 pub mod tooltip;
 pub mod whats_new_view;

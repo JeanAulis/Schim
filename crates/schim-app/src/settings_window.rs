@@ -168,6 +168,7 @@ struct PendingAutoSaveCleanup {
 pub struct SettingsWindow {
     feedback: feedback::State,
     navigation: navigation::Navigation,
+    ime_allowed: bool,
     backdrop: Option<schim_render::BaseLayer>,
     proxy: Editor,
     translation: Editor,
@@ -272,6 +273,7 @@ impl SettingsWindow {
         Ok(Self {
             feedback: feedback::State::initial(config.storage_error),
             navigation: Default::default(),
+            ime_allowed: false,
             backdrop: None,
             window,
             proxy: Editor::new(&config, true),
@@ -562,10 +564,14 @@ impl SettingsWindow {
             SettingsCategory::Translation => {
                 if !self.feedback.blocked()
                     && self.navigation.search.is_none()
-                    && self.translation.show_models()
                     && self.pending_confirmation.is_none()
                     && self.open_dropdown.is_none()
+                    && self.translation.show_models()
                 {
+                    self.navigation.locate(Destination::Preference(
+                        SettingsCategory::Translation,
+                        DropdownId::TranslationModel,
+                    ));
                     self.open_dropdown = Some(DropdownId::TranslationModel);
                 }
                 self.translation.view()
@@ -591,12 +597,15 @@ impl SettingsWindow {
                         && schim_pal::platform::network::loopback_endpoint(&c.url),
                 })
                 .collect();
-            service.services.sort_by_key(|s| s.id);
+            service.services.sort_by_key(|s| (!s.active, s.id));
         }
         let dirty = service.dirty;
         let feedback = service.result;
         let status = services::footer(self.active_category, &service, &self.status_message);
-        let reveal = std::mem::take(&mut self.navigation.reveal);
+        let reveal = !self.feedback.blocked()
+            && self.navigation.search.is_none()
+            && self.pending_confirmation.is_none()
+            && std::mem::take(&mut self.navigation.reveal);
         let mut view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
@@ -712,7 +721,15 @@ impl SettingsWindow {
             self.layout = draw(&view);
         }
         self.navigation.focus = focus;
-        if let Some(caret) = self.layout.search_caret {
+        let ime_allowed = self.layout.ime_caret.is_some()
+            && !self.feedback.blocked()
+            && self.pending_confirmation.is_none()
+            && self.open_dropdown.is_none();
+        if self.ime_allowed != ime_allowed {
+            self.ime_allowed = ime_allowed;
+            self.window.set_ime_allowed(ime_allowed);
+        }
+        if ime_allowed && let Some(caret) = self.layout.ime_caret {
             self.window.set_ime_cursor_area(
                 winit::dpi::LogicalPosition::new(caret.x, caret.y),
                 LogicalSize::new(caret.width, caret.height),
@@ -781,9 +798,11 @@ impl SettingsWindow {
             let next = (self.log_scroll_y + dy).clamp(0.0, self.layout.log_max_scroll);
             if (next - self.log_scroll_y).abs() > 0.1 {
                 self.log_scroll_y = next;
-                changed = true;
+                return SettingsOutcome::Redraw;
             }
-        } else if self.layout.body_max_scroll > 0.5 {
+        }
+        // Let the outer list take over when the log viewport reaches an edge.
+        if self.layout.body_max_scroll > 0.5 {
             let next = (self.body_scroll_y + dy).clamp(0.0, self.layout.body_max_scroll);
             if (next - self.body_scroll_y).abs() > 0.1 {
                 self.body_scroll_y = next;
@@ -857,9 +876,8 @@ impl SettingsWindow {
                     self.open_dropdown = None;
                     return SettingsOutcome::Redraw;
                 }
-                Some(SettingsButtonKind::DropdownTrigger(other_id)) => {
-                    self.open_dropdown = Some(other_id);
-                    return SettingsOutcome::Redraw;
+                Some(other @ SettingsButtonKind::DropdownTrigger(_)) => {
+                    return self.invoke(other);
                 }
                 Some(
                     action @ (SettingsButtonKind::FindSettings | SettingsButtonKind::ShowUpdates),
@@ -919,6 +937,9 @@ impl SettingsWindow {
                 self.jump(Destination::Updates)
             }
             SettingsButtonKind::ShowFolders => self.jump(Destination::Folders),
+            SettingsButtonKind::ViewServices => {
+                self.jump(Destination::Page(SettingsCategory::Translation))
+            }
             SettingsButtonKind::QuitApp => SettingsOutcome::QuitAppRequested,
             SettingsButtonKind::EditField(_)
             | SettingsButtonKind::RevertService
@@ -936,6 +957,9 @@ impl SettingsWindow {
                 SettingsOutcome::Redraw
             }
             SettingsButtonKind::DropdownTrigger(dd_id) => {
+                if dd_id == DropdownId::LogRequest {
+                    self.navigation.requests.open(&self.cached_logs);
+                }
                 self.recording_slot = None;
                 self.open_dropdown = Some(dd_id);
                 SettingsOutcome::Redraw
@@ -1022,6 +1046,8 @@ impl SettingsWindow {
                     return self.service_list_action(btn, true);
                 }
                 if btn == SettingsButtonKind::ClearLogs {
+                    self.navigation.requests = Default::default();
+                    self.log_scroll_y = 0.;
                     return SettingsOutcome::ClearLogsRequested;
                 }
                 if matches!(
@@ -1118,6 +1144,8 @@ impl SettingsWindow {
             SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,
             SettingsButtonKind::RefreshLogs => {
                 self.refresh_usage();
+                self.log_scroll_y = 0.;
+                self.refresh_logs_if_needed();
                 SettingsOutcome::Redraw
             }
             SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
@@ -1479,11 +1507,11 @@ impl SettingsWindow {
                 if let Some(editor) = self.editor() {
                     editor.choose(dd_id, idx)
                 }
-                if matches!(
-                    dd_id,
-                    DropdownId::NetworkProxy | DropdownId::TranslationEngine
-                ) {
+                if dd_id == DropdownId::NetworkProxy {
                     self.body_scroll_y = 0.;
+                } else if dd_id == DropdownId::TranslationEngine {
+                    self.navigation
+                        .locate(Destination::Preference(self.active_category, dd_id));
                 }
                 return SettingsOutcome::Redraw;
             }
@@ -1696,6 +1724,14 @@ impl SettingsWindow {
                 } else {
                     changed = false;
                 }
+            }
+            DropdownId::LogRequest => {
+                if self.navigation.requests.choose(idx) {
+                    self.open_dropdown = Some(dd_id);
+                } else {
+                    self.log_scroll_y = 0.;
+                }
+                return SettingsOutcome::Redraw;
             }
             DropdownId::LogLevel => {
                 if let Some(&lvl) = LogLevel::ALL.get(idx) {

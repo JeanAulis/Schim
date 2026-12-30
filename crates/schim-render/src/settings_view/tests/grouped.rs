@@ -206,7 +206,7 @@ fn bilingual_search_does_not_touch_settings_or_enable_disabled_actions() {
         view.values.navigation.search = Some(&search);
         view.open_dropdown = Some(DropdownId::Appearance);
         let layout = draw_settings_panel(&mut scene, &view, &mut te);
-        assert!(layout.search_caret.is_some());
+        assert!(layout.ime_caret.is_some());
         assert!(layout.body_actions.is_empty() && layout.dropdown_items.is_empty());
         assert_eq!(layout.hit_test(PointF::new(14., 50.)), None);
         assert_eq!(search.current().is_some(), needle == "scroll");
@@ -220,5 +220,150 @@ fn bilingual_search_does_not_touch_settings_or_enable_disabled_actions() {
         if needle == "scroll" {
             preview(&scene, &view, "Search");
         }
+    }
+}
+
+#[test]
+fn request_filter_and_invalid_proxy_stay_visible_in_compact_windows() {
+    use schim_core::network::ProxyMode;
+    let mut scene = Scene::new();
+    let mut te = TextEngine::new();
+    let shortcuts = ShortcutConfig::default();
+    let logs: Vec<_> = (1..=124)
+        .map(|n| LogEntry {
+            timestamp: "2026-12-30 12:15:09".into(),
+            target: "schim_pal::network::transfer".into(),
+            level: if n % 3 == 0 {
+                LogLevel::Debug
+            } else {
+                LogLevel::Warn
+            },
+            message: match n % 3 {
+                0 => format!("network start (id={n}, kind=Models, mode=System, routed=true)"),
+                1 => format!(
+                    "network failed (id={n}, kind=TranslationTest, stage=Proxy, status=407)"
+                ),
+                _ => format!("network failed (id={n}, kind=Models, stage=Response, status=429)"),
+            },
+        })
+        .collect();
+    let mut requests = RequestFilter::default();
+    requests.open(&logs);
+    let previous = i18n::locale();
+    for locale in i18n::Locale::ALL {
+        i18n::set_locale(locale);
+        let t = locale.strings();
+        for dark in [false, true] {
+            let mut view = service_panel(&shortcuts);
+            view.viewport_logical = (680., 480.);
+            view.scale_factor = 1.25;
+            view.dark = dark;
+            view.active_category = Category::Logs;
+            view.logs = &logs;
+            view.status_message = t.settings_status_ready;
+            view.values.navigation.requests = Some(&requests);
+            let all = draw_settings_panel(&mut scene, &view, &mut te);
+            assert!(all.log_max_scroll > 0.);
+            assert!(all.log_box_rect.unwrap().bottom() < all.body_rect.bottom());
+            preview(&scene, &view, "Network");
+            view.open_dropdown = Some(DropdownId::LogRequest);
+            let menu = draw_settings_panel(&mut scene, &view, &mut te);
+            assert!(menu.dropdown_items.len() > 2);
+            for (k, r) in &menu.dropdown_items {
+                assert_eq!(menu.hit_test(r.center()), Some(*k));
+                assert!(r.bottom() <= view.viewport_logical.1 && r.y >= 0.);
+            }
+            let mut selected = RequestFilter::default();
+            selected.open(&logs);
+            assert!(!selected.choose(1));
+            view.values.navigation.requests = Some(&selected);
+            view.open_dropdown = None;
+            let filtered = draw_settings_panel(&mut scene, &view, &mut te);
+            assert_eq!(filtered.log_max_scroll, 0.);
+            for control in [Button::CopyLogs, Button::RefreshLogs, Button::ClearLogs] {
+                let rect = filtered
+                    .buttons
+                    .iter()
+                    .find(|(k, _)| *k == control)
+                    .unwrap()
+                    .1;
+                assert_eq!(filtered.hit_test(rect.center()), Some(control));
+            }
+            view.active_category = Category::Proxy;
+            view.values.service = ServiceView {
+                global_mode: ProxyMode::System,
+                proxy_mode: ProxyMode::Custom,
+                host: "127.0.0.1",
+                port: "70000",
+                dirty: true,
+                proxy_dirty: true,
+                focus: Some(ServiceField::Port),
+                invalid: Some(ServiceField::Port),
+                result: Some((t.proxy_port_invalid, true)),
+                ..Default::default()
+            };
+            view.status_message = t.proxy_port_invalid;
+            view.status_is_error = true;
+            view.values.navigation.target =
+                Some(Destination::Field(Category::Proxy, ServiceField::Port));
+            let proxy = draw_settings_panel(&mut scene, &view, &mut te);
+            let input = proxy
+                .buttons
+                .iter()
+                .find(|(k, _)| *k == Button::EditField(ServiceField::Port))
+                .unwrap()
+                .1;
+            assert!(proxy.target_rect.unwrap().contains(input.center()));
+            assert_eq!(
+                proxy.hit_test(input.center()),
+                Some(Button::EditField(ServiceField::Port))
+            );
+            assert!(
+                proxy
+                    .buttons
+                    .iter()
+                    .any(|(k, _)| *k == Button::ViewServices)
+            );
+            preview(&scene, &view, "Validation");
+        }
+    }
+    i18n::set_locale(previous);
+}
+
+#[test]
+fn each_provider_keeps_its_supported_actions_and_secret_fields() {
+    use schim_core::translation::{Directory, PROVIDERS};
+    let mut scene = Scene::new();
+    let mut te = TextEngine::new();
+    let shortcuts = ShortcutConfig::default();
+    for (engine, provider) in PROVIDERS.iter().enumerate() {
+        let mut view = service_panel(&shortcuts);
+        view.active_category = Category::Translation;
+        view.viewport_logical = (680., 480.);
+        view.values.service = ServiceView {
+            engine,
+            inherit: true,
+            dirty: true,
+            ..Default::default()
+        };
+        let layout = draw_settings_panel(&mut scene, &view, &mut te);
+        let has = |kind| {
+            layout
+                .body_actions
+                .iter()
+                .any(|(action, _)| *action == kind)
+        };
+        assert_eq!(has(Button::EditField(ServiceField::Key)), engine != 0);
+        assert_eq!(has(Button::EditField(ServiceField::Region)), engine == 1);
+        assert_eq!(has(Button::EditField(ServiceField::Model)), engine >= 2);
+        assert_eq!(
+            has(Button::FetchModels),
+            engine != 0 && provider.directory != Directory::Manual
+        );
+        assert_eq!(
+            has(Button::DropdownTrigger(DropdownId::ServiceProxy)),
+            engine != 0
+        );
+        assert!(has(Button::TestService));
     }
 }

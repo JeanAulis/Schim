@@ -6,6 +6,7 @@ use super::*;
 pub struct SettingsNavigation<'a> {
     pub updates: bool,
     pub search: Option<&'a SettingsSearch>,
+    pub requests: Option<&'a RequestFilter>,
     pub target: Option<Destination>,
     pub focus: Option<SettingsButtonKind>,
 }
@@ -16,6 +17,7 @@ pub enum Destination {
     Updates,
     Preference(SettingsCategory, DropdownId),
     Shortcut(ShortcutSlot),
+    Field(SettingsCategory, ServiceField),
     Folders,
     Config,
 }
@@ -24,7 +26,7 @@ impl Destination {
     pub fn category(self) -> SettingsCategory {
         use SettingsCategory::*;
         match self {
-            Self::Page(page) | Self::Preference(page, _) => page,
+            Self::Page(page) | Self::Preference(page, _) | Self::Field(page, _) => page,
             Self::Shortcut(_) => Shortcuts,
             Self::Updates | Self::Config => General,
             Self::Folders => Recording,
@@ -306,14 +308,36 @@ impl SettingsSearch {
             "clipboard"
         );
         item!(
-            Page(Translation),
+            Preference(Translation, TranslationEngine),
             tr_engine,
             "openai apple azure deepseek kimi gemini qwen glm"
         );
-        item!(Page(Translation), tr_target, "language");
-        item!(Page(Translation), tr_model, "model");
-        item!(Page(Translation), tr_key, "api key");
-        item!(Page(Proxy), proxy_mode, "socks5 http bypass");
+        item!(
+            Preference(Translation, TranslationTarget),
+            tr_target,
+            "language"
+        );
+        item!(Field(Translation, ServiceField::Model), tr_model, "model");
+        item!(Field(Translation, ServiceField::Key), tr_key, "api key");
+        item!(
+            Field(Translation, ServiceField::Url),
+            tr_base_url,
+            "endpoint"
+        );
+        item!(
+            Preference(Translation, ServiceProxy),
+            tr_proxy,
+            "service route"
+        );
+        item!(Field(Proxy, ServiceField::Host), proxy_host, "hostname");
+        item!(Field(Proxy, ServiceField::Port), proxy_port, "port");
+        item!(Field(Proxy, ServiceField::Bypass), proxy_bypass, "bypass");
+        item!(Preference(Proxy, NetworkProxy), proxy_mode, "socks5 http");
+        item!(
+            Preference(Logs, LogRequest),
+            log_request_id,
+            "filter request id"
+        );
         item!(Preference(Logs, LogLevel), pref_log_level, "debug");
         item!(Preference(Logs, LogToFile), pref_log_file, "log");
         item!(Preference(Logs, LogMaxFileSize), pref_log_max_kb, "kb");
@@ -432,7 +456,7 @@ pub(super) fn draw_search(
         tr,
     );
     let caret = start + offset;
-    layout.search_caret = Some(RectF::new(caret, y + 16., 1.5, 20.));
+    layout.ime_caret = Some(RectF::new(caret, y + 16., 1.5, 20.));
     if !search.preedit.is_empty() {
         let len = te.measure_styled_text(&search.preedit, style, None).0;
         scene.fill(
