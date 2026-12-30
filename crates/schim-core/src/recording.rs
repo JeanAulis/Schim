@@ -12,6 +12,8 @@ pub const DEFAULT_COPY_RECORDING_TO_CLIPBOARD: bool = true;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingClipboardState {
     Saved,
+    /// Copying was enabled, but newer clipboard contents or a newer job won.
+    CopySkipped,
     SavedAndCopied,
     Copied,
     CopyFailed,

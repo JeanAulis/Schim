@@ -781,17 +781,19 @@ catalog! {
     ocr_hint_live => { zh: "识别原图，含遮挡处 · 拖选后自动复制 · Esc 退出", en: "OCR reads masked text too · Drag to copy · Esc to exit" },
 
     // ── Recording HUD ───────────────────────────────────────────────────────
-    hud_stop => { zh: "■ 停止", en: "■ Stop" },
+    hud_stop => { zh: "停止", en: "Stop" },
     hud_pause => { zh: "暂停", en: "Pause" },
     hud_resume => { zh: "继续", en: "Resume" },
     hud_rec_saved => { zh: "已保存 · {}", en: "Saved · {}" },
     hud_rec_saved_copied => { zh: "已保存并复制 · {}", en: "Saved & copied · {}" },
     hud_rec_copied => { zh: "已复制 · {}", en: "Copied · {}" },
-    hud_rec_copy_failed => { zh: "复制失败 · {}", en: "Copy failed · {}" },
+    hud_rec_copy_failed => { zh: "已保存 · 复制失败 · {}", en: "Saved · Copy failed · {}" },
+    hud_rec_copy_skipped => { zh: "已保存 · 已跳过复制 · {}", en: "Saved · Copy skipped · {}" },
     hud_rec_copy => { zh: "复制", en: "Copy" },
     hud_rec_open => { zh: "打开", en: "Open" },
 
     // ── Scrolling / Long Screenshot HUD ─────────────────────────────────────
+    scroll_hud_title => { zh: "长截图", en: "Scrolling capture" },
     scroll_hud_status => { zh: "{}×{} px · {} 帧", en: "{}×{} px · {} frames" },
     scroll_hud_hint => { zh: "请向下滚动选区内容…", en: "Scroll down inside frame…" },
     scroll_hud_limit => { zh: "已达长截图上限，请保存或复制", en: "Limit reached — save or copy" },

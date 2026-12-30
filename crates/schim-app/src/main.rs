@@ -12,6 +12,7 @@ mod components;
 mod config;
 mod countdown;
 mod editor_helpers;
+mod floating;
 mod hover_tooltip;
 #[cfg(target_os = "macos")]
 mod large_alloc;
@@ -194,6 +195,8 @@ impl CaptureOutput {
                             schim_core::recording::RecordingClipboardState::CopyFailed
                         }
                     }
+                } else if copy_recording_to_clipboard {
+                    schim_core::recording::RecordingClipboardState::CopySkipped
                 } else {
                     schim_core::recording::RecordingClipboardState::Saved
                 };
@@ -2035,6 +2038,18 @@ impl SchimApp {
                 self.fetch_whats_new_notes();
             }
         }
+        if appearance_changed {
+            for window in [
+                self.recording.as_ref().map(|s| &s.window),
+                self.recording_done.as_ref().map(|s| &s.window),
+                self.scroll_capture.as_ref().map(|s| &s.window),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                window.request_redraw();
+            }
+        }
         let export_opts = self.config.screenshot_export_options();
         for session in self.capture_sessions.values_mut() {
             if appearance_changed || shortcuts_changed {
@@ -2981,7 +2996,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        rec.render(&gpu, te);
+                        rec.render(&gpu, te, self.config.theme);
+                        RecordingHudOutcome::None
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        rec.on_theme_changed(theme);
                         RecordingHudOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -2991,6 +3010,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     WindowEvent::CursorMoved { position, .. } => {
                         rec.on_cursor_moved(position.x, position.y);
+                        RecordingHudOutcome::None
+                    }
+                    WindowEvent::CursorLeft { .. } => {
+                        rec.on_cursor_left();
                         RecordingHudOutcome::None
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
@@ -3024,7 +3047,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        done.render(&gpu, te);
+                        done.render(&gpu, te, self.config.theme);
+                        RecordingDoneOutcome::None
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        done.on_theme_changed(theme);
                         RecordingDoneOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -3077,7 +3104,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        sc.render(&gpu, te);
+                        sc.render(&gpu, te, self.config.theme);
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        sc.on_theme_changed(theme);
                         ScrollHudOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -3091,6 +3122,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     WindowEvent::CursorMoved { position, .. } => {
                         sc.on_cursor_moved(position.x, position.y);
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::CursorLeft { .. } => {
+                        sc.on_cursor_left();
                         ScrollHudOutcome::None
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
@@ -3858,7 +3893,18 @@ mod output_tests {
         .publish(&clipboard, true, Some(1), true)
         .unwrap()
         .unwrap();
-        assert_eq!(res.state, RecordingClipboardState::Saved);
+        assert_eq!(res.state, RecordingClipboardState::CopySkipped);
+        assert!(clipboard.file_urls.lock().unwrap().is_empty());
+
+        let older = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, false, Some(2), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(older.state, RecordingClipboardState::CopySkipped);
         assert!(clipboard.file_urls.lock().unwrap().is_empty());
 
         // Enabled and clipboard unchanged: writes file URL (not raw text).

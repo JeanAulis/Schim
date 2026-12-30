@@ -1,34 +1,11 @@
 //! Optional local navigation for confirmed captures and Pin editing.
 //! Until Tab or More is used, all configured shortcuts keep their usual priority.
 
+use crate::floating::Appearance;
 use schim_core::{PointF, ThemeMode};
 use schim_render::{ToolbarButtonKind as Button, ToolbarControls, ToolbarLayout};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Theme, Window};
-
-/// Cache system appearance per window. It is first queried only when that
-/// window actually needs themed controls. Nothing runs on the freeze path.
-#[derive(Default)]
-pub(crate) struct Appearance(Option<Theme>);
-
-impl Appearance {
-    pub(crate) fn changed(&mut self, theme: Theme) {
-        self.0 = Some(theme);
-    }
-
-    pub(crate) fn dark(&mut self, mode: ThemeMode, window: &Window) -> bool {
-        match mode {
-            ThemeMode::Light => false,
-            ThemeMode::Dark => true,
-            ThemeMode::System => {
-                *self
-                    .0
-                    .get_or_insert_with(|| window.theme().unwrap_or(Theme::Dark))
-                    == Theme::Dark
-            }
-        }
-    }
-}
+use winit::window::Window;
 
 #[derive(Default)]
 pub(crate) struct ToolbarInput {

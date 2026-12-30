@@ -229,3 +229,133 @@ fn editor_controls_never_change_export_or_move_the_pin() {
     }
     i18n::set_locale(previous);
 }
+
+#[test]
+#[ignore = "Requires offscreen GPU and SCHIM_PREVIEW_DIR"]
+fn recording_and_scroll_previews_keep_the_thumbnail_clear() {
+    use crate::{
+        RecordingDoneHudView, RecordingHudView, ScrollHudView, ScrollWarning,
+        draw_recording_done_hud, draw_recording_hud, draw_scroll_capture_hud,
+    };
+    use schim_core::recording::RecordingClipboardState as State;
+    let dir = PathBuf::from(std::env::var_os("SCHIM_PREVIEW_DIR").unwrap());
+    let gpu = GpuContext::global().unwrap();
+    let mut te = TextEngine::new();
+    let mut scene = Scene::new();
+    let shortcuts = ShortcutConfig::default();
+    let previous = i18n::locale();
+    for locale in i18n::Locale::ALL {
+        i18n::set_locale(locale);
+        for dark in [false, true] {
+            let scale = 2.;
+            let save = |name: &str, image: &RgbaFrame| {
+                let mode = if dark { "dark" } else { "light" };
+                std::fs::write(
+                    dir.join(format!("HUD-{locale:?}-{mode}-{name}.png")),
+                    encode_png(image).unwrap(),
+                )
+                .unwrap();
+            };
+            for (name, gif, paused) in [
+                ("mp4", false, false),
+                ("gif", true, false),
+                ("paused", true, true),
+            ] {
+                let size = (if gif { 280. } else { 226. }, 40.);
+                draw_recording_hud(
+                    &mut scene,
+                    &RecordingHudView {
+                        viewport_logical: size,
+                        scale_factor: scale,
+                        elapsed_secs: 3883,
+                        format_label: if gif { "GIF" } else { "MP4" },
+                        is_paused: paused,
+                        supports_pause: gif,
+                        dark,
+                        hovered_button: None,
+                    },
+                    &mut te,
+                );
+                save(name, &render(&gpu, &scene, size, scale, None));
+            }
+            for state in [
+                State::Saved,
+                State::SavedAndCopied,
+                State::CopySkipped,
+                State::CopyFailed,
+                State::Copied,
+            ] {
+                let size = (340., 40.);
+                draw_recording_done_hud(
+                    &mut scene,
+                    &RecordingDoneHudView {
+                        viewport_logical: size,
+                        scale_factor: scale,
+                        format_label: "MP4",
+                        state,
+                        dark,
+                        hovered_button: None,
+                    },
+                    &mut te,
+                );
+                save(
+                    &format!("{state:?}"),
+                    &render(&gpu, &scene, size, scale, None),
+                );
+            }
+            let mut panel = service_panel(&shortcuts);
+            panel.active_category = SettingsCategory::Capture;
+            panel.dark = dark;
+            panel.scale_factor = 1.;
+            draw_settings_panel(&mut scene, &panel, &mut te);
+            let frame = render(&gpu, &scene, panel.viewport_logical, 1., None);
+            let layer = BaseLayer::from_frame(&gpu, &frame);
+            for (name, warning) in [
+                ("Scroll", None),
+                ("Fast", Some(ScrollWarning::TooFast)),
+                ("Limit", Some(ScrollWarning::Limit)),
+                ("Interrupted", Some(ScrollWarning::Interrupted)),
+            ] {
+                let size = (224., 312.);
+                let aspect = frame.width as f32 / frame.height as f32;
+                let layout = draw_scroll_capture_hud(
+                    &mut scene,
+                    &ScrollHudView {
+                        viewport_logical: size,
+                        scale_factor: scale,
+                        stitched_width: 1280,
+                        stitched_height: 7680,
+                        frame_count: 14,
+                        preview_aspect: Some(aspect),
+                        warning,
+                        dark,
+                        hovered_button: None,
+                    },
+                    &mut te,
+                );
+                let pr = layout.preview_rect;
+                let dest = RectF::new(
+                    pr.x * scale,
+                    pr.y * scale,
+                    pr.width * scale,
+                    pr.width * scale / aspect,
+                );
+                let image = render(&gpu, &scene, size, scale, Some(layer.placement(dest)));
+                let clean = render(
+                    &gpu,
+                    &Scene::new(),
+                    size,
+                    scale,
+                    Some(layer.placement(dest)),
+                );
+                for (x, y) in [(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)] {
+                    let x = (dest.x + dest.width * x) as u32;
+                    let y = (dest.y + dest.height * y) as u32;
+                    assert_eq!(image.get_pixel(x, y), clean.get_pixel(x, y));
+                }
+                save(name, &image);
+            }
+        }
+    }
+    i18n::set_locale(previous);
+}
