@@ -173,6 +173,7 @@ fn check_layout(bar: &ToolbarLayout, w: f32, h: f32) {
     for (i, b) in bar.buttons.iter().enumerate() {
         let mid = b.rect.center();
         assert_eq!(bar.hit_test(mid), Some(b.kind));
+        assert_eq!(bar.action_at(mid), b.enabled.then_some(b.kind));
         assert!(bar.contains(mid));
         let row = if bar.primary_rect.contains(mid) {
             bar.primary_rect
@@ -289,14 +290,64 @@ fn every_command_is_reachable_once_and_primary_actions_stay_put() {
 
 #[test]
 fn hover_actions_stay_inside_even_a_tiny_pin() {
-    for size in [(40., 40.), (50., 200.), (183., 46.), (590., 280.)] {
-        let actions = draw_pin_action_bar(&mut Scene::new(), size, None, false, Affine::IDENTITY);
+    for size in [
+        (40., 40.),
+        (50., 200.),
+        (183., 46.),
+        (193., 54.),
+        (590., 280.),
+    ] {
+        let (bar, actions) =
+            draw_pin_action_bar(&mut Scene::new(), size, None, false, Affine::IDENTITY);
         assert_eq!(actions.len(), 5);
+        if size.0 >= 193. {
+            assert_eq!(bar, RectF::new(size.0 - 187., 6., 181., 42.));
+            assert_eq!(actions[4].1.x - actions[3].1.right(), 13.);
+        }
         for (i, (_, rect)) in actions.iter().enumerate() {
+            assert!(bar.contains(rect.center()));
             assert!(
                 rect.x >= 0. && rect.y >= 0. && rect.right() <= size.0 && rect.bottom() <= size.1
             );
             assert!(actions[..i].iter().all(|(_, r)| !overlaps(*r, *rect)));
         }
+    }
+}
+
+#[test]
+fn inactive_commands_and_row_gap_do_not_dispatch_or_pass_through() {
+    use ToolbarButtonKind as B;
+    let mut state = sample();
+    state.stroke_width = STROKE_WIDTH_MIN;
+    let bar = layout::arrange(
+        layout::Placement::Pin {
+            origin: PointF::new(0., 200.),
+            width: 900.,
+        },
+        &state,
+        80.,
+    );
+    let m = bar.primary_rect;
+    let s = bar.secondary_rect;
+    let gap = (m.bottom() + s.y) / 2.;
+    assert!(bar.contains(PointF::new(s.center().x, gap)));
+    assert!(!bar.contains(PointF::new(m.x + 1., gap)));
+    assert!(!bar.contains(PointF::new(m.x + 1., s.center().y)));
+    let at = |kind| {
+        bar.buttons
+            .iter()
+            .find(|b| b.kind == kind)
+            .unwrap()
+            .rect
+            .center()
+    };
+    for kind in [B::StrokeIndicator, B::StrokeDecrease, B::Redo] {
+        let pt = at(kind);
+        assert!(bar.contains(pt));
+        assert_eq!(bar.hit_test(pt), Some(kind));
+        assert_eq!(bar.action_at(pt), None);
+    }
+    for kind in [B::Undo, B::StrokeIncrease] {
+        assert_eq!(bar.action_at(at(kind)), Some(kind));
     }
 }

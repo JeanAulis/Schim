@@ -40,13 +40,13 @@ impl ToolbarInput {
         let old_focus = self.controls.focus;
         self.controls.expanded = layout.expanded;
         if let Some(focus) = self.controls.focus {
-            if !layout.buttons.iter().any(|b| b.kind == focus) {
+            if !layout.buttons.iter().any(|b| b.enabled && b.kind == focus) {
                 self.controls.focus = None;
             } else if layout.expanded && focus == Button::More {
                 self.controls.focus = layout
                     .buttons
                     .iter()
-                    .find(|b| layout.secondary_rect.contains(b.rect.center()))
+                    .find(|b| b.enabled && layout.secondary_rect.contains(b.rect.center()))
                     .map(|b| b.kind);
             }
         }
@@ -118,7 +118,7 @@ impl ToolbarInput {
             NamedKey::Enter | NamedKey::Space => {
                 self.swallowed = Some(*key);
                 if let Some(kind) = self.controls.focus
-                    && layout.buttons.iter().any(|b| b.kind == kind)
+                    && layout.buttons.iter().any(|b| b.enabled && b.kind == kind)
                 {
                     if kind != Button::More {
                         self.dismiss();
@@ -148,7 +148,7 @@ impl ToolbarInput {
                         (idx + 1) % n
                     };
                     let b = buttons[idx];
-                    if b.kind != Button::StrokeIndicator
+                    if b.enabled
                         && (!layout.expanded || layout.secondary_rect.contains(b.rect.center()))
                     {
                         self.controls.focus = Some(b.kind);
@@ -179,6 +179,7 @@ mod tests {
             layout.buttons.push(ToolbarButtonRect {
                 kind,
                 rect: RectF::new(x, y, 28., 28.),
+                enabled: !matches!(kind, Button::Undo | Button::StrokeIndicator),
             })
         };
         add(Button::More, 5., 5.);
@@ -188,6 +189,7 @@ mod tests {
             add(Button::SaveAs, 40., 51.);
         } else {
             add(Button::StrokeIndicator, 5., 51.);
+            add(Button::Undo, 40., 51.);
         }
         layout
     }

@@ -49,6 +49,10 @@ impl Navigation {
     fn insert(&mut self, text: &str, bindings: &ShortcutConfig) {
         self.paste = None;
         if let Some(search) = &mut self.search {
+            if text.chars().all(char::is_control) {
+                search.preedit.clear();
+                return;
+            }
             search.edit(text, false, false);
             search.refresh(bindings);
         }
@@ -75,15 +79,24 @@ impl Navigation {
         let Some(row) = layout.target_rect else {
             return (None, scroll);
         };
-        let focus=layout.body_actions.iter().find(|(kind,rect)|{
-            if !row.contains(rect.center()){return false;}
-            match target {
-                Some(Destination::Shortcut(slot))=>*kind==Button::SlotPill(slot),
-                Some(Destination::Field(_,field))=>*kind==Button::EditField(field),
-                Some(Destination::Preference(_,id))=>matches!(kind,Button::DropdownTrigger(d)|Button::DropdownOption(d,_) if *d==id),
-                _=>true,
-            }
-        }).map(|(kind,_)|*kind);
+        let focus = layout
+            .body_actions
+            .iter()
+            .find(|(kind, rect)| {
+                if !row.contains(rect.center()) {
+                    return false;
+                }
+                match target {
+                    Some(Destination::Shortcut(slot)) => *kind == Button::SlotPill(slot),
+                    Some(Destination::Field(_, field)) => *kind == Button::EditField(field),
+                    Some(Destination::Preference(_, id)) => matches!(
+                        kind,
+                        Button::DropdownTrigger(d) | Button::DropdownOption(d, _) if *d == id
+                    ),
+                    _ => true,
+                }
+            })
+            .map(|(kind, _)| *kind);
         (
             focus,
             (scroll + row.y - layout.body_rect.y - 32.).clamp(0., layout.body_max_scroll),
@@ -95,6 +108,14 @@ impl SettingsWindow {
     pub(super) fn open_search(&mut self) -> SettingsOutcome {
         self.cancel_recording();
         self.open_dropdown = None;
+        // Return keyboard focus to the field on Escape. Leave text input
+        // disarmed so a late IME commit cannot edit the previous draft.
+        if let Some(editor) = self.editor()
+            && let Some(field) = editor.focus
+        {
+            editor.focus(None);
+            self.navigation.focus = Some(Button::EditField(field));
+        }
         let mut search = SettingsSearch::default();
         search.refresh(&self.config.shortcuts);
         self.navigation.search = Some(search);
@@ -135,7 +156,14 @@ impl SettingsWindow {
         };
         match ime {
             Ime::Commit(text) => self.navigation.insert(&text, &self.config.shortcuts),
-            Ime::Preedit(text, _) => search.preedit = text.chars().take(96).collect(),
+            Ime::Preedit(text, _) => {
+                self.navigation.paste = None;
+                search.preedit = text
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(96)
+                    .collect();
+            }
             Ime::Disabled => search.preedit.clear(),
             Ime::Enabled => return Idle,
         }
@@ -147,6 +175,16 @@ impl SettingsWindow {
             return Idle;
         };
         match hit {
+            Some(Button::SearchInput) => {
+                if search.preedit.is_empty()
+                    && let Some(index) =
+                        closest_cursor(&self.layout.search_positions, self.cursor_logical.x)
+                {
+                    self.navigation.paste = None;
+                    search.cursor = index.min(search.query.chars().count());
+                    search.select_all = false;
+                }
+            }
             Some(Button::SearchItem(index)) => {
                 search.selected = index;
                 if let Some(dest) = search.current() {
@@ -277,10 +315,10 @@ impl SettingsWindow {
                 _ => return None,
             }
         }
-        if self.editor().is_some_and(|editor| editor.focus.is_some()) {
-            // Preserve the service editor's field-to-field traversal and
-            // text editing keys until the user exits the field with Esc.
-            self.navigation.focus = None;
+        if let Some(field) = self.editor().and_then(|editor| editor.focus) {
+            // While typing, Tab moves between editable fields as before.
+            // Esc exits text input at this field, ready to resume traversal.
+            self.navigation.focus = (key == KeyCode::Escape).then_some(Button::EditField(field));
             return None;
         }
         if key == KeyCode::Tab {
@@ -297,28 +335,24 @@ impl SettingsWindow {
     }
 
     fn advance_focus(&mut self, reverse: bool) {
-        let editing = self
-            .editor()
-            .and_then(|editor| editor.focus)
-            .map(Button::EditField);
-        let Some((kind, rect)) =
-            next_action(&self.layout, editing.or(self.navigation.focus), reverse)
-        else {
+        let Some((kind, rect)) = next_action(&self.layout, self.navigation.focus, reverse) else {
             return;
         };
+        // A focus ring alone must not start editing, move the caret to the
+        // last pointer location or trap Tab inside the form.
         self.navigation.target = None;
         self.navigation.focus = Some(kind);
-        if let Some(editor) = self.editor() {
-            editor.focus(if let Button::EditField(field) = kind {
-                Some(field)
-            } else {
-                None
-            });
-        }
         if let Some(area) = rect {
             self.body_scroll_y = scroll_to(area, &self.layout, self.body_scroll_y);
         }
     }
+}
+
+pub(super) fn closest_cursor(positions: &[(f32, usize)], x: f32) -> Option<usize> {
+    positions
+        .iter()
+        .min_by(|a, b| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()))
+        .map(|p| p.1)
 }
 
 fn next_index(current: Option<usize>, len: usize, reverse: bool) -> Option<usize> {
@@ -414,11 +448,41 @@ mod tests {
         assert_eq!(next_index(None, 0, true), None);
     }
     #[test]
+    fn keyboard_traversal_can_leave_the_form_in_both_directions() {
+        use schim_render::settings_view::ServiceField;
+        let field = Button::EditField(ServiceField::Name);
+        let input = RectF::new(436., 296., 342., 28.);
+        let test = RectF::new(646., 358., 132., 28.);
+        let layout = SettingsLayout {
+            body_rect: RectF::new(176., 52., 644., 488.),
+            buttons: vec![(Button::SaveService, RectF::new(730., 548., 70., 28.))],
+            body_actions: vec![(field, input), (Button::TestService, test)],
+            ..Default::default()
+        };
+        assert_eq!(
+            next_action(&layout, Some(field), false),
+            Some((Button::TestService, Some(test)))
+        );
+        assert_eq!(
+            next_action(&layout, Some(Button::TestService), false),
+            Some((Button::SaveService, None))
+        );
+        assert_eq!(
+            next_action(&layout, Some(Button::TestService), true),
+            Some((field, Some(input)))
+        );
+    }
+
+    #[test]
     fn search_editing_is_local_bounded_and_handles_unicode_and_ime() {
         let mut nav = Navigation {
             search: Some(SettingsSearch::default()),
             ..Default::default()
         };
+        let stops = [(22., 0), (37., 1), (52., 2)];
+        assert_eq!(closest_cursor(&stops, -1.), Some(0));
+        assert_eq!(closest_cursor(&stops, 34.), Some(1));
+        assert_eq!(closest_cursor(&stops, 60.), Some(2));
         let bindings = ShortcutConfig::default();
         nav.insert("长图", &bindings);
         let search = nav.search.as_mut().unwrap();
@@ -435,6 +499,11 @@ mod tests {
         search.edit("", true, false);
         assert_eq!(search.query, "长图");
         search.select_all = true;
+        search.preedit = "dai".to_owned();
+        nav.insert("", &bindings);
+        let search = nav.search.as_mut().unwrap();
+        assert!(search.preedit.is_empty() && search.select_all);
+        assert_eq!(search.query, "长图");
         search.preedit = "dai".to_owned();
         nav.insert("代理", &bindings);
         let search = nav.search.as_mut().unwrap();

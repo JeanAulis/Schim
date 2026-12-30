@@ -98,11 +98,16 @@ pub enum PinActionKind {
 
 #[derive(Debug, Clone, Default)]
 pub struct PinOverlayLayout {
+    action_bar: RectF,
     pub action_buttons: Vec<(PinActionKind, RectF)>,
     pub toolbar: ToolbarLayout,
 }
 
 impl PinOverlayLayout {
+    pub fn over_actions(&self, pt: PointF) -> bool {
+        !self.action_buttons.is_empty() && self.action_bar.contains(pt)
+    }
+
     pub fn hit_test_action(&self, pt: PointF) -> Option<PinActionKind> {
         self.action_buttons
             .iter()
@@ -225,7 +230,7 @@ pub fn draw_pin_window(
     let mut layout = PinOverlayLayout::default();
 
     if view.is_hovered && !view.is_editing && !view.ocr_mode {
-        layout.action_buttons = draw_pin_action_bar(
+        (layout.action_bar, layout.action_buttons) = draw_pin_action_bar(
             scene,
             (
                 img_w.min(view.viewport_logical.0),

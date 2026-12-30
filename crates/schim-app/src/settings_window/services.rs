@@ -996,7 +996,7 @@ impl SettingsWindow {
 
     pub(super) fn service_action(&mut self, action: SettingsButtonKind) -> SettingsOutcome {
         use SettingsButtonKind::*;
-        let click_x = self.cursor_logical.x;
+        let click_x = (self.navigation.focus != Some(action)).then_some(self.cursor_logical.x);
         let editor = match self.active_category {
             SettingsCategory::Proxy => &mut self.proxy,
             SettingsCategory::Translation => &mut self.translation,
@@ -1009,16 +1009,15 @@ impl SettingsWindow {
         let result = match action {
             EditField(id) => {
                 editor.focus(Some(id));
-                if let Some((_, _, positions)) = self
-                    .layout
-                    .field_positions
-                    .iter()
-                    .find(|(field, _, _)| *field == id)
-                    && let Some((_, index)) = positions
+                if let Some(click_x) = click_x
+                    && let Some((_, _, positions)) = self
+                        .layout
+                        .field_positions
                         .iter()
-                        .min_by(|a, b| (a.0 - click_x).abs().total_cmp(&(b.0 - click_x).abs()))
+                        .find(|(field, _, _)| *field == id)
+                    && let Some(index) = super::navigation::closest_cursor(positions, click_x)
                 {
-                    editor.cursor = (*index).min(editor.cursor);
+                    editor.cursor = index.min(editor.cursor);
                 }
                 Ok(())
             }

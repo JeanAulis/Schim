@@ -206,14 +206,25 @@ fn bilingual_search_does_not_touch_settings_or_enable_disabled_actions() {
         view.values.navigation.search = Some(&search);
         view.open_dropdown = Some(DropdownId::Appearance);
         let layout = draw_settings_panel(&mut scene, &view, &mut te);
-        assert!(layout.ime_caret.is_some());
+        assert_eq!(
+            layout.hit_test(layout.ime_caret.unwrap().center()),
+            Some(Button::SearchInput)
+        );
+        assert_eq!(layout.search_positions.first().unwrap().1, 0);
+        assert_eq!(
+            layout.search_positions.last().unwrap().1,
+            needle.chars().count()
+        );
         assert!(layout.body_actions.is_empty() && layout.dropdown_items.is_empty());
         assert_eq!(layout.hit_test(PointF::new(14., 50.)), None);
         assert_eq!(search.current().is_some(), needle == "scroll");
         for (k, r) in layout.buttons {
             assert!(matches!(
                 k,
-                Button::SearchItem(_) | Button::CancelModal | Button::ModalPanel
+                Button::SearchInput
+                    | Button::SearchItem(_)
+                    | Button::CancelModal
+                    | Button::ModalPanel
             ));
             assert!(r.bottom() <= view.viewport_logical.1);
         }

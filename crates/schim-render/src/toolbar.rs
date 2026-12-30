@@ -52,6 +52,26 @@ pub enum ToolbarButtonKind {
 pub struct ToolbarButtonRect {
     pub kind: ToolbarButtonKind,
     pub rect: RectF,
+    pub enabled: bool,
+}
+
+impl ToolbarButtonRect {
+    fn new(kind: ToolbarButtonKind, rect: RectF, state: &ToolbarState) -> Self {
+        use ToolbarButtonKind as B;
+        let enabled = match kind {
+            B::Undo => state.can_undo,
+            B::Redo => state.can_redo,
+            B::StrokeDecrease => state.stroke_width > STROKE_WIDTH_MIN + 1e-3,
+            B::StrokeIncrease => state.stroke_width < STROKE_WIDTH_MAX - 1e-3,
+            B::StrokeIndicator => false,
+            _ => true,
+        };
+        Self {
+            kind,
+            rect,
+            enabled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -98,9 +118,25 @@ impl ToolbarLayout {
             .map(|b| b.kind)
     }
 
+    /// Disabled commands still have hover descriptions, but never dispatch.
+    pub fn action_at(&self, pt: PointF) -> Option<ToolbarButtonKind> {
+        self.buttons
+            .iter()
+            .find(|b| b.enabled && b.rect.contains(pt))
+            .map(|b| b.kind)
+    }
+
     pub fn contains(&self, pt: PointF) -> bool {
+        let (main, sub) = (self.primary_rect, self.secondary_rect);
+        // Protect the gap between the two rows, but leave the canvas to
+        // either side of a narrower property row available for editing.
         !self.buttons.is_empty()
-            && (self.primary_rect.contains(pt) || self.secondary_rect.contains(pt))
+            && (main.contains(pt)
+                || sub.contains(pt)
+                || (pt.y >= main.bottom()
+                    && pt.y < sub.y
+                    && pt.x >= main.x.max(sub.x)
+                    && pt.x < main.right().min(sub.right())))
     }
 }
 
@@ -400,7 +436,12 @@ fn paint(
     panel(scene, layout.primary_rect, pal, tr);
     panel(scene, layout.secondary_rect, pal, tr);
     let mut previous: Option<RectF> = None;
-    for &ToolbarButtonRect { kind, rect } in &layout.buttons {
+    for &ToolbarButtonRect {
+        kind,
+        rect,
+        enabled,
+    } in &layout.buttons
+    {
         let center = rect.center();
         if let Some(prev) = previous
             && prev.y == rect.y
@@ -419,14 +460,7 @@ fn paint(
         previous = Some(rect);
         let hovered =
             state.controls.focus.is_none() && state.hover.is_some_and(|pt| rect.contains(pt));
-        let focused = state.controls.focus == Some(kind);
-        let enabled = match kind {
-            B::Undo => state.can_undo,
-            B::Redo => state.can_redo,
-            B::StrokeDecrease => state.stroke_width > STROKE_WIDTH_MIN + 1e-3,
-            B::StrokeIncrease => state.stroke_width < STROKE_WIDTH_MAX - 1e-3,
-            _ => true,
-        };
+        let focused = enabled && state.controls.focus == Some(kind);
         if focused {
             let outline = RoundedRect::from_rect(to_kurbo_rect(rect.expanded(1.)), 7.);
             scene.stroke(
@@ -527,11 +561,12 @@ pub(crate) fn draw_pin_action_bar(
     hover: Option<PointF>,
     dark: bool,
     tr: Affine,
-) -> Vec<(PinActionKind, RectF)> {
+) -> (RectF, Vec<(PinActionKind, RectF)>) {
     let (w, h) = size;
     let pal = Palette::resolve(dark);
-    let inset = if w >= 193. && h >= 54. { 6. } else { 1. };
-    let pad = if inset == 6. { 6. } else { 1. };
+    let spacious = w >= 193. && h >= 54.;
+    let inset = if spacious { 6. } else { 1. };
+    let pad = inset;
     let mut best = (1, 1, 0.);
     for columns in (1..=PIN_ACTIONS.len()).rev() {
         let rows = PIN_ACTIONS.len().div_ceil(columns);
@@ -544,16 +579,35 @@ pub(crate) fn draw_pin_action_bar(
     }
     let (columns, rows, side) = best;
     if side <= 0. {
-        return Vec::new();
+        return (RectF::default(), Vec::new());
     }
     let length = |n| n as f32 * (side + 2.) - 2. + 2. * pad;
-    let width = length(columns);
+    let separator = if spacious { 11. } else { 0. };
+    let width = length(columns) + separator;
     let x = w - width - inset;
-    panel(scene, RectF::new(x, inset, width, length(rows)), pal, tr);
+    let bar = RectF::new(x, inset, width, length(rows));
+    panel(scene, bar, pal, tr);
+    if spacious {
+        let sx = f64::from(bar.right() - pad - side - 1. - separator * 0.5);
+        let sy = f64::from(bar.center().y);
+        scene.stroke(
+            &Stroke::new(1.),
+            tr,
+            pal.border_structural,
+            None,
+            &Line::new((sx, sy - 9.), (sx, sy + 9.)),
+        );
+    }
     let mut buttons = Vec::with_capacity(PIN_ACTIONS.len());
     for (i, (kind, icon)) in PIN_ACTIONS.into_iter().enumerate() {
         let rect = RectF::new(
-            x + pad + (i % columns) as f32 * (side + 2.),
+            x + pad
+                + (i % columns) as f32 * (side + 2.)
+                + if kind == PinActionKind::Close {
+                    separator
+                } else {
+                    0.
+                },
             inset + pad + (i / columns) as f32 * (side + 2.),
             side,
             side,
@@ -571,5 +625,5 @@ pub(crate) fn draw_pin_action_bar(
         draw_icon(scene, icon, rect.center(), (side * 0.8).min(17.), color, tr);
         buttons.push((kind, rect));
     }
-    buttons
+    (bar, buttons)
 }

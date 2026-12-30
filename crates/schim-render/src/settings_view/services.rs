@@ -147,19 +147,13 @@ fn field(
         &rr,
     );
     let composing = focused && id == ServiceField::Name && !v.preedit.is_empty();
-    let mut cursor = v.cursor;
-    let composed;
-    let value = if composing {
-        let selected = if v.select_all { "" } else { value };
-        let mut prefix: String = selected.chars().take(v.cursor).collect();
-        prefix.push_str(v.preedit);
-        cursor = prefix.chars().count();
-        prefix.extend(selected.chars().skip(v.cursor));
-        composed = prefix;
-        composed.as_str()
-    } else {
-        value
-    };
+    let (run, cursor) = super::navigation::input_run(
+        value,
+        v.cursor,
+        v.select_all,
+        if composing { v.preedit } else { "" },
+    );
+    let value = run.as_ref();
     let style = TextStyle::new(
         FONT_CONTROL,
         WEIGHT_REGULAR,
@@ -172,10 +166,7 @@ fn field(
     let text = if value.is_empty() { hint } else { value };
     let shaped = te.build_styled_layout(text, style, None);
     let (tw, th) = (shaped.full_width(), shaped.height());
-    let prefix = &value[..value
-        .char_indices()
-        .nth(cursor)
-        .map_or(value.len(), |(i, _)| i)];
+    let prefix = &value[..cursor];
     let cw = if focused && !prefix.is_empty() {
         te.measure_styled_text(prefix, style, None).0
     } else {
@@ -200,20 +191,7 @@ fn field(
         );
     }
     TextEngine::paint(scene, &shaped, PointF::new(x, y), tr);
-    let mut positions = vec![(x, 0)];
-    if !value.is_empty() {
-        let mut px = x;
-        let mut count = 0;
-        for cluster in shaped
-            .lines()
-            .flat_map(|line| line.runs())
-            .flat_map(|run| run.clusters())
-        {
-            count += value[cluster.text_range()].chars().count();
-            px += cluster.advance();
-            positions.push((px, count));
-        }
-    }
+    let positions = super::navigation::cursor_positions(value, &shaped, x);
     layout.field_positions.push((id, input, positions));
     if focused && id == ServiceField::Name {
         layout.ime_caret = Some(RectF::new(x + cw, input.y + 5., 1.25, 16.));

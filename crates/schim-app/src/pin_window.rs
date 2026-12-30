@@ -577,7 +577,7 @@ impl PinWindow {
                 || self.ocr_mode
                 || !matches!(self.drag_mode, PinDragMode::None)
                 || (self.is_editing && self.layout.toolbar.contains(pt))
-                || (!self.is_editing && self.layout.hit_test_action(pt).is_some())
+                || (!self.is_editing && self.layout.over_actions(pt))
             {
                 self.clicks.reset();
                 return PinEventOutcome::None;
@@ -614,20 +614,24 @@ impl PinWindow {
                     commit_ime_edit(ime, &mut self.doc);
                 }
 
-                // 1. Live-Text OCR selection takes priority when enabled
-                if self.ocr_mode {
+                // The entire editing bar, including disabled buttons and
+                // padding, stays outside both OCR and vector selection.
+                if self.is_editing && self.layout.toolbar.contains(pt_view) {
                     self.clicks.reset();
-                    if self.is_editing
-                        && let Some(btn) = self.layout.toolbar.hit_test(pt_view)
-                    {
+                    if let Some(btn) = self.layout.toolbar.action_at(pt_view) {
                         return self.handle_toolbar_button(btn, gpu, filters, text_engine);
                     }
+                    return PinEventOutcome::None;
+                }
+
+                if self.ocr_mode {
+                    self.clicks.reset();
                     self.drag_mode = PinDragMode::OcrSelecting { anchor_doc: pt_doc };
                     self.ocr_selected_rects.clear();
                     return PinEventOutcome::Redraw;
                 }
 
-                // 2. Viewing mode interactions
+                // Viewing mode interactions
                 if !self.is_editing {
                     if let Some(act) = self.layout.hit_test_action(pt_view) {
                         self.clicks.reset();
@@ -651,6 +655,10 @@ impl PinWindow {
                             PinActionKind::Close => PinEventOutcome::CloseSelf,
                         };
                     }
+                    if self.layout.over_actions(pt_view) {
+                        self.clicks.reset();
+                        return PinEventOutcome::None;
+                    }
                     if is_double_click
                         && let Some(action) = self.pin_gesture(MouseGesture::DoubleLeftClick)
                     {
@@ -660,17 +668,7 @@ impl PinWindow {
                     return PinEventOutcome::None;
                 }
 
-                // 3. Editing mode toolbar hit-test
-                if let Some(btn) = self.layout.toolbar.hit_test(pt_view) {
-                    self.clicks.reset();
-                    return self.handle_toolbar_button(btn, gpu, filters, text_engine);
-                }
-                if self.layout.toolbar.contains(pt_view) {
-                    self.clicks.reset();
-                    return PinEventOutcome::None;
-                }
-
-                // 4. Editing mode vector handle drag
+                // Editing mode vector handle drag
                 if let Some(sel_id) = self.doc.selected_node
                     && let Some(node) = self.doc.get_node(sel_id).cloned()
                     && let Some(handle) = node.hit_test_handle(pt_doc, 8.0 / self.zoom)

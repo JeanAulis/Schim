@@ -871,10 +871,11 @@ impl CaptureSession {
                 }
 
                 if self.selection_confirmed {
-                    if let Some(btn) = self.toolbar_layout.hit_test(pt) {
+                    if let Some(btn) = self.toolbar_layout.action_at(pt) {
                         return self.handle_toolbar_button(btn, gpu, filters, text_engine);
                     }
                     if self.toolbar_layout.contains(pt) {
+                        self.clicks.reset();
                         return SessionAction::None;
                     }
                 }

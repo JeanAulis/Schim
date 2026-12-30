@@ -364,6 +364,55 @@ impl SettingsSearch {
     }
 }
 
+/// Display IME candidates without committing them to a query or a draft.
+/// The input cursor counts scalars, the returned offset slices the UTF-8 run.
+pub(super) fn input_run<'a>(
+    value: &'a str,
+    cursor: usize,
+    select_all: bool,
+    preedit: &'a str,
+) -> (std::borrow::Cow<'a, str>, usize) {
+    use std::borrow::Cow;
+    if select_all && !preedit.is_empty() {
+        return (Cow::Borrowed(preedit), preedit.len());
+    }
+    let caret = value
+        .char_indices()
+        .nth(cursor)
+        .map_or(value.len(), |(i, _)| i);
+    if preedit.is_empty() {
+        return (Cow::Borrowed(value), caret);
+    }
+    let mut composed = String::with_capacity(value.len() + preedit.len());
+    composed.push_str(&value[..caret]);
+    composed.push_str(preedit);
+    composed.push_str(&value[caret..]);
+    (Cow::Owned(composed), caret + preedit.len())
+}
+
+/// Use the same shaped glyph advances for pointer placement in both inputs.
+pub(super) fn cursor_positions(
+    value: &str,
+    shaped: &parley::Layout<[u8; 4]>,
+    x: f32,
+) -> Vec<(f32, usize)> {
+    let mut positions = vec![(x, 0)];
+    if !value.is_empty() {
+        let mut px = x;
+        let mut count = 0;
+        for cluster in shaped
+            .lines()
+            .flat_map(|line| line.runs())
+            .flat_map(|run| run.clusters())
+        {
+            count += value[cluster.text_range()].chars().count();
+            px += cluster.advance();
+            positions.push((px, count));
+        }
+    }
+    positions
+}
+
 pub(super) fn draw_search(
     scene: &mut Scene,
     te: &mut TextEngine,
@@ -405,10 +454,13 @@ pub(super) fn draw_search(
         pal.icon_idle,
         tr,
     );
-    let mut prefix: String = search.query.chars().take(search.cursor).collect();
-    prefix.push_str(&search.preedit);
-    let mut text = prefix.clone();
-    text.extend(search.query.chars().skip(search.cursor));
+    let (text, cursor) = input_run(
+        &search.query,
+        search.cursor,
+        search.select_all,
+        &search.preedit,
+    );
+    let prefix = &text[..cursor];
     let placeholder = text.is_empty();
     let style = TextStyle::new(
         14.,
@@ -424,7 +476,8 @@ pub(super) fn draw_search(
     } else {
         &text
     };
-    let (tw, th) = te.measure_styled_text(printed, style, None);
+    let shaped = te.build_styled_layout(printed, style, None);
+    let (tw, th) = (shaped.full_width(), shaped.height());
     let tx = x + 40.;
     let end = x + width - 48.;
     scene.push_clip_layer(
@@ -435,10 +488,10 @@ pub(super) fn draw_search(
     let offset = if prefix.is_empty() {
         0.
     } else {
-        te.measure_styled_text(&prefix, style, None).0
+        te.measure_styled_text(prefix, style, None).0
     };
     let start = tx.min(end - offset);
-    if search.select_all && !placeholder {
+    if search.select_all && search.preedit.is_empty() && !placeholder {
         scene.fill(
             Fill::NonZero,
             tr,
@@ -447,14 +500,12 @@ pub(super) fn draw_search(
             &to_kurbo_rect(RectF::new(start, y + 15., tw, 22.)),
         );
     }
-    te.draw_styled_text(
-        scene,
-        printed,
-        PointF::new(start, y + 26. - th / 2.),
-        style,
-        None,
-        tr,
-    );
+    TextEngine::paint(scene, &shaped, PointF::new(start, y + 26. - th / 2.), tr);
+    layout.buttons.push((
+        SettingsButtonKind::SearchInput,
+        RectF::new(tx - 5., y + 4., end - tx + 10., 44.),
+    ));
+    layout.search_positions = cursor_positions(&text, &shaped, start);
     let caret = start + offset;
     layout.ime_caret = Some(RectF::new(caret, y + 16., 1.5, 20.));
     if !search.preedit.is_empty() {
@@ -575,6 +626,21 @@ pub(super) fn draw_search(
 mod tests {
     use super::*;
     use schim_core::ShortcutModifiers;
+    #[test]
+    fn composing_replaces_a_selection_only_in_the_visible_run() {
+        let text = "代理🔎";
+        for (cursor, selected, candidate, expected, left) in [
+            (1, false, "li", "代li理🔎", "代li"),
+            (3, true, "ch", "ch", "ch"),
+            (3, true, "", text, text),
+            (4, false, "中", "代理🔎中", "代理🔎中"),
+        ] {
+            let (run, caret) = input_run(text, cursor, selected, candidate);
+            assert_eq!(run, expected);
+            assert_eq!(&run[..caret], left);
+        }
+    }
+
     #[test]
     fn search_follows_the_current_binding_with_modifier_aliases() {
         let mut bindings = ShortcutConfig::default();

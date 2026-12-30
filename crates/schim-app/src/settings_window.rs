@@ -760,7 +760,10 @@ impl SettingsWindow {
         if hovered != self.hovered_button {
             use winit::window::CursorIcon;
             self.window.set_cursor(match hovered {
-                Some(SettingsButtonKind::EditField(_)) => CursorIcon::Text,
+                Some(SettingsButtonKind::EditField(_) | SettingsButtonKind::SearchInput) => {
+                    CursorIcon::Text
+                }
+                Some(SettingsButtonKind::ModalPanel) => CursorIcon::Default,
                 Some(_) => CursorIcon::Pointer,
                 None => CursorIcon::Default,
             });
@@ -929,9 +932,9 @@ impl SettingsWindow {
         }
         self.feedback.begin(btn);
         match btn {
-            SettingsButtonKind::DialogAction(_) | SettingsButtonKind::SearchItem(_) => {
-                SettingsOutcome::None
-            }
+            SettingsButtonKind::DialogAction(_)
+            | SettingsButtonKind::SearchInput
+            | SettingsButtonKind::SearchItem(_) => SettingsOutcome::None,
             SettingsButtonKind::FindSettings => self.open_search(),
             SettingsButtonKind::ShowUpdates | SettingsButtonKind::OpenUpdates => {
                 self.jump(Destination::Updates)

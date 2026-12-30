@@ -163,6 +163,7 @@ pub enum SettingsButtonKind {
     ShowFolders,
     ViewServices,
     FindSettings,
+    SearchInput,
     SearchItem(usize),
     EditField(ServiceField),
     SaveService,
@@ -218,6 +219,7 @@ pub struct SettingsLayout {
     /// Body actions before clipping, in reading order. Never used for pointer hits.
     pub body_actions: Vec<(SettingsButtonKind, RectF)>,
     pub ime_caret: Option<RectF>,
+    pub search_positions: Vec<(f32, usize)>,
     pub dropdown_items: Vec<(SettingsButtonKind, RectF)>,
     pub dropdown_menu_rect: Option<RectF>,
     pub field_positions: Vec<(ServiceField, RectF, Vec<(f32, usize)>)>,
@@ -554,7 +556,7 @@ pub fn draw_settings_panel(
     );
 
     if let Some(focus) = view.values.navigation.focus
-        && !matches!(focus,SettingsButtonKind::EditField(field) if view.values.service.focus==Some(field))
+        && Some(focus) != view.values.service.focus.map(SettingsButtonKind::EditField)
         && view.values.navigation.search.is_none()
         && let Some((_, r)) = layout.buttons.iter().find(|(k, _)| *k == focus)
     {
@@ -832,11 +834,15 @@ fn draw_sidebar(
         tr,
     );
     let style = TextStyle::new(12., WEIGHT_REGULAR, pal.text_muted);
-    let label = services::fit(te, t.settings_find, style, find.width - kw - 38.);
-    let th = te.measure_styled_text(&label, style, None).1;
+    let (label_width, th) = te.measure_styled_text(t.settings_find, style, None);
+    let label = if label_width <= find.width - kw - 38. {
+        t.settings_find
+    } else {
+        t.settings_find_short
+    };
     te.draw_styled_text(
         scene,
-        &label,
+        label,
         PointF::new(find.x + 26., find.center().y - th / 2.),
         style,
         None,
@@ -880,7 +886,12 @@ fn draw_sidebar(
             Icon::Translate,
             t.nav_translation,
         ),
-        (None, SidebarCategory(Proxy), Icon::Globe, t.proxy_title),
+        (
+            None,
+            SidebarCategory(Proxy),
+            Icon::Globe,
+            if compact { t.nav_proxy } else { t.proxy_title },
+        ),
         (
             Some(t.nav_maintenance),
             SidebarCategory(Logs),
@@ -4144,13 +4155,7 @@ fn draw_dropdown_row_with_enabled(
             ),
             8.,
         );
-        scene.fill(
-            Fill::NonZero,
-            ui_to_phys,
-            to_peniko(ColorRgba::WHITE),
-            None,
-            &knob,
-        );
+        scene.fill(Fill::NonZero, ui_to_phys, pal.bg_card, None, &knob);
         let hit = RectF::new(rect.x - 1., rect.y - 3., 36., 26.);
         if enabled {
             layout.body_action(kind, hit);

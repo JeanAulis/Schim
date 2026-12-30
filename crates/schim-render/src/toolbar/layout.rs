@@ -286,15 +286,16 @@ pub(super) fn arrange(
     let primary_rect = RectF::new(origin.x, origin.y, row.width, PRIMARY);
     let mut buttons = Vec::with_capacity(33);
     row.walk(|kind, rect| {
-        buttons.push(ToolbarButtonRect {
+        buttons.push(ToolbarButtonRect::new(
             kind,
-            rect: RectF::new(
+            RectF::new(
                 origin.x + rect.x,
                 origin.y + rect.y,
                 rect.width,
                 rect.height,
             ),
-        });
+            state,
+        ));
     });
     let anchor = if expanded {
         buttons
@@ -321,14 +322,15 @@ pub(super) fn arrange(
                 28.,
                 28.,
             );
-            buttons.push(ToolbarButtonRect { kind, rect });
+            buttons.push(ToolbarButtonRect::new(kind, rect, state));
         }
     } else {
         property_row(state, available, |kind, rect| {
-            buttons.push(ToolbarButtonRect {
+            buttons.push(ToolbarButtonRect::new(
                 kind,
-                rect: RectF::new(x + rect.x, y + rect.y, rect.width, rect.height),
-            })
+                RectF::new(x + rect.x, y + rect.y, rect.width, rect.height),
+                state,
+            ))
         });
     }
     ToolbarLayout {

@@ -118,7 +118,7 @@ impl Palette {
         accent_mark: Color::from_rgba8(255, 177, 153, 255),
 
         badge_bg: Color::from_rgba8(255, 255, 255, 15),
-        badge_fg: ColorRgba::new(156, 156, 166, 255),
+        badge_fg: ColorRgba::new(169, 173, 181, 255),
         badge_pending_bg: Color::from_rgba8(196, 150, 82, 34),
         badge_pending_fg: ColorRgba::new(214, 186, 142, 255),
         sidebar_pending_dot: Color::from_rgba8(255, 152, 125, 255),
@@ -238,6 +238,70 @@ impl Palette {
             accent_fill: Color::from_rgba8(183, 34, 45, 255),
             accent_fill_hover: Color::from_rgba8(160, 25, 33, 255),
             ..self
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance([r, g, b, _]: [f32; 4]) -> f32 {
+        fn linear(c: f32) -> f32 {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    fn check(fg: [f32; 4], bg: [f32; 4], minimum: f32) {
+        let (a, b) = (luminance(fg), luminance(bg));
+        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(ratio >= minimum, "{fg:?} over {bg:?} gives {ratio:.2}");
+    }
+
+    #[test]
+    fn both_palettes_distinguish_labels_focus_and_switch_states() {
+        for p in [Palette::LIGHT, Palette::DARK] {
+            for (text, bg) in [
+                (p.text_primary, p.bg_card),
+                (p.text_control, p.bg_control),
+                (p.text_section, p.bg_window),
+                (p.text_muted, p.bg_control),
+                (p.text_sidebar_idle, p.bg_sidebar),
+                (p.text_active, p.bg_sidebar_active),
+                (p.text_status_err, p.bg_window),
+                (p.text_success, p.bg_card),
+                (p.text_on_accent, p.accent_fill),
+                (p.text_on_accent, p.accent_fill_hover),
+                (p.destructive().text_on_accent, p.destructive().accent_fill),
+                (p.log_lvl_warn, p.bg_log_well),
+            ] {
+                check(text.to_f32_array(), bg.components, 4.5);
+            }
+            for (text, bg) in [
+                (p.badge_fg, p.badge_bg),
+                (p.badge_pending_fg, p.badge_pending_bg),
+            ] {
+                let mut composite = p.bg_card.components;
+                let alpha = bg.components[3];
+                for (i, channel) in composite[..3].iter_mut().enumerate() {
+                    *channel += alpha * (bg.components[i] - *channel);
+                }
+                check(text.to_f32_array(), composite, 4.5);
+            }
+            for indicator in [
+                p.accent_focus_border,
+                p.icon_idle,
+                p.switch_off,
+                p.accent_fill,
+                p.accent_fill_hover,
+            ] {
+                check(indicator.components, p.bg_card.components, 3.);
+            }
         }
     }
 }
