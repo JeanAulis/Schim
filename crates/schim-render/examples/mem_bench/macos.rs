@@ -1,5 +1,7 @@
 //! macOS implementation of `mem_bench`; see `main.rs`.
 
+mod preview;
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -267,6 +269,9 @@ fn frames() -> usize {
 }
 
 pub fn run() {
+    if std::env::args().nth(1).as_deref() == Some("--preview") {
+        return preview::run();
+    }
     report("start");
 
     // External 2560x1440 @1x + built-in 2560x1600 @2x.
