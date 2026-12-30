@@ -361,6 +361,16 @@ fn active(kind: ToolbarButtonKind, state: &ToolbarState) -> bool {
     }
 }
 
+// Avoid a second contour on saturated colors. White and yellow would blend
+// into the light panel; saved black ink still needs an edge in dark mode.
+fn needs_swatch_edge(color: ColorRgba, dark: bool) -> bool {
+    if dark {
+        color == ColorRgba::BLACK
+    } else {
+        matches!(color, ColorRgba::WHITE | ColorRgba::YELLOW)
+    }
+}
+
 fn draw_width(
     scene: &mut Scene,
     engine: &mut TextEngine,
@@ -393,13 +403,16 @@ fn draw_width(
             (f64::from(rect.x + 10.), f64::from(center.y)),
             f64::from(2. + 4.5 * ratio.sqrt()),
         );
-        let color = if matches!(state.active_tool, ToolKind::Mosaic | ToolKind::Blur) {
+        let filter = matches!(state.active_tool, ToolKind::Mosaic | ToolKind::Blur);
+        let color = if filter {
             pal.icon_idle
         } else {
             to_peniko(state.active_color)
         };
         scene.fill(Fill::NonZero, tr, color, None, &dot);
-        scene.stroke(&Stroke::new(0.7), tr, pal.border_menu, None, &dot);
+        if !filter && needs_swatch_edge(state.active_color, state.controls.dark) {
+            scene.stroke(&Stroke::new(0.8), tr, pal.icon_idle, None, &dot);
+        }
         offset = 8.;
     }
     TextEngine::paint(
@@ -476,12 +489,14 @@ fn paint(
                 let at = (f64::from(center.x), f64::from(center.y));
                 let dot = Circle::new(at, if hovered { 7.5 } else { 6.5 });
                 scene.fill(Fill::NonZero, tr, to_peniko(color), None, &dot);
-                scene.stroke(&Stroke::new(0.8), tr, pal.border_menu, None, &dot);
+                if needs_swatch_edge(color, state.controls.dark) {
+                    scene.stroke(&Stroke::new(0.8), tr, pal.icon_idle, None, &dot);
+                }
                 if color == state.active_color {
                     scene.stroke(
                         &Stroke::new(1.6),
                         tr,
-                        pal.swatch_ring,
+                        pal.icon_idle,
                         None,
                         &Circle::new(at, 9.),
                     );

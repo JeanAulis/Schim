@@ -208,6 +208,34 @@ fn editor_controls_never_change_export_or_move_the_pin() {
                     ))),
                 );
                 save(if expanded { "More" } else { "Capture" }, size.0, &screen);
+                if !expanded && size.0 == 900. {
+                    let color = match (dark, locale) {
+                        (false, i18n::Locale::ZhHans) => ColorRgba::WHITE,
+                        (false, i18n::Locale::En) => ColorRgba::YELLOW,
+                        (true, i18n::Locale::ZhHans) => ColorRgba::BLACK,
+                        (true, i18n::Locale::En) => ColorRgba::BLUE,
+                    };
+                    let ink = CaptureOverlayView {
+                        active_color: color,
+                        ..view
+                    };
+                    let palette = draw_capture_overlay(&mut scene, &ink, &mut te);
+                    assert_eq!(palette.secondary_rect, layout.secondary_rect);
+                    let full = RectF::new(0., 0., frame.width as f32, frame.height as f32);
+                    let screen = render(&gpu, &scene, size, scale, Some(base.placement(full)));
+                    for b in &palette.buttons {
+                        let center = b.rect.center();
+                        let (x, expected) = match b.kind {
+                            Button::ColorSwatch(swatch) => (center.x, swatch),
+                            Button::StrokeIndicator => (b.rect.x + 10., color),
+                            _ => continue,
+                        };
+                        let sample =
+                            screen.get_pixel((x * scale) as u32, (center.y * scale) as u32);
+                        assert_eq!(sample, Some(expected), "{:?} at {scale}x", b.kind);
+                    }
+                    save("Ink", size.0, &screen);
+                }
                 if !expanded && size.0 == 680. {
                     let resize = CaptureOverlayView {
                         active_tool: ToolKind::Select,
