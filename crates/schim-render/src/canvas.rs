@@ -1,6 +1,5 @@
 //! 2D vector canvas renderer for annotations, selection mask, and 11x11 pixel loupe.
 
-use schim_core::i18n;
 use schim_core::{
     AnnotationNode, ColorFormat, ColorRgba, FilterMode, NodeId, PointF, RectF, RgbaFrame,
     STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, SchimDocument, ShortcutConfig, ToolKind, WindowRectInfo,
@@ -748,16 +747,32 @@ fn draw_loupe(
     let patch = view.base_frame.sample_patch(phys_x, phys_y, 5);
     let center_color = patch[11 * 5 + 5];
 
-    let box_w = 154.0f32;
-    let box_h = 166.0f32;
-    let mut lx = view.cursor_logical.x + 18.0;
-    let mut ly = view.cursor_logical.y + 18.0;
-    if lx + box_w > vw - 8.0 {
-        lx = view.cursor_logical.x - box_w - 18.0;
-    }
-    if ly + box_h > vh - 8.0 {
-        ly = view.cursor_logical.y - box_h - 18.0;
-    }
+    // Keep the sampled grid at its original scale. Only the two label rows
+    // need extra space for a long format or a customized copy shortcut.
+    let formatted = view.color_format.format(center_color);
+    let value = text_engine.build_layout(&formatted, 11., ColorRgba::WHITE, None);
+    // A selection handle can show both the magnifier and the toolbar. Color
+    // copy only works before confirmation. Leave the toolbar label cached
+    // while resizing instead of replacing it twice on every pointer move.
+    let hint = (!view.selection_confirmed)
+        .then(|| text_engine.picker_hint(view.shortcuts.local_copy_color, view.color_format));
+    let cell = 12.0f32;
+    let grid = 11. * cell;
+    let info_top = 10. + grid + 8.;
+    let value_h = value.height().ceil().max(16.);
+    let min_inner = if view.color_format == ColorFormat::Oklch {
+        160.
+    } else {
+        grid
+    };
+    let box_w = min_inner
+        .max(value.full_width() + 18.)
+        .max(hint.map_or(0., |h| h.full_width()))
+        .ceil()
+        + 22.;
+    let box_h = info_top + value_h + hint.map_or(0., |h| h.height().ceil()) + 8.;
+    let lx = loupe_axis(view.cursor_logical.x, box_w, vw);
+    let ly = loupe_axis(view.cursor_logical.y, box_h, vh);
 
     let bg = RoundedRect::new(
         f64::from(lx),
@@ -781,8 +796,7 @@ fn draw_loupe(
         &bg,
     );
 
-    let cell = 12.0f32;
-    let gx = lx + 11.0;
+    let gx = lx + ((box_w - grid) * 0.5).floor();
     let gy = ly + 10.0;
     for row in 0..11 {
         for col in 0..11 {
@@ -810,11 +824,12 @@ fn draw_loupe(
         &center_rect,
     );
 
-    let info_y = gy + 11.0 * cell + 8.0;
+    let info_x = lx + 11.;
+    let info_y = ly + info_top;
     let swatch = RoundedRect::new(
-        f64::from(gx),
+        f64::from(info_x),
         f64::from(info_y + 2.0),
-        f64::from(gx + 12.0),
+        f64::from(info_x + 12.0),
         f64::from(info_y + 14.0),
         3.0,
     );
@@ -825,26 +840,45 @@ fn draw_loupe(
         None,
         &swatch,
     );
-    let formatted = view.color_format.format(center_color);
-    text_engine.draw_text(
+    TextEngine::paint(
         scene,
-        &formatted,
-        PointF::new(gx + 18.0, info_y),
-        11.0,
-        ColorRgba::WHITE,
-        Some(114.0),
+        &value,
+        PointF::new(info_x + 18., info_y),
         logical_to_phys,
     );
-    let hint = i18n::fill(i18n::t().picker_hint, &[&view.color_format.label()]);
-    text_engine.draw_text(
-        scene,
-        &hint,
-        PointF::new(gx, info_y + 16.0),
-        10.0,
-        ColorRgba::rgb(161, 161, 170),
-        Some(132.0),
-        logical_to_phys,
-    );
+    if let Some(hint) = hint {
+        TextEngine::paint(
+            scene,
+            hint,
+            PointF::new(info_x, info_y + value_h),
+            logical_to_phys,
+        );
+    }
+}
+
+fn loupe_axis(pointer: f32, size: f32, limit: f32) -> f32 {
+    let end = (limit - size - 8.).max(8.);
+    let start = if pointer + 18. <= end {
+        pointer + 18.
+    } else {
+        pointer - size - 18.
+    };
+    start.clamp(8., end)
+}
+
+#[test]
+fn loupe_keeps_its_text_and_sample_inside_the_viewport() {
+    for size in [154., 182., 193., 244.] {
+        for limit in [320., 480., 680., 1024.] {
+            for pointer in [0., 8., limit / 2., limit - size - 18., limit - 1.] {
+                let offset = loupe_axis(pointer, size, limit);
+                assert!(offset >= 8. && offset + size <= limit - 8.);
+                if limit >= size * 2. + 52. {
+                    assert!(offset >= pointer + 18. || offset + size <= pointer - 18.);
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn to_kurbo_rect(r: RectF) -> Rect {

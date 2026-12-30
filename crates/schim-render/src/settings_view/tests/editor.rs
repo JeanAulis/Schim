@@ -78,6 +78,66 @@ fn editor_controls_never_change_export_or_move_the_pin() {
                 (selection.height * scale).round() as u32,
             );
             let mut doc = SchimDocument::new(1, frame.clone(), crop);
+            if size.0 == 680. {
+                use schim_core::{HotkeyBinding, ShortcutKey, ShortcutModifiers, ShortcutSlot};
+                let mut custom = shortcuts.clone();
+                let binding = HotkeyBinding::new(
+                    ShortcutModifiers {
+                        ctrl: true,
+                        alt: true,
+                        shift: true,
+                        cmd: false,
+                    },
+                    ShortcutKey::F(11),
+                );
+                custom
+                    .try_set(ShortcutSlot::LocalCopyColor, binding)
+                    .unwrap();
+                for (name, color_format, keys, pt) in [
+                    (
+                        "Picker",
+                        ColorFormat::Hex,
+                        &shortcuts,
+                        PointF::new(24., 26.),
+                    ),
+                    (
+                        "PickerCustom",
+                        ColorFormat::Oklch,
+                        &custom,
+                        PointF::new(674., 475.),
+                    ),
+                ] {
+                    let picker = CaptureOverlayView {
+                        viewport_logical: size,
+                        scale_factor: scale,
+                        doc: &doc,
+                        base_frame: &frame,
+                        filters: &Default::default(),
+                        selection_rect: None,
+                        selection_confirmed: false,
+                        hovered_window: None,
+                        active_tool: ToolKind::Select,
+                        filter_mode: FilterMode::Brush,
+                        active_color: ColorRgba::RED,
+                        stroke_width: 3.,
+                        cursor_logical: pt,
+                        color_format,
+                        show_loupe: true,
+                        hidden_text_node: None,
+                        ocr_mode: false,
+                        ocr_selected_rects: &[],
+                        show_tooltip: false,
+                        toolbar_controls: Default::default(),
+                        show_stroke_hud: false,
+                        shortcuts: keys,
+                    };
+                    let layout = draw_capture_overlay(&mut scene, &picker, &mut te);
+                    assert!(layout.buttons.is_empty());
+                    let base_rect = RectF::new(0., 0., frame.width as f32, frame.height as f32);
+                    let screen = render(&gpu, &scene, size, scale, Some(base.placement(base_rect)));
+                    save(name, size.0, &screen);
+                }
+            }
             doc.add_node(AnnotationNode::Arrow {
                 id: 0,
                 start: PointF::new(selection.x + 45., selection.y + 74.),
@@ -149,6 +209,19 @@ fn editor_controls_never_change_export_or_move_the_pin() {
                     ))),
                 );
                 save(if expanded { "More" } else { "Capture" }, size.0, &screen);
+                if !expanded && size.0 == 680. {
+                    let resize = CaptureOverlayView {
+                        active_tool: ToolKind::Select,
+                        cursor_logical: PointF::new(selection.right(), selection.bottom()),
+                        show_loupe: true,
+                        ..view
+                    };
+                    let resized = draw_capture_overlay(&mut scene, &resize, &mut te);
+                    assert_eq!(resized.primary_rect, layout.primary_rect);
+                    let full = RectF::new(0., 0., frame.width as f32, frame.height as f32);
+                    let screen = render(&gpu, &scene, size, scale, Some(base.placement(full)));
+                    save("Resize", size.0, &screen);
+                }
             }
             if size.0 == 900. {
                 let layer = BaseLayer::from_frame_region(&gpu, &frame, crop).unwrap();

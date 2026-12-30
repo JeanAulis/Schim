@@ -658,7 +658,7 @@ catalog! {
     btn_restart_now => { zh: "立即重启", en: "Restart Now" },
 
     // ── Capture overlay ─────────────────────────────────────────────────────
-    picker_hint => { zh: "[C] 复制  [Shift] {}", en: "[C] Copy  [Shift] {}" },
+    picker_hint => { zh: "[{}] 复制  [Shift] {}", en: "[{}] Copy  [Shift] {}" },
 
     // ── Toolbar tooltips (`{}` is the button's shortcut) ────────────────────
     tip_tool_select => { zh: "选择", en: "Select" },
