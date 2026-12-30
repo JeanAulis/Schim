@@ -85,6 +85,7 @@ pub fn draw_settings_with_feedback(
     };
     let progress = feedback.progress.clamp(0., 1.);
     layout.buttons.clear();
+    layout.body_actions.clear();
     layout.dropdown_items.clear();
     layout.dropdown_menu_rect = None;
     layout.field_positions.clear();

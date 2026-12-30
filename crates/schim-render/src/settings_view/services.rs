@@ -203,9 +203,7 @@ fn field(
         );
     }
     scene.pop_layer();
-    if let Some(hit) = clip_rect_to_bounds(input, layout.body_rect) {
-        layout.buttons.push((kind, hit));
-    }
+    layout.body_action(kind, input);
 }
 
 pub(super) fn draw(

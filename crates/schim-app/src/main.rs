@@ -2909,7 +2909,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Action(SystemAction::CheckForUpdates, _) => {
                 self.open_or_focus_settings_window(event_loop);
                 if let Some(sw) = &mut self.settings_win {
-                    sw.select_general();
+                    sw.select_updates();
                 }
                 if !self.update_status.is_busy() && self.update_status.available().is_none() {
                     self.start_update_check(false, None);
@@ -3266,6 +3266,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     WindowEvent::MouseInput { state, button, .. } => {
                         sw.on_mouse_input(state, button)
                     }
+                    WindowEvent::Ime(ime) => sw.on_ime(ime),
                     WindowEvent::KeyboardInput { event, .. } => sw.on_key_input(&event),
                     // The first frame can be skipped while the new window is still occluded;
                     // redraw once it becomes visible or the window stays blank.

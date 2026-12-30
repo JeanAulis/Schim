@@ -52,6 +52,9 @@ pub(crate) enum Icon {
     Keyboard,
     LogDoc,
     Message,
+    Search,
+    Update,
+    Brand,
     ChevronDown,
     ModCmd,
     ModShift,
@@ -364,6 +367,28 @@ impl Icon {
                     ]
                 }
             }
+            Self::Search => {
+                const {
+                    &[line(
+                        "M16.5 16.5L21 21 M18 10.5a7.5 7.5 0 1 1-15 0a7.5 7.5 0 1 1 15 0",
+                    )]
+                }
+            }
+            Self::Update => {
+                const {
+                    &[line(
+                        "M20 8A9 9 0 1 0 21 14 M20 3V8H15 M12 17V7 M8.5 10.5 12 7 15.5 10.5",
+                    )]
+                }
+            }
+            Self::Brand => {
+                const {
+                    &[
+                        line("M11 3H5Q3 3 3 5V11 M13 16H20 M16.5 12.5V19.5"),
+                        ghost_line("M15 3H17Q19 3 19 5V9 M3 15V17Q3 19 5 19H9"),
+                    ]
+                }
+            }
             Self::Message => {
                 const {
                     &[
@@ -444,7 +469,7 @@ mod tests {
     use super::*;
     use vello::kurbo::Shape;
 
-    const ALL: [Icon; 40] = [
+    const ALL: [Icon; 43] = [
         Icon::Select,
         Icon::Rect,
         Icon::Ellipse,
@@ -477,6 +502,9 @@ mod tests {
         Icon::Sliders,
         Icon::Keyboard,
         Icon::LogDoc,
+        Icon::Search,
+        Icon::Update,
+        Icon::Brand,
         Icon::Message,
         Icon::ChevronDown,
         Icon::ModCmd,

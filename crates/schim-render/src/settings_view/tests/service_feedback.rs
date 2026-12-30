@@ -182,8 +182,7 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
                     translation_dirty: true,
                     ..Default::default()
                 };
-                let start = render(&view, "");
-                view.body_scroll_y = (start.body_max_scroll - 160.).max(0.);
+                // Selection and cursor now lead the Capture page.
                 let capture = render(&view, "capture");
                 assert!(
                     !capture

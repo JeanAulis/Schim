@@ -1,9 +1,13 @@
-//! Pure-GPU (`vello` + `parley`) macOS-style sidebar Settings panel renderer.
+//! Pure-GPU (`vello` + `parley`) grouped Settings panel for macOS and Windows.
 
 use schim_core::i18n;
 mod feedback;
+mod navigation;
+mod presets;
+use presets::{draw_annotation_defaults, draw_destination_link};
 mod services;
 pub use feedback::{DialogView, FeedbackView, draw_settings_with_feedback};
+pub use navigation::{Destination, SettingsNavigation, SettingsSearch};
 use schim_core::{
     AutoSaveCleanupMode, AutoSaveDirSummary, AutoSaveRetention, AvailableUpdate,
     COLOR_FORMAT_PRESETS, COLOR_PRESETS, ColorFormat, ColorRgba, ComponentStateView,
@@ -32,37 +36,37 @@ pub const SETTINGS_WINDOW_MIN_HEIGHT: f32 = 480.0;
 
 // ── Shared Layout, Spacing & Radii Tokens ────────────────────────────────────
 
-const SIDEBAR_W: f32 = 180.0;
+const SIDEBAR_W: f32 = 176.0;
 const SIDEBAR_PAD_X: f32 = 10.0;
 const SIDEBAR_ITEM_H: f32 = 32.0;
-const SIDEBAR_ITEM_GAP: f32 = 3.0;
+const SIDEBAR_ITEM_GAP: f32 = 2.0;
 
-const HEADER_H: f32 = 60.0;
-const FOOTER_H: f32 = 46.0;
+const HEADER_H: f32 = 52.0;
+const FOOTER_H: f32 = 44.0;
 const BANNER_H: f32 = 36.0;
 
-const CONTENT_PAD_X: f32 = 22.0;
+const CONTENT_PAD_X: f32 = 20.0;
 const CONTENT_PAD_Y: f32 = 16.0;
-const SECTION_GAP: f32 = 18.0;
+const SECTION_GAP: f32 = 16.0;
 const SECTION_HEADER_H: f32 = 21.0;
 
-const CARD_PAD_X: f32 = 16.0;
+const CARD_PAD_X: f32 = 14.0;
 const ROW_H: f32 = 48.0;
-const ROW_SHORTCUT_H: f32 = 37.0;
-const CONTROL_H: f32 = 26.0;
+const ROW_SHORTCUT_H: f32 = 40.0;
+const CONTROL_H: f32 = 28.0;
 const PRIMARY_BTN_H: f32 = 28.0;
-const SMALL_BTN_H: f32 = 23.0;
+const SMALL_BTN_H: f32 = 24.0;
 const DROPDOWN_MIN_W: f32 = 122.0;
 const DROPDOWN_MAX_W: f32 = 206.0;
 const DROPDOWN_ITEM_H: f32 = 28.0;
 
-const KEYCAP_H: f32 = 23.0;
+const KEYCAP_H: f32 = 26.0;
 const KEYCAP_MIN_W: f32 = 24.0;
 const KEYCAP_SINGLE_MIN_W: f32 = 28.0;
 const KEYCAP_GAP: f32 = 3.5;
 
 const RADIUS_SIDEBAR_ITEM: f64 = 6.0;
-const RADIUS_CARD: f64 = 9.0;
+const RADIUS_CARD: f64 = 10.0;
 const RADIUS_CONTROL: f64 = 6.0;
 const RADIUS_KEYCAP: f64 = 5.0;
 const RADIUS_BADGE: f64 = 4.0;
@@ -71,16 +75,15 @@ const RADIUS_MENU_ITEM: f64 = 5.0;
 
 // ── Shared Typography Scale ──────────────────────────────────────────────────
 
-const FONT_PAGE_TITLE: f32 = 16.5;
+const FONT_PAGE_TITLE: f32 = 18.0;
 const FONT_BRAND: f32 = 15.0;
 const FONT_ROW_TITLE: f32 = 13.0;
-const FONT_SIDEBAR: f32 = 12.5;
+const FONT_SIDEBAR: f32 = 13.0;
 const FONT_KEYCAP: f32 = 12.0;
-const FONT_CONTROL: f32 = 11.5;
-const FONT_SECTION: f32 = 11.5;
-const FONT_SUBTITLE: f32 = 11.5;
-const FONT_ROW_DESC: f32 = 11.0;
-const FONT_LOG: f32 = 10.5;
+const FONT_CONTROL: f32 = 12.0;
+const FONT_SECTION: f32 = 12.0;
+const FONT_ROW_DESC: f32 = 12.0;
+const FONT_LOG: f32 = 11.0;
 const FONT_BADGE: f32 = 10.0;
 
 const WEIGHT_REGULAR: u16 = 400;
@@ -98,6 +101,8 @@ struct Palette {
     bg_log_zebra: Color,
 
     bg_sidebar_active: Color,
+    text_active: ColorRgba,
+    switch_off: Color,
     bg_sidebar_hover: Color,
 
     bg_control: Color,
@@ -163,20 +168,22 @@ struct Palette {
 
 impl Palette {
     const DARK: Self = Self {
-        bg_sidebar: Color::from_rgba8(18, 18, 21, 255),
-        bg_window: Color::from_rgba8(24, 24, 27, 255),
-        bg_card: Color::from_rgba8(31, 31, 35, 255),
+        bg_sidebar: Color::from_rgba8(25, 27, 29, 255),
+        bg_window: Color::from_rgba8(32, 33, 35, 255),
+        bg_card: Color::from_rgba8(41, 43, 46, 255),
         bg_log_well: Color::from_rgba8(17, 17, 20, 255),
         bg_log_zebra: Color::from_rgba8(255, 255, 255, 9),
 
-        bg_sidebar_active: Color::from_rgba8(255, 255, 255, 21),
+        text_active: ColorRgba::new(255, 177, 153, 255),
+        switch_off: Color::from_rgba8(152, 158, 164, 255),
+        bg_sidebar_active: Color::from_rgba8(81, 51, 46, 255),
         bg_sidebar_hover: Color::from_rgba8(255, 255, 255, 11),
 
-        bg_control: Color::from_rgba8(46, 46, 52, 255),
-        bg_control_hover: Color::from_rgba8(57, 57, 65, 255),
+        bg_control: Color::from_rgba8(52, 55, 59, 255),
+        bg_control_hover: Color::from_rgba8(64, 68, 73, 255),
         border_control: Color::TRANSPARENT,
 
-        bg_keycap: Color::from_rgba8(46, 46, 52, 255),
+        bg_keycap: Color::from_rgba8(52, 55, 59, 255),
         bg_keycap_hover: Color::from_rgba8(57, 57, 65, 255),
         bg_keycap_shadow: Color::from_rgba8(0, 0, 0, 100),
         border_keycap: Color::from_rgba8(255, 255, 255, 16),
@@ -191,18 +198,18 @@ impl Palette {
         border_menu: Color::from_rgba8(255, 255, 255, 28),
         swatch_ring: Color::from_rgba8(255, 255, 255, 48),
 
-        accent_fill: Color::from_rgba8(47, 95, 186, 255),
-        accent_fill_hover: Color::from_rgba8(59, 109, 204, 255),
-        accent_recording_bg: Color::from_rgba8(54, 110, 218, 34),
-        accent_recording_fg: ColorRgba::new(244, 247, 255, 255),
-        accent_focus_border: Color::from_rgba8(82, 138, 235, 175),
-        accent_mark: Color::from_rgba8(98, 152, 245, 255),
+        accent_fill: Color::from_rgba8(255, 152, 125, 255),
+        accent_fill_hover: Color::from_rgba8(255, 168, 143, 255),
+        accent_recording_bg: Color::from_rgba8(81, 51, 46, 255),
+        accent_recording_fg: ColorRgba::new(255, 177, 153, 255),
+        accent_focus_border: Color::from_rgba8(121, 178, 250, 255),
+        accent_mark: Color::from_rgba8(255, 177, 153, 255),
 
         badge_bg: Color::from_rgba8(255, 255, 255, 15),
         badge_fg: ColorRgba::new(156, 156, 166, 255),
         badge_pending_bg: Color::from_rgba8(196, 150, 82, 34),
         badge_pending_fg: ColorRgba::new(214, 186, 142, 255),
-        sidebar_pending_dot: Color::from_rgba8(198, 162, 108, 215),
+        sidebar_pending_dot: Color::from_rgba8(255, 152, 125, 255),
 
         banner_bg: Color::from_rgba8(35, 33, 31, 255),
         banner_border: Color::from_rgba8(206, 170, 116, 48),
@@ -212,42 +219,44 @@ impl Palette {
         conflict_border: Color::from_rgba8(216, 98, 98, 120),
         scrollbar_thumb: Color::from_rgba8(255, 255, 255, 44),
 
-        text_heading: ColorRgba::new(244, 244, 246, 255),
-        text_primary: ColorRgba::new(230, 230, 235, 255),
+        text_heading: ColorRgba::new(246, 246, 244, 255),
+        text_primary: ColorRgba::new(246, 246, 244, 255),
         text_control: ColorRgba::new(232, 232, 237, 255),
-        text_on_accent: ColorRgba::new(250, 251, 255, 255),
-        text_sidebar_idle: ColorRgba::new(166, 166, 176, 255),
+        text_on_accent: ColorRgba::new(50, 21, 12, 255),
+        text_sidebar_idle: ColorRgba::new(209, 213, 213, 255),
         text_sidebar_hover: ColorRgba::new(214, 214, 222, 255),
-        text_section: ColorRgba::new(150, 150, 160, 255),
-        text_muted: ColorRgba::new(132, 132, 142, 255),
-        text_status_err: ColorRgba::new(224, 108, 108, 255),
+        text_section: ColorRgba::new(179, 185, 191, 255),
+        text_muted: ColorRgba::new(179, 185, 191, 255),
+        text_status_err: ColorRgba::new(255, 166, 150, 255),
 
         log_text_msg: ColorRgba::new(208, 208, 216, 255),
-        log_lvl_err: ColorRgba::new(224, 108, 108, 255),
-        log_lvl_warn: ColorRgba::new(204, 166, 98, 255),
-        log_lvl_info: ColorRgba::new(152, 152, 162, 255),
-        log_lvl_debug: ColorRgba::new(108, 108, 118, 255),
+        log_lvl_err: ColorRgba::new(255, 166, 150, 255),
+        log_lvl_warn: ColorRgba::new(244, 192, 120, 255),
+        log_lvl_info: ColorRgba::new(206, 208, 211, 255),
+        log_lvl_debug: ColorRgba::new(179, 185, 191, 255),
 
-        icon_active: Color::from_rgba8(240, 240, 244, 255),
-        icon_idle: Color::from_rgba8(142, 142, 152, 255),
+        icon_active: Color::from_rgba8(255, 177, 153, 255),
+        icon_idle: Color::from_rgba8(179, 185, 191, 255),
         icon_hover: Color::from_rgba8(192, 192, 202, 255),
     };
 
     const LIGHT: Self = Self {
-        bg_sidebar: Color::from_rgba8(236, 235, 232, 255),
-        bg_window: Color::from_rgba8(244, 243, 241, 255),
+        bg_sidebar: Color::from_rgba8(240, 240, 237, 255),
+        bg_window: Color::from_rgba8(248, 248, 246, 255),
         bg_card: Color::from_rgba8(255, 255, 255, 255),
         bg_log_well: Color::from_rgba8(250, 249, 247, 255),
         bg_log_zebra: Color::from_rgba8(0, 0, 0, 9),
 
-        bg_sidebar_active: Color::from_rgba8(0, 0, 0, 19),
+        text_active: ColorRgba::new(150, 49, 30, 255),
+        switch_off: Color::from_rgba8(131, 136, 138, 255),
+        bg_sidebar_active: Color::from_rgba8(250, 227, 218, 255),
         bg_sidebar_hover: Color::from_rgba8(0, 0, 0, 10),
 
-        bg_control: Color::from_rgba8(231, 230, 226, 255),
-        bg_control_hover: Color::from_rgba8(220, 219, 214, 255),
-        border_control: Color::from_rgba8(0, 0, 0, 11),
+        bg_control: Color::from_rgba8(245, 246, 243, 255),
+        bg_control_hover: Color::from_rgba8(231, 233, 228, 255),
+        border_control: Color::from_rgba8(212, 214, 209, 255),
 
-        bg_keycap: Color::from_rgba8(244, 243, 240, 255),
+        bg_keycap: Color::from_rgba8(245, 246, 243, 255),
         bg_keycap_hover: Color::from_rgba8(234, 233, 229, 255),
         bg_keycap_shadow: Color::from_rgba8(0, 0, 0, 18),
         border_keycap: Color::from_rgba8(0, 0, 0, 24),
@@ -262,18 +271,18 @@ impl Palette {
         border_menu: Color::from_rgba8(0, 0, 0, 30),
         swatch_ring: Color::from_rgba8(0, 0, 0, 36),
 
-        accent_fill: Color::from_rgba8(39, 86, 178, 255),
-        accent_fill_hover: Color::from_rgba8(32, 74, 158, 255),
-        accent_recording_bg: Color::from_rgba8(39, 86, 178, 22),
-        accent_recording_fg: ColorRgba::new(28, 66, 148, 255),
-        accent_focus_border: Color::from_rgba8(39, 86, 178, 155),
-        accent_mark: Color::from_rgba8(39, 86, 178, 255),
+        accent_fill: Color::from_rgba8(184, 63, 39, 255),
+        accent_fill_hover: Color::from_rgba8(162, 50, 30, 255),
+        accent_recording_bg: Color::from_rgba8(250, 227, 218, 255),
+        accent_recording_fg: ColorRgba::new(150, 49, 30, 255),
+        accent_focus_border: Color::from_rgba8(21, 104, 191, 255),
+        accent_mark: Color::from_rgba8(150, 49, 30, 255),
 
         badge_bg: Color::from_rgba8(0, 0, 0, 14),
         badge_fg: ColorRgba::new(98, 98, 108, 255),
         badge_pending_bg: Color::from_rgba8(184, 126, 36, 26),
         badge_pending_fg: ColorRgba::new(146, 94, 22, 255),
-        sidebar_pending_dot: Color::from_rgba8(180, 124, 38, 220),
+        sidebar_pending_dot: Color::from_rgba8(184, 63, 39, 255),
 
         banner_bg: Color::from_rgba8(248, 243, 234, 255),
         banner_border: Color::from_rgba8(184, 138, 64, 64),
@@ -283,24 +292,24 @@ impl Palette {
         conflict_border: Color::from_rgba8(196, 64, 64, 120),
         scrollbar_thumb: Color::from_rgba8(0, 0, 0, 48),
 
-        text_heading: ColorRgba::new(28, 28, 32, 255),
-        text_primary: ColorRgba::new(36, 36, 41, 255),
+        text_heading: ColorRgba::new(32, 35, 35, 255),
+        text_primary: ColorRgba::new(32, 35, 35, 255),
         text_control: ColorRgba::new(42, 42, 48, 255),
         text_on_accent: ColorRgba::new(255, 255, 255, 255),
-        text_sidebar_idle: ColorRgba::new(86, 86, 96, 255),
+        text_sidebar_idle: ColorRgba::new(66, 71, 71, 255),
         text_sidebar_hover: ColorRgba::new(34, 34, 40, 255),
-        text_section: ColorRgba::new(98, 98, 108, 255),
-        text_muted: ColorRgba::new(118, 118, 128, 255),
-        text_status_err: ColorRgba::new(196, 54, 54, 255),
+        text_section: ColorRgba::new(92, 98, 100, 255),
+        text_muted: ColorRgba::new(92, 98, 100, 255),
+        text_status_err: ColorRgba::new(172, 48, 44, 255),
 
         log_text_msg: ColorRgba::new(48, 48, 56, 255),
-        log_lvl_err: ColorRgba::new(196, 54, 54, 255),
-        log_lvl_warn: ColorRgba::new(166, 106, 22, 255),
-        log_lvl_info: ColorRgba::new(96, 96, 108, 255),
-        log_lvl_debug: ColorRgba::new(138, 138, 148, 255),
+        log_lvl_err: ColorRgba::new(172, 48, 44, 255),
+        log_lvl_warn: ColorRgba::new(133, 83, 0, 255),
+        log_lvl_info: ColorRgba::new(76, 83, 85, 255),
+        log_lvl_debug: ColorRgba::new(92, 98, 100, 255),
 
-        icon_active: Color::from_rgba8(28, 28, 32, 255),
-        icon_idle: Color::from_rgba8(112, 112, 122, 255),
+        icon_active: Color::from_rgba8(150, 49, 30, 255),
+        icon_idle: Color::from_rgba8(92, 98, 100, 255),
         icon_hover: Color::from_rgba8(54, 54, 62, 255),
     };
 
@@ -373,6 +382,11 @@ pub enum DirectoryTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsButtonKind {
     SidebarCategory(SettingsCategory),
+    ShowUpdates,
+    OpenUpdates,
+    ShowFolders,
+    FindSettings,
+    SearchItem(usize),
     EditField(ServiceField),
     SaveService,
     RevertService,
@@ -424,16 +438,27 @@ pub enum SettingsButtonKind {
 #[derive(Debug, Clone, Default)]
 pub struct SettingsLayout {
     pub buttons: Vec<(SettingsButtonKind, RectF)>,
+    /// Body actions before clipping, in reading order. Never used for pointer hits.
+    pub body_actions: Vec<(SettingsButtonKind, RectF)>,
+    pub search_caret: Option<RectF>,
     pub dropdown_items: Vec<(SettingsButtonKind, RectF)>,
     pub dropdown_menu_rect: Option<RectF>,
     pub field_positions: Vec<(ServiceField, RectF, Vec<(f32, usize)>)>,
     pub body_rect: RectF,
+    pub target_rect: Option<RectF>,
     pub body_max_scroll: f32,
     pub log_box_rect: Option<RectF>,
     pub log_max_scroll: f32,
 }
 
 impl SettingsLayout {
+    fn body_action(&mut self, kind: SettingsButtonKind, rect: RectF) {
+        self.body_actions.push((kind, rect));
+        if let Some(hit) = clip_rect_to_bounds(rect, self.body_rect) {
+            self.buttons.push((kind, hit));
+        }
+    }
+
     pub fn hit_test(&self, pt: PointF) -> Option<SettingsButtonKind> {
         if let Some(hit) = self
             .dropdown_items
@@ -453,6 +478,7 @@ impl SettingsLayout {
 }
 
 pub struct SettingsValuesView<'a> {
+    pub navigation: SettingsNavigation<'a>,
     pub feedback: FeedbackView<'a>,
     pub language: Language,
     pub theme: ThemeMode,
@@ -566,7 +592,7 @@ pub fn draw_settings_panel(
 
     draw_sidebar(scene, text_engine, view, &pal, &mut layout, ui_to_phys, vh);
 
-    let main_x = SIDEBAR_W;
+    let main_x = view.sidebar_width();
     let main_w = (vw - main_x).max(260.0);
     draw_content_header(
         scene,
@@ -579,13 +605,13 @@ pub fn draw_settings_panel(
         main_w,
     );
 
-    let mut body_top = HEADER_H;
+    let mut body_top = view.header_height();
     if view.restart_needed {
         let banner_y = body_top + 12.0;
         let banner_rect = RectF::new(
-            main_x + CONTENT_PAD_X,
+            main_x + view.pad_x(),
             banner_y,
-            main_w - CONTENT_PAD_X * 2.0,
+            main_w - view.pad_x() * 2.0,
             BANNER_H,
         );
         draw_restart_banner(
@@ -604,8 +630,8 @@ pub fn draw_settings_panel(
     let body_rect = RectF::new(main_x, body_top, main_w, (footer_y - body_top).max(80.0));
     layout.body_rect = body_rect;
 
-    let pad_x = main_x + CONTENT_PAD_X;
-    let content_w = (main_w - CONTENT_PAD_X * 2.0).max(220.0);
+    let pad_x = main_x + view.pad_x();
+    let content_w = (main_w - view.pad_x() * 2.0).max(220.0);
     let scroll_y = view.body_scroll_y.max(0.0);
     let mut trigger_rects: Vec<(DropdownId, RectF)> = Vec::new();
 
@@ -615,6 +641,18 @@ pub fn draw_settings_panel(
     let content_start_y = body_rect.y + CONTENT_PAD_Y - scroll_y;
     let content_end_y = match view.active_category {
         SettingsCategory::Translation | SettingsCategory::Proxy => services::draw(
+            scene,
+            text_engine,
+            view,
+            &pal,
+            &mut layout,
+            &mut trigger_rects,
+            ui_to_phys,
+            pad_x,
+            content_start_y,
+            content_w,
+        ),
+        SettingsCategory::General if view.values.navigation.updates => draw_updates_card(
             scene,
             text_engine,
             view,
@@ -688,6 +726,21 @@ pub fn draw_settings_panel(
         ),
     };
 
+    if let Some(target) = layout.target_rect {
+        let area = RectF::new(
+            target.x + 1.,
+            target.y + 1.,
+            target.width - 2.,
+            target.height - 2.,
+        );
+        scene.stroke(
+            &Stroke::new(2.),
+            ui_to_phys,
+            pal.accent_focus_border,
+            None,
+            &RoundedRect::from_rect(to_kurbo_rect(area), RADIUS_CONTROL),
+        );
+    }
     scene.pop_layer();
 
     let total_content_h = (content_end_y - content_start_y) + CONTENT_PAD_Y * 2.0;
@@ -721,8 +774,23 @@ pub fn draw_settings_panel(
         footer_y,
     );
 
+    if let Some(focus) = view.values.navigation.focus
+        && view.values.navigation.search.is_none()
+        && let Some((_, r)) = layout.buttons.iter().find(|(k, _)| *k == focus)
+    {
+        let ring = RectF::new(r.x - 2., r.y - 2., r.width + 4., r.height + 4.);
+        scene.stroke(
+            &Stroke::new(2.),
+            ui_to_phys,
+            pal.accent_focus_border,
+            None,
+            &RoundedRect::from_rect(to_kurbo_rect(ring), RADIUS_CONTROL + 2.),
+        );
+    }
+
     // Floating dropdown menu painted last so it overlays cards, headers, and footer.
     if let Some(dd_id) = view.open_dropdown
+        && view.values.navigation.search.is_none()
         && let Some((_, trigger_rect)) = trigger_rects.iter().find(|(id, _)| *id == dd_id)
     {
         draw_open_dropdown_menu(
@@ -745,7 +813,11 @@ pub fn draw_settings_panel(
         let (title, detail, confirm_label) = match action {
             ResetPageDefaults => (
                 t.settings_confirm_page,
-                t.reset_page_detail,
+                if view.active_category == SettingsCategory::General {
+                    t.settings_reset_general
+                } else {
+                    t.reset_page_detail
+                },
                 t.confirm_action,
             ),
             ResetAllDefaults => (t.settings_confirm_all, t.reset_all_detail, t.confirm_action),
@@ -775,6 +847,7 @@ pub fn draw_settings_panel(
             _ => return layout,
         };
         layout.buttons.clear();
+        layout.body_actions.clear();
         layout.dropdown_items.clear();
         scene.fill(
             Fill::NonZero,
@@ -828,6 +901,7 @@ pub fn draw_settings_panel(
         );
         scene.pop_layer();
         let danger = Palette {
+            text_on_accent: ColorRgba::WHITE,
             accent_fill: Color::from_rgba8(198, 42, 49, 255),
             accent_fill_hover: Color::from_rgba8(175, 30, 39, 255),
             ..pal
@@ -864,250 +938,362 @@ pub fn draw_settings_panel(
             );
         }
     }
+    if let Some(search) = view.values.navigation.search
+        && view.values.pending_confirmation.is_none()
+        && view.values.feedback.dialog.is_none()
+    {
+        navigation::draw_search(
+            scene,
+            text_engine,
+            view,
+            &pal,
+            &mut layout,
+            ui_to_phys,
+            search,
+        );
+    }
     layout
 }
 
 // ── Chrome: Sidebar, Header, Banner, Footer ──────────────────────────────────
 
+impl SettingsPanelView<'_> {
+    fn compact(&self) -> bool {
+        self.viewport_logical.0 < 760. || self.viewport_logical.1 < 540.
+    }
+    fn sidebar_width(&self) -> f32 {
+        if self.compact() { 156. } else { SIDEBAR_W }
+    }
+    fn pad_x(&self) -> f32 {
+        if self.compact() { 16. } else { CONTENT_PAD_X }
+    }
+    fn header_height(&self) -> f32 {
+        if self.compact() { 46. } else { HEADER_H }
+    }
+}
+
 fn draw_sidebar(
     scene: &mut Scene,
-    text_engine: &mut TextEngine,
+    te: &mut TextEngine,
     view: &SettingsPanelView<'_>,
     pal: &Palette,
     layout: &mut SettingsLayout,
-    ui_to_phys: Affine,
+    tr: Affine,
     vh: f32,
 ) {
-    let sidebar_bg = Rect::new(0.0, 0.0, f64::from(SIDEBAR_W), f64::from(vh));
-    scene.fill(Fill::NonZero, ui_to_phys, pal.bg_sidebar, None, &sidebar_bg);
-
-    let divider = Rect::new(
-        f64::from(SIDEBAR_W - 1.0),
-        0.0,
-        f64::from(SIDEBAR_W),
-        f64::from(vh),
+    use SettingsButtonKind::{FindSettings, OpenFeedback, ShowUpdates, SidebarCategory};
+    use SettingsCategory::*;
+    let t = i18n::t();
+    let side = view.sidebar_width();
+    let compact = view.compact();
+    let h = if compact { 30. } else { SIDEBAR_ITEM_H };
+    let w = side - SIDEBAR_PAD_X * 2.;
+    scene.fill(
+        Fill::NonZero,
+        tr,
+        pal.bg_sidebar,
+        None,
+        &Rect::new(0., 0., side.into(), vh.into()),
     );
     scene.fill(
         Fill::NonZero,
-        ui_to_phys,
+        tr,
         pal.border_structural,
         None,
-        &divider,
+        &Rect::new((side - 1.).into(), 0., side.into(), vh.into()),
     );
-
-    text_engine.draw_styled_text(
+    let top = if compact { 21. } else { 24. };
+    draw_icon(
+        scene,
+        Icon::Brand,
+        PointF::new(27., top),
+        22.,
+        pal.icon_active,
+        tr,
+    );
+    let brand = TextStyle::new(FONT_BRAND, WEIGHT_SEMIBOLD, pal.text_heading);
+    let brand_h = te.measure_styled_text("Schim", brand, None).1;
+    te.draw_styled_text(
         scene,
         "Schim",
-        PointF::new(18.0, 14.0),
-        TextStyle::new(FONT_BRAND, WEIGHT_SEMIBOLD, pal.text_heading),
+        PointF::new(45., top - brand_h / 2.),
+        brand,
         None,
-        ui_to_phys,
-    );
-    let version_line = format!(
-        "{} · v{}",
-        if cfg!(windows) { "Windows" } else { "macOS" },
-        view.app_version
-    );
-    text_engine.draw_styled_text(
-        scene,
-        &version_line,
-        PointF::new(18.0, 35.5),
-        TextStyle::new(10.5, WEIGHT_REGULAR, pal.text_muted),
-        None,
-        ui_to_phys,
+        tr,
     );
 
-    let t = i18n::t();
-    use SettingsButtonKind::{OpenFeedback, SidebarCategory};
-    use SettingsCategory::*;
-    let items = [
-        (SidebarCategory(General), Icon::Sliders, t.cat_general),
-        (SidebarCategory(Capture), Icon::Pen, t.cat_capture),
-        (SidebarCategory(Recording), Icon::Video, t.cat_recording),
-        (SidebarCategory(Shortcuts), Icon::Keyboard, t.cat_shortcuts),
-        (SidebarCategory(Translation), Icon::Translate, t.tr_title),
-        (SidebarCategory(Proxy), Icon::Globe, t.proxy_title),
-        (SidebarCategory(Logs), Icon::LogDoc, t.cat_logs),
-        (OpenFeedback, Icon::Message, t.settings_btn_feedback),
-    ];
-
-    let mut y = HEADER_H + CONTENT_PAD_Y;
-    let item_w = SIDEBAR_W - SIDEBAR_PAD_X * 2.0;
-    for (kind, icon, label) in items {
-        if kind == OpenFeedback {
-            y = vh - CONTENT_PAD_Y - SIDEBAR_ITEM_H;
-        }
-        let rect = RectF::new(SIDEBAR_PAD_X, y, item_w, SIDEBAR_ITEM_H);
-        let is_active = kind == SidebarCategory(view.active_category);
-        let is_hovered = view.hovered_button == Some(kind);
-
-        if is_active || is_hovered {
-            let fill = if is_active {
-                pal.bg_sidebar_active
-            } else {
-                pal.bg_sidebar_hover
-            };
-            let rr = RoundedRect::from_rect(to_kurbo_rect(rect), RADIUS_SIDEBAR_ITEM);
-            scene.fill(Fill::NonZero, ui_to_phys, fill, None, &rr);
-        }
-
-        let icon_color = if is_active {
-            pal.icon_active
-        } else if is_hovered {
-            pal.icon_hover
+    let find = RectF::new(SIDEBAR_PAD_X, top * 2., w, CONTROL_H);
+    let rr = RoundedRect::from_rect(to_kurbo_rect(find), RADIUS_CONTROL);
+    let hover = view.hovered_button == Some(FindSettings);
+    scene.fill(
+        Fill::NonZero,
+        tr,
+        if hover {
+            pal.bg_control_hover
         } else {
-            pal.icon_idle
+            pal.bg_control
+        },
+        None,
+        &rr,
+    );
+    scene.stroke(&Stroke::new(1.), tr, pal.border_control, None, &rr);
+    draw_icon(
+        scene,
+        Icon::Search,
+        PointF::new(find.x + 14., find.center().y),
+        14.,
+        pal.icon_idle,
+        tr,
+    );
+    let keys = if cfg!(windows) { "Ctrl+F" } else { "⌘F" };
+    let hint = TextStyle::new(11., WEIGHT_MEDIUM, pal.text_muted);
+    let (kw, kh) = te.measure_styled_text(keys, hint, None);
+    te.draw_styled_text(
+        scene,
+        keys,
+        PointF::new(find.right() - kw - 8., find.center().y - kh / 2.),
+        hint,
+        None,
+        tr,
+    );
+    let style = TextStyle::new(12., WEIGHT_REGULAR, pal.text_muted);
+    let label = services::fit(te, t.settings_find, style, find.width - kw - 38.);
+    let th = te.measure_styled_text(&label, style, None).1;
+    te.draw_styled_text(
+        scene,
+        &label,
+        PointF::new(find.x + 26., find.center().y - th / 2.),
+        style,
+        None,
+        tr,
+    );
+    layout.buttons.push((FindSettings, find));
+
+    let mut y = find.bottom() + if compact { 4. } else { 8. };
+    let items = [
+        (
+            Some(t.nav_preferences),
+            SidebarCategory(General),
+            Icon::Sliders,
+            t.cat_general,
+        ),
+        (
+            None,
+            SidebarCategory(Capture),
+            Icon::Pen,
+            if compact {
+                t.nav_capture
+            } else {
+                t.cat_capture
+            },
+        ),
+        (
+            None,
+            SidebarCategory(Recording),
+            Icon::Video,
+            t.nav_recording,
+        ),
+        (
+            None,
+            SidebarCategory(Shortcuts),
+            Icon::Keyboard,
+            t.cat_shortcuts,
+        ),
+        (
+            Some(t.nav_services),
+            SidebarCategory(Translation),
+            Icon::Translate,
+            t.nav_translation,
+        ),
+        (None, SidebarCategory(Proxy), Icon::Globe, t.proxy_title),
+        (
+            Some(t.nav_maintenance),
+            SidebarCategory(Logs),
+            Icon::LogDoc,
+            t.cat_logs,
+        ),
+        (None, ShowUpdates, Icon::Update, t.nav_updates),
+        (None, OpenFeedback, Icon::Message, t.settings_btn_feedback),
+    ];
+    let active = if view.values.navigation.updates {
+        ShowUpdates
+    } else {
+        SidebarCategory(view.active_category)
+    };
+    for (heading, kind, icon, label) in items {
+        if let Some(group) = heading {
+            let gh = if compact { 24. } else { 32. };
+            let style = TextStyle::new(11., WEIGHT_SEMIBOLD, pal.text_muted);
+            let th = te.measure_styled_text(group, style, None).1;
+            te.draw_styled_text(
+                scene,
+                group,
+                PointF::new(19., y + (gh - th) * 0.5 + 1.),
+                style,
+                None,
+                tr,
+            );
+            y += gh;
+        }
+        if kind == OpenFeedback {
+            y = vh - h - CONTENT_PAD_Y;
+            draw_row_sep(scene, pal, tr, SIDEBAR_PAD_X, y - 8., w);
+        }
+        let rect = RectF::new(SIDEBAR_PAD_X, y, w, h);
+        let selected = kind == active;
+        let hover = view.hovered_button == Some(kind);
+        if selected || hover {
+            scene.fill(
+                Fill::NonZero,
+                tr,
+                if selected {
+                    pal.bg_sidebar_active
+                } else {
+                    pal.bg_sidebar_hover
+                },
+                None,
+                &RoundedRect::from_rect(to_kurbo_rect(rect), RADIUS_SIDEBAR_ITEM),
+            );
+        }
+        let (ink, fg) = if selected {
+            (pal.icon_active, pal.text_active)
+        } else if hover {
+            (pal.icon_hover, pal.text_sidebar_hover)
+        } else {
+            (pal.icon_idle, pal.text_sidebar_idle)
         };
         draw_icon(
             scene,
             icon,
-            PointF::new(rect.x + 17.0, rect.y + SIDEBAR_ITEM_H * 0.5),
-            15.0,
-            icon_color,
-            ui_to_phys,
+            PointF::new(rect.x + 17., rect.center().y),
+            16.,
+            ink,
+            tr,
         );
-
-        let label_style = if is_active {
-            TextStyle::new(FONT_SIDEBAR, WEIGHT_MEDIUM, pal.text_heading)
-        } else if is_hovered {
-            TextStyle::new(FONT_SIDEBAR, WEIGHT_REGULAR, pal.text_sidebar_hover)
-        } else {
-            TextStyle::new(FONT_SIDEBAR, WEIGHT_REGULAR, pal.text_sidebar_idle)
-        };
-        let (_, th) = text_engine.measure_styled_text(label, label_style, None);
-        text_engine.draw_styled_text(
-            scene,
-            label,
-            PointF::new(rect.x + 33.0, rect.y + (SIDEBAR_ITEM_H - th) * 0.5),
-            label_style,
-            None,
-            ui_to_phys,
-        );
-
         let drafts = &view.values.service;
-        if (kind == SidebarCategory(Proxy) && drafts.proxy_dirty)
-            || (kind == SidebarCategory(Translation) && drafts.translation_dirty)
-        {
+        let dirty = (kind == SidebarCategory(Proxy) && drafts.proxy_dirty)
+            || (kind == SidebarCategory(Translation) && drafts.translation_dirty);
+        let pending = (kind == SidebarCategory(General) && view.restart_needed)
+            || (kind == ShowUpdates && view.update_status.available().is_some());
+        if dirty || pending {
             let dot = Circle::new(
-                (f64::from(rect.right() - 11.), f64::from(rect.center().y)),
-                3.6,
+                (f64::from(rect.right() - 10.), f64::from(rect.center().y)),
+                3.25,
             );
             scene.fill(
                 Fill::NonZero,
-                ui_to_phys,
-                Color::from_rgba8(244, 70, 76, 255),
+                tr,
+                if dirty {
+                    to_peniko(pal.text_status_err)
+                } else {
+                    pal.sidebar_pending_dot
+                },
                 None,
                 &dot,
             );
         }
-        if kind == SidebarCategory(General)
-            && (view.restart_needed || view.update_status.available().is_some())
-        {
-            let dot = Circle::new(
-                (
-                    f64::from(rect.right() - 11.0),
-                    f64::from(rect.y + SIDEBAR_ITEM_H * 0.5),
-                ),
-                3.0,
-            );
-            scene.fill(
-                Fill::NonZero,
-                ui_to_phys,
-                pal.sidebar_pending_dot,
-                None,
-                &dot,
-            );
-        }
-
+        let style = TextStyle::new(
+            FONT_SIDEBAR,
+            if selected {
+                WEIGHT_SEMIBOLD
+            } else {
+                WEIGHT_REGULAR
+            },
+            fg,
+        );
+        let label = services::fit(
+            te,
+            label,
+            style,
+            w - 32. - if dirty || pending { 18. } else { 5. },
+        );
+        let th = te.measure_styled_text(&label, style, None).1;
+        te.draw_styled_text(
+            scene,
+            &label,
+            PointF::new(rect.x + 32., rect.center().y - th / 2.),
+            style,
+            None,
+            tr,
+        );
         layout.buttons.push((kind, rect));
-        y += SIDEBAR_ITEM_H + SIDEBAR_ITEM_GAP;
+        y += h + SIDEBAR_ITEM_GAP;
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_content_header(
     scene: &mut Scene,
-    text_engine: &mut TextEngine,
+    te: &mut TextEngine,
     view: &SettingsPanelView<'_>,
     pal: &Palette,
     layout: &mut SettingsLayout,
-    ui_to_phys: Affine,
+    tr: Affine,
     main_x: f32,
     main_w: f32,
 ) {
     let t = i18n::t();
-    let (title, subtitle) = match view.active_category {
-        SettingsCategory::General => (t.cat_general, t.cat_general_sub),
-        SettingsCategory::Capture => (t.cat_capture, t.cat_capture_sub),
-        SettingsCategory::Recording => (t.cat_recording, t.cat_recording_sub),
-        SettingsCategory::Shortcuts => (t.cat_shortcuts, t.cat_shortcuts_sub),
-        SettingsCategory::Translation => (t.tr_title, t.tr_sub),
-        SettingsCategory::Proxy => (t.proxy_title, t.proxy_desc),
-        SettingsCategory::Logs => (t.cat_logs, t.cat_logs_sub),
+    let updates = view.values.navigation.updates;
+    let title = if updates {
+        t.sec_software_updates
+    } else if view.active_category == SettingsCategory::Translation {
+        t.tr_title
+    } else {
+        Destination::Page(view.active_category).label(t)
     };
-
-    text_engine.draw_styled_text(
-        scene,
-        title,
-        PointF::new(main_x + CONTENT_PAD_X, 12.5),
-        TextStyle::new(FONT_PAGE_TITLE, WEIGHT_SEMIBOLD, pal.text_heading),
-        None,
-        ui_to_phys,
-    );
-    text_engine.draw_styled_text(
-        scene,
-        subtitle,
-        PointF::new(main_x + CONTENT_PAD_X, 35.5),
-        TextStyle::new(FONT_SUBTITLE, WEIGHT_REGULAR, pal.text_muted),
-        Some((main_w - CONTENT_PAD_X * 2.0).max(160.0)),
-        ui_to_phys,
-    );
-
-    let mut right = main_x + main_w - CONTENT_PAD_X;
+    let h = view.header_height();
+    let y = (h - CONTROL_H) / 2.;
+    let mut right = main_x + main_w - view.pad_x();
     if let Some((Some(page), enabled)) = view.values.undo
         && page == view.active_category
     {
-        right = draw_undo(
-            scene,
-            text_engine,
-            pal,
-            layout,
-            view,
-            ui_to_phys,
-            right,
-            6.,
-            enabled,
-            None,
-        );
+        right = draw_undo(scene, te, pal, layout, view, tr, right, y, enabled, None);
     }
+    let label = if updates {
+        t.settings_reset_owner
+    } else {
+        t.settings_btn_reset_page
+    };
     let style = TextStyle::new(FONT_CONTROL, WEIGHT_MEDIUM, pal.text_control);
-    {
-        let kind = SettingsButtonKind::ResetPageDefaults;
-        let label = t.settings_btn_reset_page;
-        let width = text_engine.measure_styled_text(label, style, None).0 + 20.0;
-        right -= width;
-        draw_compact_button(
-            scene,
-            text_engine,
-            pal,
-            layout,
-            ui_to_phys,
-            RectF::new(right, 6.0, width, CONTROL_H),
-            kind,
-            label,
-            false,
-            view.hovered_button,
-            None,
-        );
-    }
-
-    let sep = Rect::new(
-        f64::from(main_x),
-        f64::from(HEADER_H - 1.0),
-        f64::from(main_x + main_w),
-        f64::from(HEADER_H),
+    let width = te.measure_styled_text(label, style, None).0 + 20.;
+    right -= width;
+    draw_compact_button(
+        scene,
+        te,
+        pal,
+        layout,
+        tr,
+        RectF::new(right, y, width, CONTROL_H),
+        SettingsButtonKind::ResetPageDefaults,
+        label,
+        false,
+        view.hovered_button,
+        None,
     );
-    scene.fill(Fill::NonZero, ui_to_phys, pal.border_structural, None, &sep);
+    let style = TextStyle::new(FONT_PAGE_TITLE, WEIGHT_SEMIBOLD, pal.text_heading);
+    let x = main_x + view.pad_x();
+    let label = services::fit(te, title, style, right - x - 12.);
+    let th = te.measure_styled_text(&label, style, None).1;
+    te.draw_styled_text(
+        scene,
+        &label,
+        PointF::new(x, (h - th) / 2.),
+        style,
+        None,
+        tr,
+    );
+    scene.fill(
+        Fill::NonZero,
+        tr,
+        pal.border_structural,
+        None,
+        &Rect::new(
+            main_x.into(),
+            (h - 1.).into(),
+            (main_x + main_w).into(),
+            h.into(),
+        ),
+    );
 }
 
 fn draw_restart_banner(
@@ -1196,7 +1382,7 @@ fn draw_footer(
     let (tw, _) = text_engine.measure_styled_text(done_label, btn_style, None);
     let done_w = (tw + 28.0).max(70.0);
     let done_rect = RectF::new(
-        main_x + main_w - CONTENT_PAD_X - done_w,
+        main_x + main_w - view.pad_x() - done_w,
         footer_y + (FOOTER_H - PRIMARY_BTN_H) * 0.5,
         done_w,
         PRIMARY_BTN_H,
@@ -1236,7 +1422,7 @@ fn draw_footer(
             pal.text_muted
         };
         let status_style = TextStyle::new(FONT_CONTROL, WEIGHT_REGULAR, color);
-        let status_max_w = (status_right - main_x - CONTENT_PAD_X - 16.0).max(120.0);
+        let status_max_w = (status_right - main_x - view.pad_x() - 16.0).max(120.0);
         let (_, sh) =
             text_engine.measure_styled_text(view.status_message, status_style, Some(status_max_w));
         // The full diagnostic stays next to its action. Bound the footer at
@@ -1255,7 +1441,7 @@ fn draw_footer(
             scene,
             message,
             PointF::new(
-                main_x + CONTENT_PAD_X + view.values.feedback.shake_x,
+                main_x + view.pad_x() + view.values.feedback.shake_x,
                 footer_y + (FOOTER_H - sh) * 0.5,
             ),
             status_style,
@@ -1461,18 +1647,21 @@ fn draw_general_tab(
 
     y = ry + SECTION_GAP;
 
-    // ── Software Updates Card ────────────────────────────────────────────────
-    y = draw_updates_card(
+    let version = i18n::fill(t.pref_update_version, &[&view.app_version]);
+    y = draw_destination_link(
         scene,
         text_engine,
         view,
         pal,
         layout,
-        triggers,
         ui_to_phys,
         x,
         y,
         width,
+        t.sec_software_updates,
+        &version,
+        t.settings_open_update,
+        SettingsButtonKind::OpenUpdates,
     ) + SECTION_GAP;
 
     // ── Optional Components Card ─────────────────────────────────────────────
@@ -1520,6 +1709,9 @@ fn draw_general_tab(
         cfg_row_h,
     );
     let row_rect = RectF::new(x, card2_y, width, cfg_row_h);
+    if view.values.navigation.target == Some(Destination::Config) {
+        layout.target_rect = Some(row_rect);
+    }
 
     draw_row_text_block(
         scene,
@@ -1861,7 +2053,7 @@ fn draw_updates_card(
         x,
         y,
         width,
-        t.sec_software_updates,
+        t.updates_version_channel,
         r1_h + r2_h + r3_h + r4_h,
     );
 
@@ -2407,9 +2599,16 @@ fn draw_choice_card(
 ) -> f32 {
     let ids: Vec<_> = rows.iter().map(|r| r.0).collect();
     let dd_w = card_dropdown_width(text_engine, &ids, &view.values);
+    let control_width = |id: DropdownId| {
+        if matches!(id, DropdownId::WindowSnap | DropdownId::ShowCaptureCursor) {
+            36.
+        } else {
+            dd_w
+        }
+    };
     let heights: Vec<_> = rows
         .iter()
-        .map(|r| measure_dropdown_row_h(text_engine, r.2, width, dd_w))
+        .map(|r| measure_dropdown_row_h(text_engine, r.2, width, control_width(r.0)))
         .collect();
     let mut top = draw_section_card(
         scene,
@@ -2440,7 +2639,7 @@ fn draw_choice_card(
             triggers,
             ui_to_phys,
             RectF::new(x, top, width, height),
-            dd_w,
+            control_width(id),
             RowText {
                 title,
                 desc,
@@ -2480,81 +2679,33 @@ fn draw_capture_tab(
         x,
         y,
         width,
-        t.delay_title,
-        &[(
-            DropdownId::CaptureDelay,
-            t.capture_delay,
-            t.capture_delay_desc,
-        )],
+        t.capture_selection,
+        &[
+            (DropdownId::WindowSnap, t.window_snap, t.window_snap_desc),
+            (
+                DropdownId::ShowCaptureCursor,
+                t.pref_show_capture_cursor,
+                t.pref_show_capture_cursor_desc,
+            ),
+            (
+                DropdownId::CaptureDelay,
+                t.capture_delay,
+                t.capture_delay_desc,
+            ),
+        ],
     ) + SECTION_GAP;
 
-    let def_color = color_name(view.values.default_color);
-    let stroke_lbl = stroke_width_label(view.values.stroke_width);
-
-    let card1_dd_w = card_dropdown_width(
-        text_engine,
-        &[DropdownId::DefaultColor, DropdownId::StrokeWidth],
-        &view.values,
-    );
-    let r1_h = measure_dropdown_row_h(text_engine, t.pref_default_color_desc, width, card1_dd_w);
-    let r2_h = measure_dropdown_row_h(text_engine, t.pref_stroke_width_desc, width, card1_dd_w);
-
-    let card1_y = draw_section_card(
+    y = draw_annotation_defaults(
         scene,
         text_engine,
+        view,
         pal,
+        layout,
         ui_to_phys,
         x,
         y,
         width,
-        t.sec_annotation_defaults,
-        r1_h + r2_h,
-    );
-
-    draw_dropdown_row(
-        scene,
-        text_engine,
-        view,
-        pal,
-        layout,
-        triggers,
-        ui_to_phys,
-        RectF::new(x, card1_y, width, r1_h),
-        card1_dd_w,
-        RowText {
-            title: t.pref_default_color,
-            desc: t.pref_default_color_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        DropdownId::DefaultColor,
-        &def_color,
-        Some(view.values.default_color),
-    );
-    draw_row_sep(scene, pal, ui_to_phys, x, card1_y + r1_h, width);
-
-    draw_dropdown_row(
-        scene,
-        text_engine,
-        view,
-        pal,
-        layout,
-        triggers,
-        ui_to_phys,
-        RectF::new(x, card1_y + r1_h, width, r2_h),
-        card1_dd_w,
-        RowText {
-            title: t.pref_stroke_width,
-            desc: t.pref_stroke_width_desc,
-            restart_badge: false,
-            restart_pending: false,
-        },
-        DropdownId::StrokeWidth,
-        &stroke_lbl,
-        None,
-    );
-
-    y = card1_y + r1_h + r2_h + SECTION_GAP;
+    ) + SECTION_GAP;
 
     let fmt_lbl = view.values.color_format.label();
     let ocr_lbl = ocr_accuracy_label(view.values.ocr_accuracy);
@@ -2802,26 +2953,20 @@ fn draw_capture_tab(
         jpeg_enabled,
     );
     y = card4_y + r7_h + r8_h + SECTION_GAP;
-    y = draw_choice_card(
+    y = draw_destination_link(
         scene,
         text_engine,
         view,
         pal,
         layout,
-        triggers,
         ui_to_phys,
         x,
         y,
         width,
-        t.capture_selection,
-        &[
-            (DropdownId::WindowSnap, t.window_snap, t.window_snap_desc),
-            (
-                DropdownId::ShowCaptureCursor,
-                t.pref_show_capture_cursor,
-                t.pref_show_capture_cursor_desc,
-            ),
-        ],
+        t.capture_manual_path,
+        view.values.save_dir_display,
+        t.capture_path_hint,
+        SettingsButtonKind::ShowFolders,
     ) + SECTION_GAP;
 
     draw_auto_save_card(
@@ -3126,6 +3271,9 @@ fn draw_recording_tab(
         t.sec_output_dirs,
         dir1_h + dir2_h,
     );
+    if view.values.navigation.target == Some(Destination::Folders) {
+        layout.target_rect = Some(RectF::new(x, card1_y, width, dir1_h + dir2_h));
+    }
 
     draw_directory_row(
         scene,
@@ -3964,7 +4112,10 @@ fn card_dropdown_width(
             widest = widest.max(184.);
             continue;
         }
-        if id == DropdownId::AutoSaveRetention {
+        if matches!(
+            id,
+            DropdownId::AutoSaveRetention | DropdownId::CaptureDelay | DropdownId::RecordDelay
+        ) {
             widest = widest.max(DROPDOWN_MAX_W);
             continue;
         }
@@ -4147,6 +4298,9 @@ fn draw_dropdown_row_with_enabled(
     swatch: Option<ColorRgba>,
     enabled: bool,
 ) {
+    if view.values.navigation.target == Some(Destination::Preference(view.active_category, dd_id)) {
+        layout.target_rect = Some(row_rect);
+    }
     let trig_rect = RectF::new(
         row_rect.right() - CARD_PAD_X - trig_w,
         row_rect.y + (row_rect.height - CONTROL_H) * 0.5,
@@ -4195,18 +4349,17 @@ fn draw_dropdown_row_with_enabled(
     };
     if let Some((on, true_index)) = toggle {
         let rect = RectF::new(
-            trig_rect.right() - 38.,
-            trig_rect.y + CONTROL_H * 0.5 - 11.,
-            38.,
-            22.,
+            trig_rect.right() - 35.,
+            trig_rect.y + CONTROL_H * 0.5 - 10.,
+            34.,
+            20.,
         );
         let kind = SettingsButtonKind::DropdownOption(dd_id, true_index ^ usize::from(on));
         let hover = view.hovered_button == Some(kind);
         let fill = match (on, hover) {
             (true, true) => pal.accent_fill_hover,
             (true, false) => pal.accent_fill,
-            (false, true) => pal.bg_control_hover,
-            _ => pal.border_structural,
+            (false, _) => pal.switch_off,
         };
         let track = RoundedRect::from_rect(to_kurbo_rect(rect), 11.);
         scene.fill(Fill::NonZero, ui_to_phys, fill, None, &track);
@@ -4221,10 +4374,10 @@ fn draw_dropdown_row_with_enabled(
         }
         let knob = Circle::new(
             (
-                f64::from(rect.x + if on { 27. } else { 11. }),
-                f64::from(rect.y + 11.),
+                f64::from(rect.x + if on { 24. } else { 10. }),
+                f64::from(rect.y + 10.),
             ),
-            9.,
+            8.,
         );
         scene.fill(
             Fill::NonZero,
@@ -4233,13 +4386,36 @@ fn draw_dropdown_row_with_enabled(
             None,
             &knob,
         );
-        if let Some(hit) = clip_rect_to_bounds(rect, layout.body_rect) {
-            layout.buttons.push((kind, hit));
+        let hit = RectF::new(rect.x - 1., rect.y - 3., 36., 26.);
+        if enabled {
+            layout.body_action(kind, hit);
         }
         return;
     }
     let t = i18n::t();
+    let delays;
+    let labels;
     let segments: Option<(&[&str], usize)> = match dd_id {
+        CaptureDelay | RecordDelay => {
+            let selected = if dd_id == CaptureDelay {
+                v.capture_delay
+            } else {
+                v.record_delay
+            };
+            let options = schim_core::settings::DELAYS;
+            delays = options.map(|seconds| {
+                if seconds == 0 {
+                    t.delay_now.to_owned()
+                } else {
+                    i18n::fill(t.delay_seconds, &[&seconds.to_string()])
+                }
+            });
+            labels = delays.each_ref().map(String::as_str);
+            Some((
+                &labels,
+                options.iter().position(|&n| n == selected).unwrap_or(0),
+            ))
+        }
         ScrollCaptureQuality => Some((
             &[
                 t.opt_scroll_quality_original,
@@ -4410,9 +4586,7 @@ fn draw_dropdown_row_with_enabled(
 
     if enabled {
         triggers.push((dd_id, trig_rect));
-        if let Some(clipped) = clip_rect_to_bounds(trig_rect, layout.body_rect) {
-            layout.buttons.push((kind, clipped));
-        }
+        layout.body_action(kind, trig_rect);
     }
 }
 
@@ -4577,6 +4751,9 @@ fn draw_slot_section(
     for (i, &slot) in slots.iter().enumerate() {
         let row_y = next_y;
         next_y += row_height(slot);
+        if view.values.navigation.target == Some(Destination::Shortcut(slot)) {
+            layout.target_rect = Some(RectF::new(x, row_y, width, next_y - row_y));
+        }
         if i > 0 {
             draw_row_sep(scene, pal, ui_to_phys, x, row_y, width);
         }
@@ -4817,9 +4994,7 @@ fn draw_slot_section(
             ui_to_phys,
         );
 
-        if let Some(clipped) = clip_rect_to_bounds(pill_rect, layout.body_rect) {
-            layout.buttons.push((kind, clipped));
-        }
+        layout.body_action(kind, pill_rect);
     }
 
     card_y + card_h
@@ -4853,10 +5028,13 @@ fn draw_open_dropdown_menu(
         })
         .fold(trigger_rect.width.max(128.0), f32::max);
 
-    let menu_w = max_opt_w.min((vw - SIDEBAR_W - 24.0).max(160.0));
+    let menu_w = max_opt_w.min((vw - view.sidebar_width() - 24.0).max(160.0));
     let menu_h = options.len() as f32 * DROPDOWN_ITEM_H + 8.0;
     let ideal_x = trigger_rect.right() - menu_w;
-    let menu_x = ideal_x.clamp(SIDEBAR_W + 8.0, (vw - menu_w - 10.0).max(SIDEBAR_W + 8.0));
+    let menu_x = ideal_x.clamp(
+        view.sidebar_width() + 8.0,
+        (vw - menu_w - 10.0).max(view.sidebar_width() + 8.0),
+    );
     let below_y = trigger_rect.bottom() + 4.0;
     let menu_y = if below_y + menu_h <= vh - 8.0 {
         below_y
@@ -4902,7 +5080,8 @@ fn draw_open_dropdown_menu(
             DROPDOWN_ITEM_H,
         );
         let kind = SettingsButtonKind::DropdownOption(dd_id, idx);
-        let hovered = view.hovered_button == Some(kind);
+        let hovered =
+            view.hovered_button == Some(kind) || view.values.navigation.focus == Some(kind);
         if hovered {
             let irr = RoundedRect::from_rect(to_kurbo_rect(item_rect), RADIUS_MENU_ITEM);
             scene.fill(Fill::NonZero, ui_to_phys, pal.bg_menu_hover, None, &irr);
@@ -4993,6 +5172,7 @@ fn draw_undo(
         colors.text_control = pal.text_muted;
     }
     let count = layout.buttons.len();
+    let body_count = layout.body_actions.len();
     draw_compact_button(
         scene,
         text,
@@ -5008,6 +5188,7 @@ fn draw_undo(
     );
     if !enabled {
         layout.buttons.truncate(count);
+        layout.body_actions.truncate(body_count);
     }
     rect.x - 6.
 }
@@ -5076,10 +5257,9 @@ fn draw_compact_button(
         ui_to_phys,
     );
 
-    if let Some(bounds) = clip_bounds {
-        if let Some(clipped) = clip_rect_to_bounds(rect, bounds) {
-            layout.buttons.push((kind, clipped));
-        }
+    if clip_bounds.is_some() {
+        debug_assert_eq!(clip_bounds, Some(layout.body_rect));
+        layout.body_action(kind, rect);
     } else {
         layout.buttons.push((kind, rect));
     }
@@ -5764,6 +5944,7 @@ mod tests {
 
     fn sample_values<'a>(shortcuts: &'a ShortcutConfig) -> SettingsValuesView<'a> {
         SettingsValuesView {
+            navigation: Default::default(),
             feedback: Default::default(),
             language: Language::Auto,
             theme: ThemeMode::System,
@@ -6184,7 +6365,13 @@ mod tests {
                 scale_factor: 2.0,
                 dark: true,
                 active_category: SettingsCategory::General,
-                values: sample_values(&shortcuts),
+                values: SettingsValuesView {
+                    navigation: SettingsNavigation {
+                        updates: true,
+                        ..Default::default()
+                    },
+                    ..sample_values(&shortcuts)
+                },
                 app_version: "0.5.0",
                 update_status: status,
                 update_notes_range: Some(("0.4.9", "0.5.0")),
@@ -6311,7 +6498,13 @@ mod tests {
                 scale_factor: 2.0,
                 dark: true,
                 active_category: SettingsCategory::General,
-                values: sample_values(&shortcuts),
+                values: SettingsValuesView {
+                    navigation: SettingsNavigation {
+                        updates: true,
+                        ..Default::default()
+                    },
+                    ..sample_values(&shortcuts)
+                },
                 app_version: "0.5.0",
                 update_status: &status,
                 update_notes_range: None,
@@ -6361,8 +6554,8 @@ mod tests {
             let mut values = sample_values(&shortcuts);
             values.screenshot_format = fmt;
             values.jpeg_quality = 85;
-            let view = SettingsPanelView {
-                viewport_logical: (SETTINGS_WINDOW_WIDTH, 760.0),
+            let mut view = SettingsPanelView {
+                viewport_logical: (SETTINGS_WINDOW_WIDTH, SETTINGS_WINDOW_HEIGHT),
                 scale_factor: 2.0,
                 dark: true,
                 active_category: SettingsCategory::Capture,
@@ -6385,6 +6578,12 @@ mod tests {
                 status_saved: false,
                 status_is_error: false,
             };
+            view.values.navigation.target = Some(Destination::Preference(
+                SettingsCategory::Capture,
+                DropdownId::ScrollCaptureQuality,
+            ));
+            let initial = draw_settings_panel(&mut scene, &view, &mut text_engine);
+            view.body_scroll_y = initial.target_rect.unwrap().y - initial.body_rect.y - 12.;
             let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
             for idx in 0..ScreenshotFormat::ALL.len() {
                 let kind = SettingsButtonKind::DropdownOption(DropdownId::ScreenshotFormat, idx);
@@ -6514,7 +6713,13 @@ mod tests {
                 scale_factor: 2.0,
                 dark: true,
                 active_category: SettingsCategory::General,
-                values: sample_values(&shortcuts),
+                values: SettingsValuesView {
+                    navigation: SettingsNavigation {
+                        updates: true,
+                        ..Default::default()
+                    },
+                    ..sample_values(&shortcuts)
+                },
                 app_version: "0.5.3-rc.1",
                 update_status: &UpdateStatus::Idle,
                 update_notes_range: range,
@@ -6726,7 +6931,7 @@ mod tests {
 
     #[test]
     fn timer_and_pin_controls_are_reachable() {
-        use SettingsButtonKind::{DropdownOption, DropdownTrigger};
+        use SettingsButtonKind::DropdownOption;
         fn save_preview(scene: &Scene, view: &SettingsPanelView<'_>, name: &str) {
             if let Ok(dir) = std::env::var("SCHIM_PREVIEW_DIR")
                 && view.viewport_logical.0 == SETTINGS_WINDOW_WIDTH
@@ -6821,20 +7026,22 @@ mod tests {
                     view.open_dropdown = None;
                     view.body_scroll_y = 0.;
                     let layout = draw_settings_panel(&mut scene, &view, &mut text_engine);
-                    let key = DropdownTrigger(id);
-                    let rect = layout
-                        .buttons
-                        .iter()
-                        .find(|b| b.0 == key)
-                        .expect("missing dropdown")
-                        .1;
-                    assert_eq!(layout.hit_test(rect.center()), Some(key));
-                    view.open_dropdown = Some(id);
-                    let open = draw_settings_panel(&mut scene, &view, &mut text_engine);
-                    assert_eq!(open.dropdown_items.len(), count);
-                    for (i, (_, r)) in open.dropdown_items.iter().enumerate() {
-                        assert_eq!(open.hit_test(r.center()), Some(DropdownOption(id, i)));
-                        assert!(r.bottom() <= size.1 && r.y >= 0.);
+                    assert!(layout.dropdown_items.is_empty());
+                    let mut edge = 0.;
+                    for i in 0..count {
+                        let key = DropdownOption(id, i);
+                        let (_, r) = layout
+                            .buttons
+                            .iter()
+                            .find(|(k, _)| *k == key)
+                            .expect("missing delay segment");
+                        assert_eq!(layout.hit_test(r.center()), Some(key));
+                        assert!(
+                            r.bottom() <= layout.body_rect.bottom()
+                                && r.y >= layout.body_rect.y
+                                && r.x >= edge
+                        );
+                        edge = r.right();
                     }
                     save_preview(&scene, &view, &format!("{id:?}-{locale:?}"));
                 }
@@ -6842,6 +7049,7 @@ mod tests {
         }
     }
 
+    mod grouped;
     mod service_feedback;
 
     fn service_panel(shortcuts: &ShortcutConfig) -> SettingsPanelView<'_> {

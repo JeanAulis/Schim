@@ -787,7 +787,7 @@ impl Editor {
     }
 }
 
-fn background<T: Send + 'static>(
+pub(super) fn background<T: Send + 'static>(
     window: &Arc<Window>,
     task: impl FnOnce() -> T + Send + 'static,
 ) -> mpsc::Receiver<T> {
