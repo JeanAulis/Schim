@@ -1,0 +1,66 @@
+--- a/crates/schim-render/src/context.rs
++++ b/crates/schim-render/src/context.rs
+@@ -1014,3 +1014,33 @@
+         }
+     }
+ }
++
++// Offline benchmark adapter. Keep the same layer and parameters as a window.
++pub struct FixedTarget {
++    layer: VelloTarget,
++    params: wgpu::Buffer,
++    surface: wgpu::Texture,
++}
++
++impl GpuContext {
++    pub fn fixed_target(&self, surface: wgpu::Texture) -> FixedTarget {
++        FixedTarget {
++            layer: VelloTarget::new(&self.device, surface.width(), surface.height()),
++            params: self.create_params_buffer(),
++            surface,
++        }
++    }
++
++    pub fn render_fixed(&self, scene: &Scene, target: &FixedTarget, base: Option<BaseDraw<'_>>) -> Result<(), RenderError> {
++        self.render_vello(scene, &target.layer, vello::peniko::Color::TRANSPARENT)?;
++        let output = target.surface.create_view(&wgpu::TextureViewDescriptor::default());
++        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
++            label: Some("bench-window-frame"),
++        });
++        self.encode_composite(
++            &mut encoder, &output, target.surface.format(), &target.layer, &target.params, base,
++        );
++        self.queue.submit(Some(encoder.finish()));
++        Ok(())
++    }
++}
+--- a/crates/schim-render/examples/mem_bench/macos.rs
++++ b/crates/schim-render/examples/mem_bench/macos.rs
+@@ -256,7 +256,7 @@
+     layer: BaseLayer,
+     doc: SchimDocument,
+     sel: RectF,
+-    _surface: wgpu::Texture,
++    _surface: schim_render::context::FixedTarget,
+     scene: Scene,
+ }
+
+@@ -304,7 +304,7 @@
+                     layer,
+                     doc,
+                     sel,
+-                    _surface: surface_texture(&gpu, w, h),
++                    _surface: gpu.fixed_target(surface_texture(&gpu, w, h)),
+                     scene: Scene::new(),
+                 }
+             })
+@@ -349,8 +349,7 @@
+                     draw_capture_overlay(&mut s.scene, &view, &mut te);
+                     let full = RectF::new(0.0, 0.0, w as f32, h as f32);
+                     let r = Instant::now();
+-                    let _ = gpu
+-                        .render_scene_to_texture(&s.scene, w, h, Some(s.layer.placement(full)))
++                    gpu.render_fixed(&s.scene, &s._surface, Some(s.layer.placement(full)))
+                         .unwrap();
+                     in_render += r.elapsed();
+                     // Real windows are vsync-paced; let each frame finish before the next.

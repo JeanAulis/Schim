@@ -9,6 +9,8 @@
 //!
 //! ```sh
 //! cargo run --release -p schim-render --example mem_bench
+//! # Unconfirmed selection, window snap and dragging. Per-frame CSV, no desktop access.
+//! SCHIM_BENCH_FRAMES=48 cargo run --release -p schim-render --example mem_bench -- --preview
 //! # vello's upstream fixed scratch buffers, for comparison:
 //! SCHIM_VELLO_SCRATCH=fixed cargo run --release -p schim-render --example mem_bench
 //! ```

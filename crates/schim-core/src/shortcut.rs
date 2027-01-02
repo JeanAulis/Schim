@@ -537,7 +537,11 @@ impl ShortcutSlot {
 
     /// Localised, human-readable name of the action bound to this slot.
     pub fn label(self) -> &'static str {
-        let t = crate::i18n::t();
+        self.localized_label(crate::i18n::t())
+    }
+
+    /// Search can match both catalogs without changing the process-wide locale.
+    pub fn localized_label(self, t: &crate::i18n::Strings) -> &'static str {
         match self {
             Self::GlobalCapture => t.slot_global_capture,
             Self::GlobalOcr => t.slot_global_ocr,

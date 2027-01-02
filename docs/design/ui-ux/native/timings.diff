@@ -1,0 +1,53 @@
+--- a/crates/schim-render/examples/mem_bench/macos.rs
++++ b/crates/schim-render/examples/mem_bench/macos.rs
+@@ -313,10 +313,12 @@
+         // Time the app's thread spends in the render call (it does not wait for the GPU
+         // after presenting, so this is what a frame costs it).
+         let mut in_render = std::time::Duration::ZERO;
+-        for _ in 0..frames() {
++        let mut samples = Vec::with_capacity(frames() * 2);
++        for i in 0..frames() {
+             for s in sessions.iter_mut() {
+                 // The app renders inside AppKit's per-event autorelease pool; mirror that.
+                 objc2::rc::autoreleasepool(|_| {
++                    let start = Instant::now();
+                     let rf = filters.prepare_for_document(&s.doc, &s.layer).unwrap();
+                     let (w, h) = (s.layer.width(), s.layer.height());
+                     let view = CaptureOverlayView {
+@@ -335,7 +337,7 @@
+                         filter_mode: schim_core::FilterMode::Brush,
+                         active_color: ColorRgba::RED,
+                         stroke_width: 3.0,
+-                        cursor_logical: PointF::new(300.0, 300.0),
++                        cursor_logical: PointF::new(300.0 + (i % 64) as f32, 300.0),
+                         color_format: ColorFormat::Hex,
+                         show_loupe: false,
+                         hidden_text_node: None,
+@@ -351,9 +353,11 @@
+                     let r = Instant::now();
+                     gpu.render_fixed(&s.scene, &s._surface, Some(s.layer.placement(full)))
+                         .unwrap();
+-                    in_render += r.elapsed();
+-                    // Real windows are vsync-paced; let each frame finish before the next.
+-                    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
++                    let submitted = Instant::now();
++                    in_render += submitted - r;
++                    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
++                    samples.push((s.frame.scale_factor as u32, i, (r - start).as_nanos(),
++                        (submitted - r).as_nanos(), start.elapsed().as_nanos()));
+                 });
+             }
+         }
+@@ -366,6 +370,12 @@
+             "  per capture frame: {frame_ms:.2} ms in all, {render_ms:.2} ms in the render call"
+         );
+         report_scratch(&gpu);
++        if std::env::args().nth(1).as_deref() == Some("--timings") {
++            for (scale, frame, scene, submit, total) in samples {
++                println!("frame,{scale},{frame},{scene},{submit},{total}");
++            }
++            return;
++        }
+
+         // ── copy the selection, then pin it (closing the overlays) ──
+         let mut s = sessions.remove(1);

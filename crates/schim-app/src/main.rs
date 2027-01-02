@@ -12,6 +12,7 @@ mod components;
 mod config;
 mod countdown;
 mod editor_helpers;
+mod floating;
 mod hover_tooltip;
 #[cfg(target_os = "macos")]
 mod large_alloc;
@@ -19,6 +20,7 @@ mod logging;
 mod ocr_job;
 #[cfg(target_os = "macos")]
 mod ocr_worker;
+mod toolbar_input;
 mod translate;
 mod translation_ui;
 #[cfg(not(target_os = "macos"))]
@@ -193,6 +195,8 @@ impl CaptureOutput {
                             schim_core::recording::RecordingClipboardState::CopyFailed
                         }
                     }
+                } else if copy_recording_to_clipboard {
+                    schim_core::recording::RecordingClipboardState::CopySkipped
                 } else {
                     schim_core::recording::RecordingClipboardState::Saved
                 };
@@ -630,9 +634,15 @@ impl SchimApp {
                 } else {
                     logging::format_entries_plain(&logging::snapshot_entries())
                 };
-                let _ = default_clipboard().copy_text(&text);
+                let copied = default_clipboard().copy_text(&text).is_ok();
                 if let Some(sw) = &mut self.settings_win {
-                    sw.set_status(i18n::t().settings_status_logs_copied.to_string(), false);
+                    let t = i18n::t();
+                    let message = if copied {
+                        t.settings_status_logs_copied
+                    } else {
+                        t.tr_copy_error
+                    };
+                    sw.set_status(message.to_owned(), !copied);
                 }
             }
             SettingsOutcome::BackupRequested => {
@@ -1974,6 +1984,7 @@ impl SchimApp {
             }
         }
         let old_lang = self.config.language;
+        let appearance_changed = old_lang != new_cfg.language || self.config.theme != new_cfg.theme;
         let shortcuts_changed = self.config.shortcuts != new_cfg.shortcuts
             || matches!(
                 change,
@@ -2027,8 +2038,23 @@ impl SchimApp {
                 self.fetch_whats_new_notes();
             }
         }
+        if appearance_changed {
+            for window in [
+                self.recording.as_ref().map(|s| &s.window),
+                self.recording_done.as_ref().map(|s| &s.window),
+                self.scroll_capture.as_ref().map(|s| &s.window),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                window.request_redraw();
+            }
+        }
         let export_opts = self.config.screenshot_export_options();
         for session in self.capture_sessions.values_mut() {
+            if appearance_changed || shortcuts_changed {
+                session.refresh_controls();
+            }
             session.set_runtime_prefs(
                 self.config.color_format,
                 self.config.ocr_accuracy.is_accurate(),
@@ -2039,6 +2065,9 @@ impl SchimApp {
             );
         }
         for pin in self.pins.values_mut() {
+            if appearance_changed || shortcuts_changed {
+                pin.refresh_controls();
+            }
             pin.set_runtime_prefs(
                 self.config.ocr_accuracy.is_accurate(),
                 self.config.save_directory.clone(),
@@ -2909,7 +2938,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             AppUserEvent::Action(SystemAction::CheckForUpdates, _) => {
                 self.open_or_focus_settings_window(event_loop);
                 if let Some(sw) = &mut self.settings_win {
-                    sw.select_general();
+                    sw.select_updates();
                 }
                 if !self.update_status.is_busy() && self.update_status.available().is_none() {
                     self.start_update_check(false, None);
@@ -2967,7 +2996,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        rec.render(&gpu, te);
+                        rec.render(&gpu, te, self.config.theme);
+                        RecordingHudOutcome::None
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        rec.on_theme_changed(theme);
                         RecordingHudOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -2977,6 +3010,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     WindowEvent::CursorMoved { position, .. } => {
                         rec.on_cursor_moved(position.x, position.y);
+                        RecordingHudOutcome::None
+                    }
+                    WindowEvent::CursorLeft { .. } => {
+                        rec.on_cursor_left();
                         RecordingHudOutcome::None
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
@@ -3010,7 +3047,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        done.render(&gpu, te);
+                        done.render(&gpu, te, self.config.theme);
+                        RecordingDoneOutcome::None
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        done.on_theme_changed(theme);
                         RecordingDoneOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -3063,7 +3104,11 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        sc.render(&gpu, te);
+                        sc.render(&gpu, te, self.config.theme);
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        sc.on_theme_changed(theme);
                         ScrollHudOutcome::None
                     }
                     WindowEvent::Resized(sz) => {
@@ -3077,6 +3122,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     }
                     WindowEvent::CursorMoved { position, .. } => {
                         sc.on_cursor_moved(position.x, position.y);
+                        ScrollHudOutcome::None
+                    }
+                    WindowEvent::CursorLeft { .. } => {
+                        sc.on_cursor_left();
                         ScrollHudOutcome::None
                     }
                     WindowEvent::MouseInput { state, button, .. } => {
@@ -3266,6 +3315,7 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                     WindowEvent::MouseInput { state, button, .. } => {
                         sw.on_mouse_input(state, button)
                     }
+                    WindowEvent::Ime(ime) => sw.on_ime(ime),
                     WindowEvent::KeyboardInput { event, .. } => sw.on_key_input(&event),
                     // The first frame can be skipped while the new window is still occluded;
                     // redraw once it becomes visible or the window stays blank.
@@ -3313,7 +3363,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
             if let Some(session) = self.capture_sessions.get_mut(&window_id) {
                 match event {
                     WindowEvent::RedrawRequested => {
-                        session.render(&gpu, filters, &mut self.text_engine);
+                        session.render(&gpu, filters, &mut self.text_engine, self.config.theme);
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        session.on_theme_changed(theme);
                     }
                     WindowEvent::Resized(size) => {
                         session.resize(&gpu, size.width, size.height);
@@ -3355,7 +3408,10 @@ impl ApplicationHandler<AppUserEvent> for SchimApp {
                 match event {
                     WindowEvent::RedrawRequested => {
                         let te = self.text_engine.get_or_insert_with(TextEngine::new);
-                        pin.render(&gpu, filters, te);
+                        pin.render(&gpu, filters, te, self.config.theme);
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        pin.on_theme_changed(theme);
                     }
                     WindowEvent::Resized(size) => {
                         pin.resize_surface(&gpu, size.width, size.height);
@@ -3837,7 +3893,18 @@ mod output_tests {
         .publish(&clipboard, true, Some(1), true)
         .unwrap()
         .unwrap();
-        assert_eq!(res.state, RecordingClipboardState::Saved);
+        assert_eq!(res.state, RecordingClipboardState::CopySkipped);
+        assert!(clipboard.file_urls.lock().unwrap().is_empty());
+
+        let older = CaptureOutput::Recording {
+            path: path.clone(),
+            format: RecordingFormat::Mp4,
+            hud_anchor: None,
+        }
+        .publish(&clipboard, false, Some(2), true)
+        .unwrap()
+        .unwrap();
+        assert_eq!(older.state, RecordingClipboardState::CopySkipped);
         assert!(clipboard.file_urls.lock().unwrap().is_empty());
 
         // Enabled and clipboard unchanged: writes file URL (not raw text).
