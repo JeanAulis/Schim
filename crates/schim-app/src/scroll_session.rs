@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::floating::{Appearance, Panel, panel_origin};
 use schim_core::{
     AutoSaveCaptureKind, CoreError, DisplayId, LogicalRect, MonitorInfo, PointF, RectF,
     ScreenshotExportOptions, ScreenshotFormat, ScreenshotSaveKind, ScrollCaptureQuality,
@@ -224,6 +225,7 @@ impl ScrollCaptureSource {
 pub struct ScrollCaptureSession {
     global_region: LogicalRect,
     pub window: Arc<Window>,
+    appearance: Appearance,
     win_surface: WindowSurface<'static>,
     /// Native click-through border highlighting the capture region (0 GPU swapchain overhead).
     frame_overlay: Option<PlatformScrollFrameOverlay>,
@@ -231,6 +233,7 @@ pub struct ScrollCaptureSession {
     viewport_logical: (f32, f32),
     cursor_view: PointF,
     modifiers: ModifiersState,
+    hovered_button: Option<ScrollHudButtonKind>,
     hud_layout: ScrollHudLayout,
     scene: Scene,
     save_dir: PathBuf,
@@ -292,18 +295,11 @@ impl ScrollCaptureSession {
         // falling back to left side so it does not cover the scrolling content).
         let hud_w = 224.0;
         let hud_h = region_local.height.clamp(312.0, 440.0);
-        let right_space = monitor.logical_rect.right() - (global_region.right() + 12.0);
-        let left_space = (global_region.x - 12.0) - monitor.logical_rect.x;
-        let hud_x = if right_space >= hud_w {
-            global_region.right() + 12.0
-        } else if left_space >= hud_w {
-            global_region.x - 12.0 - hud_w
-        } else {
-            (monitor.logical_rect.right() - hud_w - 10.0).max(monitor.logical_rect.x + 8.0)
-        };
-        let hud_y = global_region.y.clamp(
-            monitor.logical_rect.y + 12.0,
-            (monitor.logical_rect.bottom() - hud_h - 12.0).max(monitor.logical_rect.y + 12.0),
+        let (hud_x, hud_y) = panel_origin(
+            Panel::Scroll,
+            monitor.logical_rect,
+            global_region,
+            (hud_w, hud_h),
         );
 
         let attrs = Window::default_attributes()
@@ -404,12 +400,14 @@ impl ScrollCaptureSession {
         Ok(Self {
             global_region,
             window,
+            appearance: Appearance::default(),
             win_surface,
             frame_overlay,
             scale_factor: monitor.scale_factor,
             viewport_logical: (hud_w as f32, hud_h as f32),
             cursor_view: PointF::new(0.0, 0.0),
             modifiers: ModifiersState::empty(),
+            hovered_button: None,
             hud_layout: ScrollHudLayout::default(),
             scene: Scene::new(),
             save_dir,
@@ -444,6 +442,7 @@ impl ScrollCaptureSession {
     }
 
     pub fn resize(&mut self, gpu: &GpuContext, width: u32, height: u32) {
+        self.scale_factor = self.window.scale_factor().max(1.) as f32;
         gpu.resize_surface(&mut self.win_surface, width, height);
         self.viewport_logical = (
             width as f32 / self.scale_factor.max(0.1),
@@ -451,7 +450,17 @@ impl ScrollCaptureSession {
         );
     }
 
-    pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+    pub fn on_theme_changed(&mut self, theme: winit::window::Theme) {
+        self.appearance.changed(theme);
+        self.window.request_redraw();
+    }
+
+    pub fn render(
+        &mut self,
+        gpu: &GpuContext,
+        text_engine: &mut TextEngine,
+        theme: schim_core::ThemeMode,
+    ) {
         // Upload the compact rolling-tail preview texture only when new rows were stitched.
         let snapshot = self.pending_preview.lock().unwrap().take();
         if let Some(frame) = snapshot {
@@ -468,7 +477,9 @@ impl ScrollCaptureSession {
             self.stitched_height.load(Ordering::Relaxed),
         );
         let view = ScrollHudView {
+            hovered_button: self.hovered_button,
             viewport_logical: self.viewport_logical,
+            dark: self.appearance.dark(theme, &self.window),
             scale_factor: self.scale_factor,
             stitched_width: display_w,
             stitched_height: display_h,
@@ -528,6 +539,17 @@ impl ScrollCaptureSession {
             x as f32 / self.scale_factor.max(0.1),
             y as f32 / self.scale_factor.max(0.1),
         );
+        let hovered = self.hud_layout.hit_test(self.cursor_view);
+        if hovered != self.hovered_button {
+            self.hovered_button = hovered;
+            self.window.request_redraw();
+        }
+    }
+
+    pub fn on_cursor_left(&mut self) {
+        if self.hovered_button.take().is_some() {
+            self.window.request_redraw();
+        }
     }
 
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) -> ScrollHudOutcome {

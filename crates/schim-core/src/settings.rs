@@ -70,7 +70,7 @@ impl MenuBarClick {
     }
 }
 
-/// Color theme preference for the Settings window.
+/// Color theme for Settings and floating controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
 pub enum ThemeMode {
     #[default]

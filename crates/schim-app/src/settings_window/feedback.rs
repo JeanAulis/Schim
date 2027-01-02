@@ -360,6 +360,7 @@ impl SettingsWindow {
                             tracing::warn!(?page, "draft validation failed; action suspended");
                             self.switch_category(page);
                             self.editor().unwrap().report_error(error);
+                            self.reveal_issue();
                             self.feedback.alert(error);
                             return SettingsOutcome::Redraw;
                         }
@@ -375,6 +376,7 @@ impl SettingsWindow {
                                 };
                                 self.switch_category(page);
                                 self.editor().unwrap().report_error(error);
+                                self.reveal_issue();
                                 self.feedback.alert(error);
                                 return SettingsOutcome::Redraw;
                             }

@@ -41,6 +41,7 @@ use crate::editor_helpers::{
 use crate::hover_tooltip::{HoverTooltip, TooltipPoll};
 use crate::ocr_job::{OcrDone, OcrPending, OcrRequest};
 use crate::settings_window::{key_event_to_binding, shortcut_modifiers};
+use crate::toolbar_input::{Navigation, ToolbarInput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -156,6 +157,7 @@ pub struct CaptureSession {
     ocr_accurate: bool,
     cursor_logical: PointF,
     toolbar_layout: ToolbarLayout,
+    toolbar_input: ToolbarInput,
     drag_mode: DragMode,
     ime_edit: Option<ActiveImeEdit>,
     ocr_mode: bool,
@@ -257,6 +259,7 @@ impl CaptureSession {
             ocr_accurate,
             cursor_logical: initial_cursor.unwrap_or_default(),
             toolbar_layout: ToolbarLayout::default(),
+            toolbar_input: ToolbarInput::default(),
             drag_mode: DragMode::None,
             ime_edit: None,
             ocr_mode: false,
@@ -327,11 +330,23 @@ impl CaptureSession {
         gpu.resize_surface(&mut self.win_surface, phys_w, phys_h);
     }
 
+    pub fn refresh_controls(&self) {
+        if self.selection_confirmed {
+            self.window.request_redraw();
+        }
+    }
+
+    pub fn on_theme_changed(&mut self, theme: winit::window::Theme) {
+        self.toolbar_input.appearance.changed(theme);
+        self.refresh_controls();
+    }
+
     pub fn render(
         &mut self,
         gpu: &GpuContext,
         filters: &mut FilterPipelineCache,
         engine: &mut Option<TextEngine>,
+        theme: schim_core::ThemeMode,
     ) {
         self.tr.poll(&mut self.doc);
         let now = || self.first_render.map_or(0, |(trace, _)| trace.elapsed_us());
@@ -376,12 +391,20 @@ impl CaptureSession {
             hidden_text_node,
             ocr_mode: self.ocr_mode,
             ocr_selected_rects: &self.ocr_selected_rects,
+            toolbar_controls: self.toolbar_input.view(
+                theme,
+                &self.window,
+                self.selection_confirmed,
+            ),
             show_tooltip: self.tooltip.is_visible(),
             show_stroke_hud: self.stroke_hud_until.is_some_and(|t| Instant::now() < t),
             shortcuts: &self.shortcuts,
         };
 
         self.toolbar_layout = draw_capture_overlay(&mut self.scene, &view, text_engine);
+        if self.toolbar_input.sync(&self.toolbar_layout) {
+            self.window.request_redraw();
+        }
         if let Some(scan) = &mut self.scan {
             scan.draw(
                 &mut self.scene,
@@ -391,6 +414,7 @@ impl CaptureSession {
                 self.toolbar_layout.bar_rect,
                 self.doc.crop_logical_rect(),
                 self.cursor_logical,
+                view.toolbar_controls.dark,
             );
         }
         self.tr.draw(
@@ -401,6 +425,7 @@ impl CaptureSession {
             self.toolbar_layout.bar_rect,
             &self.doc,
             self.cursor_logical,
+            view.toolbar_controls.dark,
         );
         if let Some(hint) = if self.quick_ocr_busy() {
             Some(schim_core::i18n::t().quick_ocr_busy)
@@ -413,6 +438,8 @@ impl CaptureSession {
                 schim_render::kurbo::Affine::scale(f64::from(view.scale_factor)),
                 view.viewport_logical,
                 hint,
+                view.toolbar_controls.dark,
+                &[self.toolbar_layout.bar_rect],
             );
         }
         let full = schim_core::RectF::new(
@@ -534,6 +561,7 @@ impl CaptureSession {
     }
 
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) -> SessionAction {
+        self.toolbar_input.controls.focus = None;
         let action = self.handle_cursor_moved(phys_x, phys_y);
         let hovered = match self.drag_mode {
             DragMode::None => self.toolbar_layout.hit_test(self.cursor_logical),
@@ -574,6 +602,9 @@ impl CaptureSession {
     /// Does nothing before selection confirmation, during drags/OCR/IME, or on tools without
     /// a thickness concept (e.g. `Select` or `Mosaic`/`Blur` marquee mode).
     pub fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) -> SessionAction {
+        if self.toolbar_input.controls.expanded {
+            return SessionAction::None;
+        }
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.wheel_accum.reset();
         }
@@ -685,7 +716,20 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
-        let hid_tooltip = state == ElementState::Pressed && self.tooltip.dismiss();
+        let mut hid_tooltip = false;
+        if state == ElementState::Pressed {
+            hid_tooltip = self.tooltip.dismiss();
+            hid_tooltip |= self.toolbar_input.controls.focus.take().is_some();
+            if self.toolbar_input.outside_press(
+                &self.toolbar_layout,
+                self.cursor_logical,
+                button == MouseButton::Left,
+            ) {
+                self.clicks.reset();
+                return SessionAction::Redraw;
+            }
+            hid_tooltip |= self.toolbar_input.controls.expanded;
+        }
         let action = self.handle_mouse_input(state, button, gpu, filters, text_engine);
         self.refresh_cursor();
         match action {
@@ -827,10 +871,11 @@ impl CaptureSession {
                 }
 
                 if self.selection_confirmed {
-                    if let Some(btn) = self.toolbar_layout.hit_test(pt) {
+                    if let Some(btn) = self.toolbar_layout.action_at(pt) {
                         return self.handle_toolbar_button(btn, gpu, filters, text_engine);
                     }
                     if self.toolbar_layout.contains(pt) {
+                        self.clicks.reset();
                         return SessionAction::None;
                     }
                 }
@@ -1173,7 +1218,10 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
-        if event.logical_key == Key::Named(NamedKey::Escape) && event.state == ElementState::Pressed
+        if event.logical_key == Key::Named(NamedKey::Escape)
+            && event.state == ElementState::Pressed
+            && self.ime_edit.is_none()
+            && !self.toolbar_input.handles_escape(event.repeat)
         {
             if self.scan.take().is_some() {
                 return SessionAction::Redraw;
@@ -1202,7 +1250,10 @@ impl CaptureSession {
         }
         let logical_key = &event.logical_key;
 
-        if let Key::Named(NamedKey::Shift) = logical_key {
+        if let Key::Named(NamedKey::Shift) = logical_key
+            && self.toolbar_input.controls.focus.is_none()
+            && !self.toolbar_input.controls.expanded
+        {
             self.color_format = self.color_format.next();
             return SessionAction::Redraw;
         }
@@ -1221,7 +1272,28 @@ impl CaptureSession {
         let pressed_binding = key_event_to_binding(event.physical_key, self.modifiers)
             .filter(|b| *b != HotkeyBinding::key_only(ShortcutKey::Escape));
         if self.selection_confirmed {
-            if let Some(slot) = pressed_binding.and_then(|b| self.shortcuts.capture_action_for(b)) {
+            let shortcut = pressed_binding.and_then(|b| self.shortcuts.capture_action_for(b));
+            if matches!(self.drag_mode, DragMode::None) {
+                match self.toolbar_input.key(
+                    logical_key,
+                    self.modifiers,
+                    event.repeat,
+                    shortcut.is_some(),
+                    &self.toolbar_layout,
+                ) {
+                    Navigation::Pass => {}
+                    Navigation::Redraw => {
+                        self.tooltip.dismiss();
+                        return SessionAction::Redraw;
+                    }
+                    Navigation::Activate(kind) => {
+                        self.tooltip.dismiss();
+                        return self.handle_toolbar_button(kind, gpu, filters, text_engine);
+                    }
+                }
+            }
+            if let Some(slot) = shortcut {
+                self.toolbar_input.dismiss();
                 return self.run_capture_action(slot, gpu, filters, text_engine);
             }
         } else if pressed_binding == Some(self.shortcuts.local_copy_color) {
@@ -1300,7 +1372,15 @@ impl CaptureSession {
         filters: &mut FilterPipelineCache,
         text_engine: &mut TextEngine,
     ) -> SessionAction {
+        if btn != ToolbarButtonKind::More {
+            self.toolbar_input.dismiss();
+        }
+        self.clicks.reset();
         match btn {
+            ToolbarButtonKind::More => {
+                self.toolbar_input.toggle();
+                SessionAction::Redraw
+            }
             ToolbarButtonKind::Watermark => {
                 self.exit_ocr_mode();
                 self.active_tool = ToolKind::Select;
@@ -1635,6 +1715,8 @@ impl CaptureSession {
     }
 
     fn confirm_selection(&mut self, sel: RectF, snapped: bool) -> SessionAction {
+        self.toolbar_input.dismiss();
+        self.toolbar_input.controls.prefer_top = self.cursor_logical.y > sel.center().y;
         self.selection_rect = Some(sel);
         self.selection_confirmed = true;
         self.hovered_window = None;

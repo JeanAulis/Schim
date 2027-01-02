@@ -1,6 +1,8 @@
-//! GPU-rendered macOS Settings window controller, dropdown state, and PhysicalKey recorder.
+//! Native settings window controller, intents and physical key recording.
 
 mod feedback;
+mod navigation;
+use schim_render::settings_view::Destination;
 mod services;
 use services::Editor;
 use std::sync::Arc;
@@ -165,6 +167,8 @@ struct PendingAutoSaveCleanup {
 /// Interactive GPU-rendered Settings window with sidebar navigation, dropdowns, and live log viewer.
 pub struct SettingsWindow {
     feedback: feedback::State,
+    navigation: navigation::Navigation,
+    ime_allowed: bool,
     backdrop: Option<schim_render::BaseLayer>,
     proxy: Editor,
     translation: Editor,
@@ -268,6 +272,8 @@ impl SettingsWindow {
 
         Ok(Self {
             feedback: feedback::State::initial(config.storage_error),
+            navigation: Default::default(),
+            ime_allowed: false,
             backdrop: None,
             window,
             proxy: Editor::new(&config, true),
@@ -311,8 +317,11 @@ impl SettingsWindow {
         self.window.request_redraw();
     }
 
-    pub fn select_general(&mut self) {
-        self.switch_category(SettingsCategory::General);
+    pub fn select_updates(&mut self) {
+        if self.pending_confirmation.is_some() || self.feedback.blocked() {
+            return;
+        }
+        self.jump(Destination::Updates);
         self.window.request_redraw();
     }
 
@@ -441,6 +450,9 @@ impl SettingsWindow {
             self.translation = Editor::new(&config, false);
         }
         self.config = config;
+        if let Some(search) = &mut self.navigation.search {
+            search.refresh(&self.config.shortcuts);
+        }
         self.refresh_auto_save_summary();
         self.window.set_theme(winit_theme(self.config.theme));
         self.os_conflict_slots = os_conflict_slots;
@@ -542,15 +554,24 @@ impl SettingsWindow {
 
         if !self.feedback.blocked() {
             self.poll_editor();
+            self.navigation.poll_paste(&self.config.shortcuts);
+        }
+        if self.feedback.blocked() {
+            self.close_search();
         }
         let mut service = match self.active_category {
             SettingsCategory::Proxy => self.proxy.view(),
             SettingsCategory::Translation => {
                 if !self.feedback.blocked()
-                    && self.translation.show_models()
+                    && self.navigation.search.is_none()
                     && self.pending_confirmation.is_none()
                     && self.open_dropdown.is_none()
+                    && self.translation.show_models()
                 {
+                    self.navigation.locate(Destination::Preference(
+                        SettingsCategory::Translation,
+                        DropdownId::TranslationModel,
+                    ));
                     self.open_dropdown = Some(DropdownId::TranslationModel);
                 }
                 self.translation.view()
@@ -576,17 +597,22 @@ impl SettingsWindow {
                         && schim_pal::platform::network::loopback_endpoint(&c.url),
                 })
                 .collect();
-            service.services.sort_by_key(|s| s.id);
+            service.services.sort_by_key(|s| (!s.active, s.id));
         }
         let dirty = service.dirty;
         let feedback = service.result;
         let status = services::footer(self.active_category, &service, &self.status_message);
-        let view = SettingsPanelView {
+        let reveal = !self.feedback.blocked()
+            && self.navigation.search.is_none()
+            && self.pending_confirmation.is_none()
+            && std::mem::take(&mut self.navigation.reveal);
+        let mut view = SettingsPanelView {
             viewport_logical: (vw, vh),
             scale_factor: self.scale_factor,
             dark,
             active_category: self.active_category,
             values: SettingsValuesView {
+                navigation: self.navigation.view(),
                 feedback: self.feedback.view(Instant::now()),
                 language: self.config.language,
                 theme: self.config.theme,
@@ -662,15 +688,53 @@ impl SettingsWindow {
             status_is_error: matches!(feedback, Some((_, true)))
                 || (feedback.is_none() && !dirty && self.status_is_error),
         };
-        self.layout = schim_render::settings_view::draw_settings_with_feedback(
-            &mut self.scene,
-            &view,
-            text_engine,
-            filters,
-            &mut self.backdrop,
-        );
-        self.body_scroll_y = self.body_scroll_y.clamp(0.0, self.layout.body_max_scroll);
-        self.log_scroll_y = self.log_scroll_y.clamp(0.0, self.layout.log_max_scroll);
+        let mut draw = |v: &SettingsPanelView<'_>| {
+            schim_render::settings_view::draw_settings_with_feedback(
+                &mut self.scene,
+                v,
+                text_engine,
+                filters,
+                &mut self.backdrop,
+            )
+        };
+        self.layout = draw(&view);
+        let (focus, scroll) = if reveal {
+            navigation::Navigation::reveal_result(
+                self.navigation.target,
+                &self.layout,
+                self.body_scroll_y,
+            )
+        } else {
+            (self.navigation.focus, self.body_scroll_y)
+        };
+        self.body_scroll_y = scroll.clamp(0., self.layout.body_max_scroll);
+        self.log_scroll_y = self.log_scroll_y.clamp(0., self.layout.log_max_scroll);
+        // Present the located row and its recomputed hit rectangles together.
+        // There is still a single submission, including on the first search jump.
+        if (view.body_scroll_y - self.body_scroll_y).abs() > 0.1
+            || (view.log_scroll_y - self.log_scroll_y).abs() > 0.1
+            || focus != view.values.navigation.focus
+        {
+            view.values.navigation.focus = focus;
+            view.body_scroll_y = self.body_scroll_y;
+            view.log_scroll_y = self.log_scroll_y;
+            self.layout = draw(&view);
+        }
+        self.navigation.focus = focus;
+        let ime_allowed = self.layout.ime_caret.is_some()
+            && !self.feedback.blocked()
+            && self.pending_confirmation.is_none()
+            && self.open_dropdown.is_none();
+        if self.ime_allowed != ime_allowed {
+            self.ime_allowed = ime_allowed;
+            self.window.set_ime_allowed(ime_allowed);
+        }
+        if ime_allowed && let Some(caret) = self.layout.ime_caret {
+            self.window.set_ime_cursor_area(
+                winit::dpi::LogicalPosition::new(caret.x, caret.y),
+                LogicalSize::new(caret.width, caret.height),
+            );
+        }
 
         if let Err(e) = gpu.render_scene_to_surface(
             &mut self.win_surface,
@@ -696,7 +760,10 @@ impl SettingsWindow {
         if hovered != self.hovered_button {
             use winit::window::CursorIcon;
             self.window.set_cursor(match hovered {
-                Some(SettingsButtonKind::EditField(_)) => CursorIcon::Text,
+                Some(SettingsButtonKind::EditField(_) | SettingsButtonKind::SearchInput) => {
+                    CursorIcon::Text
+                }
+                Some(SettingsButtonKind::ModalPanel) => CursorIcon::Default,
                 Some(_) => CursorIcon::Pointer,
                 None => CursorIcon::Default,
             });
@@ -719,7 +786,12 @@ impl SettingsWindow {
             return SettingsOutcome::None;
         }
 
+        if self.navigation.scroll_search(dy) {
+            return SettingsOutcome::Redraw;
+        }
         let mut changed = self.open_dropdown.take().is_some();
+        changed |= self.navigation.target.take().is_some();
+        changed |= self.navigation.focus.take().is_some();
         if self
             .layout
             .log_box_rect
@@ -729,9 +801,11 @@ impl SettingsWindow {
             let next = (self.log_scroll_y + dy).clamp(0.0, self.layout.log_max_scroll);
             if (next - self.log_scroll_y).abs() > 0.1 {
                 self.log_scroll_y = next;
-                changed = true;
+                return SettingsOutcome::Redraw;
             }
-        } else if self.layout.body_max_scroll > 0.5 {
+        }
+        // Let the outer list take over when the log viewport reaches an edge.
+        if self.layout.body_max_scroll > 0.5 {
             let next = (self.body_scroll_y + dy).clamp(0.0, self.layout.body_max_scroll);
             if (next - self.body_scroll_y).abs() > 0.1 {
                 self.body_scroll_y = next;
@@ -786,6 +860,14 @@ impl SettingsWindow {
             }
         }
 
+        if self.navigation.search.is_some() {
+            return self.search_click(hit);
+        }
+        if hit != Some(SettingsButtonKind::FindSettings) {
+            self.navigation.focus = None;
+            self.navigation.target = None;
+        }
+
         // Dismiss open dropdown if clicking outside it unless clicking an option or its trigger.
         if let Some(open_id) = self.open_dropdown {
             match hit {
@@ -797,9 +879,14 @@ impl SettingsWindow {
                     self.open_dropdown = None;
                     return SettingsOutcome::Redraw;
                 }
-                Some(SettingsButtonKind::DropdownTrigger(other_id)) => {
-                    self.open_dropdown = Some(other_id);
-                    return SettingsOutcome::Redraw;
+                Some(other @ SettingsButtonKind::DropdownTrigger(_)) => {
+                    return self.invoke(other);
+                }
+                Some(
+                    action @ (SettingsButtonKind::FindSettings | SettingsButtonKind::ShowUpdates),
+                ) => {
+                    self.open_dropdown = None;
+                    return self.invoke(action);
                 }
                 Some(SettingsButtonKind::SidebarCategory(cat)) => {
                     self.open_dropdown = None;
@@ -837,12 +924,25 @@ impl SettingsWindow {
     }
 
     fn invoke(&mut self, btn: SettingsButtonKind) -> SettingsOutcome {
+        if self.navigation.search.is_some() {
+            self.close_search();
+        }
         if self.guard(btn) {
             return SettingsOutcome::Redraw;
         }
         self.feedback.begin(btn);
         match btn {
-            SettingsButtonKind::DialogAction(_) => SettingsOutcome::None,
+            SettingsButtonKind::DialogAction(_)
+            | SettingsButtonKind::SearchInput
+            | SettingsButtonKind::SearchItem(_) => SettingsOutcome::None,
+            SettingsButtonKind::FindSettings => self.open_search(),
+            SettingsButtonKind::ShowUpdates | SettingsButtonKind::OpenUpdates => {
+                self.jump(Destination::Updates)
+            }
+            SettingsButtonKind::ShowFolders => self.jump(Destination::Folders),
+            SettingsButtonKind::ViewServices => {
+                self.jump(Destination::Page(SettingsCategory::Translation))
+            }
             SettingsButtonKind::QuitApp => SettingsOutcome::QuitAppRequested,
             SettingsButtonKind::EditField(_)
             | SettingsButtonKind::RevertService
@@ -860,6 +960,9 @@ impl SettingsWindow {
                 SettingsOutcome::Redraw
             }
             SettingsButtonKind::DropdownTrigger(dd_id) => {
+                if dd_id == DropdownId::LogRequest {
+                    self.navigation.requests.open(&self.cached_logs);
+                }
                 self.recording_slot = None;
                 self.open_dropdown = Some(dd_id);
                 SettingsOutcome::Redraw
@@ -946,6 +1049,8 @@ impl SettingsWindow {
                     return self.service_list_action(btn, true);
                 }
                 if btn == SettingsButtonKind::ClearLogs {
+                    self.navigation.requests = Default::default();
+                    self.log_scroll_y = 0.;
                     return SettingsOutcome::ClearLogsRequested;
                 }
                 if matches!(
@@ -1042,6 +1147,8 @@ impl SettingsWindow {
             SettingsButtonKind::CopyLogs => SettingsOutcome::CopyLogsRequested,
             SettingsButtonKind::RefreshLogs => {
                 self.refresh_usage();
+                self.log_scroll_y = 0.;
+                self.refresh_logs_if_needed();
                 SettingsOutcome::Redraw
             }
             SettingsButtonKind::RestartApp => SettingsOutcome::RestartAppRequested,
@@ -1064,6 +1171,9 @@ impl SettingsWindow {
             }
             ModalKeyAction::Swallow => return SettingsOutcome::None,
             ModalKeyAction::PassThrough => {}
+        }
+        if let Some(outcome) = self.navigation_key(event) {
+            return outcome;
         }
         if self.open_dropdown.is_none()
             && matches!(
@@ -1247,10 +1357,14 @@ impl SettingsWindow {
     }
 
     fn switch_category(&mut self, cat: SettingsCategory) {
+        self.close_search();
+        let from_updates = self.navigation.updates;
+        self.navigation = Default::default();
+        self.hovered_button = None;
         self.pending_confirmation = None;
         self.pending_confirmation_detail = None;
         self.pending_auto_save_cleanup = None;
-        if self.active_category != cat {
+        if self.active_category != cat || from_updates {
             tracing::debug!(?cat, "settings page selected");
             self.feedback.reset();
             if let Some(editor) = self.editor() {
@@ -1265,6 +1379,8 @@ impl SettingsWindow {
             self.log_scroll_y = 0.0;
         }
         self.recording_slot = None;
+        self.recording_gesture = None;
+        self.pending_middle = None;
         self.open_dropdown = None;
         if cat == SettingsCategory::Capture {
             self.refresh_auto_save_summary();
@@ -1394,11 +1510,11 @@ impl SettingsWindow {
                 if let Some(editor) = self.editor() {
                     editor.choose(dd_id, idx)
                 }
-                if matches!(
-                    dd_id,
-                    DropdownId::NetworkProxy | DropdownId::TranslationEngine
-                ) {
+                if dd_id == DropdownId::NetworkProxy {
                     self.body_scroll_y = 0.;
+                } else if dd_id == DropdownId::TranslationEngine {
+                    self.navigation
+                        .locate(Destination::Preference(self.active_category, dd_id));
                 }
                 return SettingsOutcome::Redraw;
             }
@@ -1611,6 +1727,14 @@ impl SettingsWindow {
                 } else {
                     changed = false;
                 }
+            }
+            DropdownId::LogRequest => {
+                if self.navigation.requests.choose(idx) {
+                    self.open_dropdown = Some(dd_id);
+                } else {
+                    self.log_scroll_y = 0.;
+                }
+                return SettingsOutcome::Redraw;
             }
             DropdownId::LogLevel => {
                 if let Some(&lvl) = LogLevel::ALL.get(idx) {

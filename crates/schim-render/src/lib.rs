@@ -9,6 +9,7 @@ pub mod overlays;
 mod scratch;
 pub mod settings_view;
 pub mod text;
+mod theme;
 pub mod toolbar;
 pub mod tooltip;
 pub mod whats_new_view;
@@ -40,7 +41,7 @@ pub use settings_view::{
 };
 pub use text::TextEngine;
 pub use toolbar::{
-    PIN_TOOLBAR_MIN_WIDTH, ToolbarButtonKind, ToolbarButtonRect, ToolbarLayout,
+    PIN_TOOLBAR_MIN_WIDTH, ToolbarButtonKind, ToolbarButtonRect, ToolbarControls, ToolbarLayout,
     estimate_pin_toolbar_height, estimate_pin_toolbar_height_for,
 };
 pub use tooltip::{ToolbarSurface, pin_action_tooltip, toolbar_tooltip};
@@ -49,6 +50,34 @@ pub use whats_new_view::{
     WhatsNewButtonKind, WhatsNewLayout, WhatsNewState, WhatsNewView, draw_whats_new_panel,
     whats_new_window_bg,
 };
+
+/// The catalog is process-wide. Keep other bilingual tests from changing
+/// language halfway through a frame, and restore the old one on unwind.
+#[cfg(test)]
+fn test_locale(locale: schim_core::i18n::Locale) -> impl Drop {
+    use schim_core::i18n;
+    use std::sync::{Mutex, MutexGuard};
+
+    static LANGUAGE: Mutex<()> = Mutex::new(());
+    struct Guard {
+        previous: i18n::Locale,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            i18n::set_locale(self.previous);
+        }
+    }
+
+    let lock = LANGUAGE.lock().unwrap_or_else(|err| err.into_inner());
+    let previous = i18n::locale();
+    i18n::set_locale(locale);
+    Guard {
+        previous,
+        _lock: lock,
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum RenderError {

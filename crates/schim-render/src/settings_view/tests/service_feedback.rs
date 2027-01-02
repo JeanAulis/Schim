@@ -59,7 +59,7 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
         .map(|g| crate::FilterPipelineCache::new(g.clone()));
     let mut backdrop = None;
     for locale in i18n::Locale::ALL {
-        i18n::set_locale(locale);
+        let _locale = crate::test_locale(locale);
         let t = locale.strings();
         let error = format!("{} (HTTP 407)", t.proxy_auth_failed);
         for dark in [false, true] {
@@ -151,9 +151,23 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
                 view.status_message = t.form_dirty;
                 view.status_is_error = false;
                 view.active_category = SettingsCategory::Translation;
-                let main = render(&view, "editor");
+                let main = render(&view, "services");
                 assert_eq!(main.hit_test(save), Some(SaveService));
-                view.body_scroll_y = 92.;
+                let editor = main
+                    .field_positions
+                    .iter()
+                    .find(|(id, _, _)| *id == ServiceField::Name)
+                    .unwrap()
+                    .1;
+                let saved = main
+                    .body_actions
+                    .iter()
+                    .find(|(k, _)| *k == EditService(2))
+                    .unwrap()
+                    .1;
+                assert!(saved.bottom() <= editor.y);
+                view.body_scroll_y =
+                    (editor.y - main.body_rect.y - 38.).clamp(0., main.body_max_scroll);
                 view.open_dropdown = Some(DropdownId::TranslationModel);
                 let menu = render(&view, "models");
                 assert_eq!(menu.dropdown_items.len(), MODEL_PAGE + 1);
@@ -163,7 +177,7 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
                 }
                 view.open_dropdown = None;
                 view.body_scroll_y = main.body_max_scroll;
-                render(&view, "services");
+                render(&view, "editor");
                 view.values.feedback.dialog = Some(DialogView::Delete);
                 let modal = render(&view, "delete");
                 assert_eq!(modal.buttons.len(), 2);
@@ -182,8 +196,7 @@ fn service_dialog_blocks_background_and_restores_hit_testing() {
                     translation_dirty: true,
                     ..Default::default()
                 };
-                let start = render(&view, "");
-                view.body_scroll_y = (start.body_max_scroll - 160.).max(0.);
+                // Selection and cursor now lead the Capture page.
                 let capture = render(&view, "capture");
                 assert!(
                     !capture

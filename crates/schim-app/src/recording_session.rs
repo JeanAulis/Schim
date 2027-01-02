@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::floating::{Appearance, Panel, panel_origin};
 use schim_core::recording::{RecordingClipboardState, recording_done_hud_origin};
 use schim_core::{DisplayId, LogicalRect, MonitorInfo, PointF};
 use schim_pal::platform::{
@@ -61,6 +62,7 @@ pub struct RecordingPrefs {
 /// Active screen recording controller + floating HUD excluded from OS capture.
 pub struct RecordingSession {
     pub window: Arc<Window>,
+    appearance: Appearance,
     pub frame: RecordingFrame,
     win_surface: WindowSurface<'static>,
     recorder: Option<Box<dyn MediaRecorder>>,
@@ -72,6 +74,7 @@ pub struct RecordingSession {
     is_paused: bool,
     started_at: Instant,
     cursor_view: PointF,
+    hovered_button: Option<HudButtonKind>,
     hud_layout: HudLayout,
     ticker_stop: Arc<AtomicBool>,
     scene: Scene,
@@ -105,26 +108,11 @@ impl RecordingSession {
             226.0
         };
         let hud_h = 40.0;
-        let (hud_x, hud_y) = if let Some(r) = region_local {
-            let gx = monitor.logical_rect.x + r.x;
-            let gy = if r.y >= hud_h + 12.0 {
-                monitor.logical_rect.y + r.y - hud_h - 10.0
-            } else {
-                monitor.logical_rect.y + 16.0
-            };
-            (
-                gx.clamp(
-                    monitor.logical_rect.x + 8.0,
-                    monitor.logical_rect.right() - hud_w - 8.0,
-                ),
-                gy,
-            )
-        } else {
-            (
-                monitor.logical_rect.x + (monitor.logical_rect.width - hud_w) * 0.5,
-                monitor.logical_rect.y + 18.0,
-            )
-        };
+        let screen = monitor.logical_rect;
+        let region = region_local.map_or(screen, |r| {
+            LogicalRect::new(screen.x + r.x, screen.y + r.y, r.width, r.height)
+        });
+        let (hud_x, hud_y) = panel_origin(Panel::Recording, screen, region, (hud_w, hud_h));
 
         let attrs = Window::default_attributes()
             .with_title("Schim Recording HUD")
@@ -186,6 +174,7 @@ impl RecordingSession {
         Ok(Self {
             window,
             frame,
+            appearance: Appearance::default(),
             win_surface,
             recorder: Some(recorder),
             format,
@@ -196,6 +185,7 @@ impl RecordingSession {
             is_paused: false,
             started_at: Instant::now(),
             cursor_view: PointF::new(0.0, 0.0),
+            hovered_button: None,
             hud_layout: HudLayout::default(),
             ticker_stop,
             scene: Scene::new(),
@@ -203,12 +193,25 @@ impl RecordingSession {
     }
 
     pub fn resize(&mut self, gpu: &GpuContext, phys_w: u32, phys_h: u32) {
+        self.scale_factor = self.window.scale_factor().max(1.) as f32;
         gpu.resize_surface(&mut self.win_surface, phys_w, phys_h);
     }
 
-    pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+    pub fn on_theme_changed(&mut self, theme: winit::window::Theme) {
+        self.appearance.changed(theme);
+        self.window.request_redraw();
+    }
+
+    pub fn render(
+        &mut self,
+        gpu: &GpuContext,
+        text_engine: &mut TextEngine,
+        theme: schim_core::ThemeMode,
+    ) {
         let view = RecordingHudView {
+            hovered_button: self.hovered_button,
             viewport_logical: self.viewport_logical,
+            dark: self.appearance.dark(theme, &self.window),
             scale_factor: self.scale_factor,
             elapsed_secs: self.started_at.elapsed().as_secs(),
             format_label: format_label(self.format),
@@ -229,6 +232,17 @@ impl RecordingSession {
     pub fn on_cursor_moved(&mut self, phys_x: f64, phys_y: f64) {
         let s = f64::from(self.scale_factor.max(0.1));
         self.cursor_view = PointF::new((phys_x / s) as f32, (phys_y / s) as f32);
+        let hovered = self.hud_layout.hit_test(self.cursor_view);
+        if hovered != self.hovered_button {
+            self.hovered_button = hovered;
+            self.window.request_redraw();
+        }
+    }
+
+    pub fn on_cursor_left(&mut self) {
+        if self.hovered_button.take().is_some() {
+            self.window.request_redraw();
+        }
     }
 
     pub fn on_mouse_input(
@@ -307,6 +321,7 @@ impl Drop for RecordingSession {
 /// allowing zero-copy file URL copy/re-copy or opening the saved file without holding media bytes.
 pub struct RecordingDoneHud {
     pub window: Arc<Window>,
+    appearance: Appearance,
     win_surface: WindowSurface<'static>,
     path: PathBuf,
     format: RecordingFormat,
@@ -362,6 +377,7 @@ impl RecordingDoneHud {
         window.request_redraw();
         Ok(Self {
             window,
+            appearance: Appearance::default(),
             win_surface,
             path,
             format,
@@ -381,9 +397,20 @@ impl RecordingDoneHud {
         gpu.resize_surface(&mut self.win_surface, phys_w, phys_h);
     }
 
-    pub fn render(&mut self, gpu: &GpuContext, text_engine: &mut TextEngine) {
+    pub fn on_theme_changed(&mut self, theme: winit::window::Theme) {
+        self.appearance.changed(theme);
+        self.window.request_redraw();
+    }
+
+    pub fn render(
+        &mut self,
+        gpu: &GpuContext,
+        text_engine: &mut TextEngine,
+        theme: schim_core::ThemeMode,
+    ) {
         let view = RecordingDoneHudView {
             viewport_logical: self.viewport_logical,
+            dark: self.appearance.dark(theme, &self.window),
             scale_factor: self.scale_factor,
             format_label: format_label(self.format),
             state: self.state,

@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use parley::{
     FontContext, FontFamily, FontWeight, Layout, LayoutContext, PositionedLayoutItem, StyleProperty,
 };
-use schim_core::{ColorRgba, PointF};
+use schim_core::{ColorFormat, ColorRgba, HotkeyBinding, PointF, i18n};
 use vello::kurbo::Affine;
 use vello::peniko::{Color, Fill};
 use vello::{Glyph, Scene};
@@ -50,8 +50,22 @@ impl TextStyle {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum LabelKey {
+    Action(&'static str, ColorRgba),
+    Picker(i18n::Locale, HotkeyBinding, ColorFormat),
+}
+
+struct ControlLabel {
+    key: LabelKey,
+    layout: Layout<[u8; 4]>,
+}
+
 /// Reusable text shaper supporting macOS CJK + Latin + shortcut symbol font fallback.
 pub struct TextEngine {
+    // One alternating slot: a shortcut hint before confirmation or the primary
+    // action afterwards. Never retain pixel values or other document content.
+    control_label: Option<Box<ControlLabel>>,
     translations:
         std::collections::HashMap<(String, u32, u32, u32, ColorRgba), (Layout<[u8; 4]>, f32)>,
     font_cx: FontContext,
@@ -67,10 +81,46 @@ impl Default for TextEngine {
 impl TextEngine {
     pub fn new() -> Self {
         Self {
+            control_label: None,
             translations: Default::default(),
             font_cx: FontContext::new(),
             layout_cx: LayoutContext::new(),
         }
+    }
+
+    pub(crate) fn toolbar_label(
+        &mut self,
+        text: &'static str,
+        color: ColorRgba,
+    ) -> &Layout<[u8; 4]> {
+        self.control_label(LabelKey::Action(text, color))
+    }
+
+    pub(crate) fn picker_hint(
+        &mut self,
+        binding: HotkeyBinding,
+        format: ColorFormat,
+    ) -> &Layout<[u8; 4]> {
+        self.control_label(LabelKey::Picker(i18n::locale(), binding, format))
+    }
+
+    fn control_label(&mut self, key: LabelKey) -> &Layout<[u8; 4]> {
+        if self.control_label.as_ref().is_none_or(|l| l.key != key) {
+            let layout = match key {
+                LabelKey::Action(text, color) => {
+                    self.build_styled_layout(text, TextStyle::new(12., 600, color), None)
+                }
+                LabelKey::Picker(locale, binding, format) => {
+                    let hint = i18n::fill(
+                        locale.strings().picker_hint,
+                        &[&binding.display_platform(), &format.label()],
+                    );
+                    self.build_layout(&hint, 10., ColorRgba::rgb(202, 205, 210), None)
+                }
+            };
+            self.control_label = Some(Box::new(ControlLabel { key, layout }));
+        }
+        &self.control_label.as_ref().unwrap().layout
     }
 
     pub fn build_layout(
@@ -279,6 +329,42 @@ mod tests {
     use crate::context::GpuContext;
     use crate::export::readback_rgba_texture;
     use vello::wgpu;
+
+    #[test]
+    fn picker_label_depends_on_the_binding_format_and_language() {
+        use schim_core::{ShortcutKey, ShortcutModifiers};
+        let mut te = TextEngine::new();
+        let key = HotkeyBinding::new(
+            ShortcutModifiers {
+                ctrl: true,
+                alt: true,
+                shift: true,
+                cmd: false,
+            },
+            ShortcutKey::F(11),
+        );
+        for locale in i18n::Locale::ALL {
+            for format in [ColorFormat::Hex, ColorFormat::Oklch] {
+                for binding in [HotkeyBinding::key_only(ShortcutKey::Char('C')), key] {
+                    let label = te.control_label(LabelKey::Picker(locale, binding, format));
+                    let width = label.full_width();
+                    let expected = i18n::fill(
+                        locale.strings().picker_hint,
+                        &[&binding.display_platform(), &format.label()],
+                    );
+                    assert!(
+                        expected.contains(&binding.display_platform())
+                            && expected.contains(format.label())
+                    );
+                    assert_eq!(
+                        width,
+                        te.build_layout(&expected, 10., ColorRgba::WHITE, None)
+                            .full_width()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn shapes_macos_modifier_symbols_and_cjk_without_tofu() {

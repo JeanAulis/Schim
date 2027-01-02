@@ -1,6 +1,5 @@
 //! 2D vector canvas renderer for annotations, selection mask, and 11x11 pixel loupe.
 
-use schim_core::i18n;
 use schim_core::{
     AnnotationNode, ColorFormat, ColorRgba, FilterMode, NodeId, PointF, RectF, RgbaFrame,
     STROKE_WIDTH_MAX, STROKE_WIDTH_MIN, SchimDocument, ShortcutConfig, ToolKind, WindowRectInfo,
@@ -40,6 +39,7 @@ pub struct CaptureOverlayView<'a> {
     pub ocr_selected_rects: &'a [RectF],
     /// Label the toolbar button under the cursor (the hover delay has elapsed).
     pub show_tooltip: bool,
+    pub toolbar_controls: crate::toolbar::ToolbarControls,
     /// Briefly show a floating thickness pill next to the cursor after adjusting width.
     pub show_stroke_hud: bool,
     /// Bindings named in toolbar tooltips.
@@ -414,15 +414,7 @@ pub fn draw_capture_overlay(
     if view.ocr_mode
         && let Some(ocr_doc) = &view.doc.ocr_cache
     {
-        draw_ocr_overlay(
-            scene,
-            ocr_doc,
-            view.ocr_selected_rects,
-            text_engine,
-            logical_to_phys,
-            logical_to_phys,
-            view.viewport_logical,
-        );
+        draw_ocr_overlay(scene, ocr_doc, view.ocr_selected_rects, logical_to_phys);
     }
 
     let mask_color = Color::from_rgba8(0, 0, 0, 120);
@@ -437,6 +429,7 @@ pub fn draw_capture_overlay(
         })
     });
 
+    let mut dimension_badge = RectF::default();
     if let Some(sel) = active_rect {
         let clamped_x0 = sel.x.clamp(0.0, vw);
         let clamped_y0 = sel.y.clamp(0.0, vh);
@@ -496,8 +489,14 @@ pub fn draw_capture_overlay(
             }
         }
 
-        let phys_w = (cw * view.scale_factor).round() as u32;
-        let phys_h = (ch * view.scale_factor).round() as u32;
+        let (phys_w, phys_h) = if view.selection_confirmed {
+            (view.doc.crop_rect.width, view.doc.crop_rect.height)
+        } else {
+            (
+                (cw * view.scale_factor).round() as u32,
+                (ch * view.scale_factor).round() as u32,
+            )
+        };
         let size_label = if let (None, Some(win)) = (view.selection_rect, view.hovered_window) {
             if win.owner_name.is_empty() {
                 format!("{} × {}", phys_w, phys_h)
@@ -512,15 +511,11 @@ pub fn draw_capture_overlay(
         } else {
             clamped_y0 + 8.0
         };
-        let pill_x = (clamped_x0 + 2.0).min((vw - 180.0).max(4.0));
-        let (tw, _) = text_engine.measure_text(&size_label, 12.0, None);
-        let pill_rect = RoundedRect::new(
-            f64::from(pill_x),
-            f64::from(pill_y),
-            f64::from(pill_x + tw + 16.0),
-            f64::from(pill_y + 22.0),
-            6.0,
-        );
+        let label = text_engine.build_layout(&size_label, 12., ColorRgba::WHITE, None);
+        let width = label.full_width().ceil() + 16.;
+        let pill_x = (clamped_x0 + 2.).min((vw - width - 4.).max(4.));
+        dimension_badge = RectF::new(pill_x, pill_y, width, 22.);
+        let pill_rect = RoundedRect::from_rect(to_kurbo_rect(dimension_badge), 6.);
         scene.fill(
             Fill::NonZero,
             logical_to_phys,
@@ -528,13 +523,10 @@ pub fn draw_capture_overlay(
             None,
             &pill_rect,
         );
-        text_engine.draw_text(
+        TextEngine::paint(
             scene,
-            &size_label,
-            PointF::new(pill_x + 8.0, pill_y + 4.0),
-            12.0,
-            ColorRgba::WHITE,
-            None,
+            &label,
+            PointF::new(pill_x + 8., pill_y + 11. - label.height() / 2.),
             logical_to_phys,
         );
     } else {
@@ -555,7 +547,7 @@ pub fn draw_capture_overlay(
     if view.selection_confirmed
         && let Some(sel) = view.selection_rect
     {
-        let state = ToolbarState::new(
+        let mut state = ToolbarState::new(
             view.doc,
             view.active_tool,
             view.filter_mode,
@@ -564,6 +556,7 @@ pub fn draw_capture_overlay(
             view.ocr_mode,
             Some(view.cursor_logical),
         );
+        state.controls = view.toolbar_controls;
         let layout = draw_capture_toolbar(
             scene,
             (vw, vh),
@@ -572,6 +565,19 @@ pub fn draw_capture_overlay(
             text_engine,
             logical_to_phys,
         );
+        if view.ocr_mode
+            && let Some(ocr_doc) = &view.doc.ocr_cache
+        {
+            crate::overlays::draw_ocr_hint(
+                scene,
+                text_engine,
+                logical_to_phys,
+                (vw, vh),
+                crate::overlays::live_hint(ocr_doc),
+                view.toolbar_controls.dark,
+                &[dimension_badge, layout.bar_rect],
+            );
+        }
         if !view.ocr_mode
             && !layout.contains(view.cursor_logical)
             && let Some(radius) =
@@ -594,20 +600,19 @@ pub fn draw_capture_overlay(
                 logical_to_phys,
             );
         }
-        if view.show_tooltip
-            && let Some(button) = layout
-                .buttons
-                .iter()
-                .find(|b| b.rect.contains(view.cursor_logical))
-            && let Some(text) =
-                toolbar_tooltip(button.kind, ToolbarSurface::Capture, view.shortcuts)
+        if let Some(button) = layout.tooltip_target(
+            view.toolbar_controls.focus,
+            view.show_tooltip.then_some(view.cursor_logical),
+        ) && let Some(text) =
+            toolbar_tooltip(button.kind, ToolbarSurface::Capture, view.shortcuts)
         {
             draw_tooltip(
                 scene,
                 text_engine,
                 &text,
-                button.rect,
+                layout.tooltip_anchor(button.rect),
                 (vw, vh),
+                view.toolbar_controls.dark,
                 logical_to_phys,
             );
         }
@@ -742,16 +747,32 @@ fn draw_loupe(
     let patch = view.base_frame.sample_patch(phys_x, phys_y, 5);
     let center_color = patch[11 * 5 + 5];
 
-    let box_w = 154.0f32;
-    let box_h = 166.0f32;
-    let mut lx = view.cursor_logical.x + 18.0;
-    let mut ly = view.cursor_logical.y + 18.0;
-    if lx + box_w > vw - 8.0 {
-        lx = view.cursor_logical.x - box_w - 18.0;
-    }
-    if ly + box_h > vh - 8.0 {
-        ly = view.cursor_logical.y - box_h - 18.0;
-    }
+    // Keep the sampled grid at its original scale. Only the two label rows
+    // need extra space for a long format or a customized copy shortcut.
+    let formatted = view.color_format.format(center_color);
+    let value = text_engine.build_layout(&formatted, 11., ColorRgba::WHITE, None);
+    // A selection handle can show both the magnifier and the toolbar. Color
+    // copy only works before confirmation. Leave the toolbar label cached
+    // while resizing instead of replacing it twice on every pointer move.
+    let hint = (!view.selection_confirmed)
+        .then(|| text_engine.picker_hint(view.shortcuts.local_copy_color, view.color_format));
+    let cell = 12.0f32;
+    let grid = 11. * cell;
+    let info_top = 10. + grid + 8.;
+    let value_h = value.height().ceil().max(16.);
+    let min_inner = if view.color_format == ColorFormat::Oklch {
+        160.
+    } else {
+        grid
+    };
+    let box_w = min_inner
+        .max(value.full_width() + 18.)
+        .max(hint.map_or(0., |h| h.full_width()))
+        .ceil()
+        + 22.;
+    let box_h = info_top + value_h + hint.map_or(0., |h| h.height().ceil()) + 8.;
+    let lx = loupe_axis(view.cursor_logical.x, box_w, vw);
+    let ly = loupe_axis(view.cursor_logical.y, box_h, vh);
 
     let bg = RoundedRect::new(
         f64::from(lx),
@@ -775,8 +796,7 @@ fn draw_loupe(
         &bg,
     );
 
-    let cell = 12.0f32;
-    let gx = lx + 11.0;
+    let gx = lx + ((box_w - grid) * 0.5).floor();
     let gy = ly + 10.0;
     for row in 0..11 {
         for col in 0..11 {
@@ -804,11 +824,12 @@ fn draw_loupe(
         &center_rect,
     );
 
-    let info_y = gy + 11.0 * cell + 8.0;
+    let info_x = lx + 11.;
+    let info_y = ly + info_top;
     let swatch = RoundedRect::new(
-        f64::from(gx),
+        f64::from(info_x),
         f64::from(info_y + 2.0),
-        f64::from(gx + 12.0),
+        f64::from(info_x + 12.0),
         f64::from(info_y + 14.0),
         3.0,
     );
@@ -819,26 +840,45 @@ fn draw_loupe(
         None,
         &swatch,
     );
-    let formatted = view.color_format.format(center_color);
-    text_engine.draw_text(
+    TextEngine::paint(
         scene,
-        &formatted,
-        PointF::new(gx + 18.0, info_y),
-        11.0,
-        ColorRgba::WHITE,
-        Some(114.0),
+        &value,
+        PointF::new(info_x + 18., info_y),
         logical_to_phys,
     );
-    let hint = i18n::fill(i18n::t().picker_hint, &[&view.color_format.label()]);
-    text_engine.draw_text(
-        scene,
-        &hint,
-        PointF::new(gx, info_y + 16.0),
-        10.0,
-        ColorRgba::rgb(161, 161, 170),
-        Some(132.0),
-        logical_to_phys,
-    );
+    if let Some(hint) = hint {
+        TextEngine::paint(
+            scene,
+            hint,
+            PointF::new(info_x, info_y + value_h),
+            logical_to_phys,
+        );
+    }
+}
+
+fn loupe_axis(pointer: f32, size: f32, limit: f32) -> f32 {
+    let end = (limit - size - 8.).max(8.);
+    let start = if pointer + 18. <= end {
+        pointer + 18.
+    } else {
+        pointer - size - 18.
+    };
+    start.clamp(8., end)
+}
+
+#[test]
+fn loupe_keeps_its_text_and_sample_inside_the_viewport() {
+    for size in [154., 182., 193., 244.] {
+        for limit in [320., 480., 680., 1024.] {
+            for pointer in [0., 8., limit / 2., limit - size - 18., limit - 1.] {
+                let offset = loupe_axis(pointer, size, limit);
+                assert!(offset >= 8. && offset + size <= limit - 8.);
+                if limit >= size * 2. + 52. {
+                    assert!(offset >= pointer + 18. || offset + size <= pointer - 18.);
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn to_kurbo_rect(r: RectF) -> Rect {

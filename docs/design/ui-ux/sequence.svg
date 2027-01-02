@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1930" viewBox="0 0 1320 1930" role="img" aria-labelledby="title description">
+<title id="title">两段不能颠倒的交互时序</title><desc id="description">一段决定截图里能否保住原应用的浮层，另一段决定测试新代理时正在使用的翻译服务会不会被意外切换。</desc>
+<style>text{font-family:"PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC",sans-serif}</style>
+<defs><marker id="end0" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5 0 7 1.8 3.5Z" fill="#919994"/></marker><marker id="end1" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5 0 7 1.8 3.5Z" fill="#b13e28"/></marker><marker id="end2" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5 0 7 1.8 3.5Z" fill="#126650"/></marker><marker id="end3" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5 0 7 1.8 3.5Z" fill="#285ca0"/></marker><marker id="end4" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5 0 7 1.8 3.5Z" fill="#7f4f22"/></marker></defs>
+<rect x="0" y="0" width="1320" height="1930" rx="0" fill="#fafaf7" stroke="none"/><g transform="translate(50 33)"><rect width="34" height="34" rx="8" stroke="#d3d4ce" fill="#f8f5ef"/><path d="M7 17V9Q7 7 9 7H16" fill="none" stroke="#2b2a2e" stroke-width="3" stroke-linecap="round"/><path d="M19 7Q23 7 23 10V14M7 20Q7 23 10 23H14" fill="none" stroke="#a8a8a8" stroke-width="2" stroke-linecap="round"/><path d="M23 17V21M23 25V29M17 23H21M25 23H29" stroke="#e8664a" stroke-width="2.5" stroke-linecap="round"/></g><text x="96" y="58" font-size="23" font-weight="650" fill="#313736" text-anchor="start" letter-spacing="0">Schim</text><text x="190" y="57" font-size="15" font-weight="500" fill="#5e635c" text-anchor="start" letter-spacing="0">界面设计评审     /     02</text><text x="1270" y="57" font-size="14" font-weight="600" fill="#b13e28" text-anchor="end" letter-spacing="1.1">DESIGN  REVIEW      ·      02 / 02</text><text x="50" y="119" font-size="34" font-weight="650" fill="#313736" text-anchor="start" letter-spacing="0">两段不能颠倒的交互时序</text><text x="50" y="154" font-size="17" font-weight="400" fill="#545c55" text-anchor="start" letter-spacing="0">一段决定截图里能否保住原应用的浮层，另一段决定测试新代理时正在使用的翻译服务会不会被意外切换。</text>
+<text x="50" y="210" font-size="16" font-weight="600" fill="#b13e28" text-anchor="start" letter-spacing="1.3">01</text><text x="95" y="210" font-size="23" font-weight="600" fill="#313736" text-anchor="start" letter-spacing="0">冻结、激活与取消</text><text x="1270" y="210" font-size="15" font-weight="400" fill="#565f59" text-anchor="end" letter-spacing="0">macOS 失焦浮层路径     ·     时间向下，虚线表示返回</text><path d="M50 227L1270 227" fill="none" stroke="#d7d8d1"/>
+<rect x="60" y="246" width="226" height="44" rx="8" fill="#fff" stroke="#d7d8d1"/>
+<text x="173" y="275" font-size="17" font-weight="600" fill="#313736" text-anchor="middle" letter-spacing="0">用户与原应用</text>
+<path d="M173 290v579" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<rect x="382" y="246" width="226" height="44" rx="8" fill="#fff1e9" stroke="#e9ae99"/>
+<text x="495" y="275" font-size="17" font-weight="600" fill="#b13e28" text-anchor="middle" letter-spacing="0">Schim 主线程</text>
+<path d="M495 290v579" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<rect x="705" y="246" width="226" height="44" rx="8" fill="#fff" stroke="#d7d8d1"/>
+<text x="818" y="275" font-size="17" font-weight="600" fill="#313736" text-anchor="middle" letter-spacing="0">采集线程</text>
+<path d="M818 290v579" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<rect x="1027" y="246" width="226" height="44" rx="8" fill="#fff" stroke="#d7d8d1"/>
+<text x="1140" y="275" font-size="17" font-weight="600" fill="#313736" text-anchor="middle" letter-spacing="0">系统采集</text>
+<path d="M1140 290v579" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<path d="M173 340L490 340" fill="none" stroke="#b13e28" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end1)"/>
+<text x="334" y="330" font-size="16" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">浮层仍在前台，按下截图键</text>
+<rect x="347" y="354" width="296" height="38" rx="6" fill="#fff1e9" stroke="#e9ae99"/>
+<text x="495" y="379" font-size="15" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">遮罩暂不激活，按本轮编号缓存输入</text>
+<path d="M495 440L813 440" fill="none" stroke="#919994" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end0)"/>
+<text x="656.5" y="430" font-size="16" font-weight="500" fill="#313736" text-anchor="middle" letter-spacing="0">同一轮编号、各屏、排除的窗口</text>
+<path d="M818 484L1135 484" fill="none" stroke="#919994" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end0)"/>
+<text x="979" y="474" font-size="16" font-weight="500" fill="#313736" text-anchor="middle" letter-spacing="0">按屏请求原图</text>
+<rect x="390" y="454" width="210" height="38" rx="6" fill="#ffffff" stroke="#d7d8d1"/>
+<text x="495" y="479" font-size="15" font-weight="500" fill="#313736" text-anchor="middle" letter-spacing="0">并行准备渲染与文字</text>
+<path d="M1140 528L823 528" fill="none" stroke="#285ca0" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end3)"/>
+<text x="979" y="518" font-size="16" font-weight="500" fill="#285ca0" text-anchor="middle" letter-spacing="0">各屏图像独立返回</text>
+<path d="M818 575L500 575" fill="none" stroke="#285ca0" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end3)"/>
+<text x="656.5" y="565" font-size="16" font-weight="500" fill="#285ca0" text-anchor="middle" letter-spacing="0">逐屏显示冻结预览，焦点仍在原应用</text>
+<path d="M818 619L500 619" fill="none" stroke="#126650" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end2)"/>
+<text x="656.5" y="609" font-size="16" font-weight="500" fill="#126650" text-anchor="middle" letter-spacing="0">本轮全部可用底图和窗口边界到齐</text>
+<rect x="51" y="580" width="67" height="27" rx="5" fill="#fff1e9" stroke="none"/><text x="84.5" y="599" font-size="14" font-weight="600" fill="#b13e28" text-anchor="middle" letter-spacing="0">分支</text>
+<rect x="50" y="640" width="1220" height="42" rx="7" fill="#e5f3ed" stroke="none"/>
+<text x="69" y="667" font-size="16" font-weight="600" fill="#126650" text-anchor="start" letter-spacing="0">继续    ·    本轮有效且用户未切换前台</text>
+<text x="1249" y="667" font-size="15" font-weight="500" fill="#126650" text-anchor="end" letter-spacing="0">释放临时按键，只交接一次焦点。</text>
+<path d="M495 733L178 733" fill="none" stroke="#126650" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end2)"/>
+<text x="334" y="723" font-size="16" font-weight="500" fill="#126650" text-anchor="middle" letter-spacing="0">交接给选区，恢复缓存的输入</text>
+<rect x="695" y="699" width="246" height="38" rx="6" fill="#e5f3ed" stroke="#a4cfc0"/>
+<text x="818" y="724" font-size="15" font-weight="500" fill="#126650" text-anchor="middle" letter-spacing="0">确认选区后才显示标注工具</text>
+<rect x="1020" y="699" width="240" height="38" rx="6" fill="#e5f3ed" stroke="#a4cfc0"/>
+<text x="1140" y="724" font-size="15" font-weight="500" fill="#126650" text-anchor="middle" letter-spacing="0">无需额外抓屏或等待一帧</text>
+<rect x="50" y="758" width="1220" height="42" rx="7" fill="#fff1e9" stroke="none"/>
+<text x="69" y="785" font-size="16" font-weight="600" fill="#b13e28" text-anchor="start" letter-spacing="0">取消    ·    Esc、失败或用户已切换应用</text>
+<text x="1249" y="785" font-size="15" font-weight="500" fill="#b13e28" text-anchor="end" letter-spacing="0">清理临时输入窗口。不得夺回焦点或重放按键。</text>
+<path d="M818 848L500 848" fill="none" stroke="#b13e28" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end1)"/>
+<text x="656.5" y="838" font-size="16" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">迟到结果按编号丢弃</text>
+<rect x="44.5" y="816" width="257" height="38" rx="6" fill="#fff1e9" stroke="#e9ae99"/>
+<text x="173" y="841" font-size="15" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">用户新选择的前台保持不变</text>
+<text x="50" y="914" font-size="16" font-weight="600" fill="#b13e28" text-anchor="start" letter-spacing="0">后续交接</text>
+<text x="158" y="914" font-size="16" font-weight="400" fill="#313736" text-anchor="start" letter-spacing="0">直接贴图、长图、即时录屏由后续工具接手。完成、取消或录屏倒计时时，仅在仍持有焦点且原应用可用时归还。</text>
+<text x="158" y="944" font-size="16" font-weight="400" fill="#505b54" text-anchor="start" letter-spacing="0">Windows 使用本平台采集与焦点流程。两端都禁止让新工具栏、提示或样例在冻结前触发采集、拷贝或抢焦点。</text>
+<text x="50" y="1013" font-size="16" font-weight="600" fill="#b13e28" text-anchor="start" letter-spacing="1.3">02</text><text x="95" y="1013" font-size="23" font-weight="600" fill="#313736" text-anchor="start" letter-spacing="0">测试、保存与后续请求</text><text x="1270" y="1013" font-size="15" font-weight="400" fill="#565f59" text-anchor="end" letter-spacing="0">服务与代理编辑器     ·     保存失败时不允许部分生效</text><path d="M50 1030L1270 1030" fill="none" stroke="#d7d8d1"/>
+<rect x="60" y="1050" width="226" height="44" rx="8" fill="#fff" stroke="#d7d8d1"/>
+<text x="173" y="1079" font-size="17" font-weight="600" fill="#313736" text-anchor="middle" letter-spacing="0">用户</text>
+<path d="M173 1094v640" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<rect x="382" y="1050" width="226" height="44" rx="8" fill="#fff1e9" stroke="#e9ae99"/>
+<text x="495" y="1079" font-size="17" font-weight="600" fill="#b13e28" text-anchor="middle" letter-spacing="0">设置与草稿</text>
+<path d="M495 1094v640" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<rect x="705" y="1050" width="226" height="44" rx="8" fill="#fff" stroke="#d7d8d1"/>
+<text x="818" y="1079" font-size="17" font-weight="600" fill="#313736" text-anchor="middle" letter-spacing="0">请求与测试任务</text>
+<path d="M818 1094v640" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<rect x="1027" y="1050" width="226" height="44" rx="8" fill="#fff" stroke="#d7d8d1"/>
+<text x="1140" y="1079" font-size="17" font-weight="600" fill="#313736" text-anchor="middle" letter-spacing="0">配置和系统凭据库</text>
+<path d="M1140 1094v640" stroke="#b8bcb8" stroke-dasharray="4 5" stroke-width="1.5" fill="none"/>
+<path d="M173 1143L490 1143" fill="none" stroke="#919994" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end0)"/>
+<text x="334" y="1133" font-size="16" font-weight="500" fill="#313736" text-anchor="middle" letter-spacing="0">编辑代理或翻译服务</text>
+<rect x="355" y="1155" width="280" height="38" rx="6" fill="#fff1e9" stroke="#e9ae99"/>
+<text x="495" y="1180" font-size="15" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">标记本页草稿，递增输入版本</text>
+<path d="M495 1228L813 1228" fill="none" stroke="#b13e28" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end1)"/>
+<text x="656.5" y="1218" font-size="16" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">复制必要参数，仅测试这份草稿</text>
+<path d="M818 1270L1135 1270" fill="none" stroke="#919994" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end0)"/>
+<text x="979" y="1260" font-size="16" font-weight="500" fill="#313736" text-anchor="middle" letter-spacing="0">其他业务仍读取已存配置</text>
+<path d="M818 1315L500 1315" fill="none" stroke="#285ca0" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end3)"/>
+<text x="656.5" y="1305" font-size="16" font-weight="500" fill="#285ca0" text-anchor="middle" letter-spacing="0">返回结果和对应的输入版本</text>
+<rect x="355" y="1326" width="280" height="38" rx="6" fill="#eaf1ff" stroke="#b8cdf1"/>
+<text x="495" y="1351" font-size="15" font-weight="500" fill="#285ca0" text-anchor="middle" letter-spacing="0">匹配时展示，旧结果直接丢弃</text>
+<rect x="678" y="1326" width="280" height="38" rx="6" fill="#ffffff" stroke="#d7d8d1"/>
+<text x="818" y="1351" font-size="15" font-weight="500" fill="#313736" text-anchor="middle" letter-spacing="0">切页可留草稿，测试不改路由</text>
+<path d="M173 1412L490 1412" fill="none" stroke="#b13e28" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end1)"/>
+<text x="334" y="1402" font-size="16" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">保存，或在离开确认中选择保存</text>
+<path d="M495 1456L1135 1456" fill="none" stroke="#919994" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#end0)"/>
+<text x="817.5" y="1446" font-size="16" font-weight="500" fill="#313736" text-anchor="middle" letter-spacing="0">仅验证受影响的草稿。双页均通过后一次提交配置和凭据引用。</text>
+<rect x="50" y="1480" width="1220" height="42" rx="7" fill="#e5f3ed" stroke="none"/>
+<text x="69" y="1507" font-size="16" font-weight="600" fill="#126650" text-anchor="start" letter-spacing="0">成功    ·    已提交且清理完成</text>
+<text x="1249" y="1507" font-size="15" font-weight="500" fill="#126650" text-anchor="end" letter-spacing="0">此后发起的新请求才使用新配置。</text>
+<path d="M1140 1570L500 1570" fill="none" stroke="#126650" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end2)"/>
+<text x="817.5" y="1560" font-size="16" font-weight="500" fill="#126650" text-anchor="middle" letter-spacing="0">清除已处理的草稿标记，恢复被拦截的动作</text>
+<path d="M495 1615L178 1615" fill="none" stroke="#126650" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end2)"/>
+<text x="334" y="1605" font-size="16" font-weight="500" fill="#126650" text-anchor="middle" letter-spacing="0">更新生效项或说明当前项未变</text>
+<rect x="50" y="1634" width="1220" height="42" rx="7" fill="#fff1e9" stroke="none"/>
+<text x="69" y="1661" font-size="16" font-weight="600" fill="#b13e28" text-anchor="start" letter-spacing="0">校验或提交失败    ·    定位错误页，保留草稿</text>
+<text x="1249" y="1661" font-size="15" font-weight="500" fill="#b13e28" text-anchor="end" letter-spacing="0">不继续关闭、切换或安装。已提交但清理异常时单独报告。</text>
+<path d="M1140 1723L500 1723" fill="none" stroke="#b13e28" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end1)"/>
+<text x="817.5" y="1713" font-size="16" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">返回失败阶段，禁止显示部分保存成功</text>
+<path d="M495 1769L178 1769" fill="none" stroke="#b13e28" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5 6" marker-end="url(#end1)"/>
+<text x="334" y="1759" font-size="16" font-weight="500" fill="#b13e28" text-anchor="middle" letter-spacing="0">检查字段，继续修改或撤销</text>
+<text x="50" y="1832" font-size="16" font-weight="600" fill="#b13e28" text-anchor="start" letter-spacing="0">影响范围</text>
+<text x="158" y="1832" font-size="16" font-weight="400" fill="#313736" text-anchor="start" letter-spacing="0">换服务只处理翻译草稿。重置本页只处理本页。关闭、重载、重启和安装等动作同时检查两个页面。</text>
+<path d="M50 1865L1270 1865" fill="none" stroke="#d7d8d1"/><text x="50" y="1898" font-size="15" font-weight="500" fill="#545c55" text-anchor="start" letter-spacing="0">Schim    /    异步与焦点时序      ·      方案 A / B / C 共用行为</text><text x="1270" y="1898" font-size="15" font-weight="500" fill="#545c55" text-anchor="end" letter-spacing="0">待布局确认    ·    仅供设计评审</text>
+</svg>
